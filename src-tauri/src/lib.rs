@@ -307,7 +307,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 
 #[tauri::command]
 #[specta::specta]
-fn send_chat_message(
+async fn send_chat_message(
     broadcaster_id: String,
     message: String,
     diagnostics: Option<chat_send::ChatSendDiagnostics>,
@@ -318,15 +318,20 @@ fn send_chat_message(
     let attempt = chat_send::SendAttempt::new(&broadcaster_id, &message, diagnostics);
     let client = client.inner();
 
-    let token_guard = tauri::async_runtime::block_on(token_manager.active_twitch_token())
+    let token_guard = token_manager
+        .active_twitch_token()
+        .await
         .ok_or_else(|| attempt.missing_token())?;
     let user_id = token_guard.user_id.clone();
-    match tauri::async_runtime::block_on(client.send_chat_message(
-        broadcaster_id.as_str(),
-        user_id.as_str(),
-        message.as_str(),
-        &token_guard,
-    )) {
+    match client
+        .send_chat_message(
+            broadcaster_id.as_str(),
+            user_id.as_str(),
+            message.as_str(),
+            &token_guard,
+        )
+        .await
+    {
         Ok(response) => attempt.response(user_id.as_str(), response),
         Err(error) => Err(attempt.request_error(user_id.as_str(), error)),
     }
@@ -385,7 +390,7 @@ async fn get_channel_info(
 
 #[tauri::command]
 #[specta::specta]
-fn get_followed_channels(
+async fn get_followed_channels(
     _app_handle: AppHandle,
     token_manager: State<'_, TokenManager>,
     client: State<'_, HelixClient<'static, reqwest::Client>>,
@@ -394,13 +399,15 @@ fn get_followed_channels(
     let client = client.inner();
     let channel_cache_settings = app_settings(state_syncer.inner()).channel_cache;
 
-    let token_guard = tauri::async_runtime::block_on(token_manager.active_twitch_token())
+    let token_guard = token_manager
+        .active_twitch_token()
+        .await
         .ok_or_else(|| "no active token".to_owned())?;
-    let channels = match tauri::async_runtime::block_on(
-        client
-            .get_followed_channels(token_guard.user_id.to_string(), &token_guard)
-            .try_collect::<Vec<_>>(),
-    ) {
+    let channels = match client
+        .get_followed_channels(token_guard.user_id.to_string(), &token_guard)
+        .try_collect::<Vec<_>>()
+        .await
+    {
         Ok(channels) => channels,
         Err(err) => {
             error!("failed to get followed channels: err={}", err.to_string());
@@ -414,12 +421,14 @@ fn get_followed_channels(
             chunk.iter().map(|b| b.broadcaster_id.clone()).collect();
 
         debug!("ids={:?}", ids);
-        let mut u: Vec<twitch_api::helix::users::User> = tauri::async_runtime::block_on(
-            client
-                .get_users_from_ids(&twitch_api::types::Collection::from(ids), &token_guard)
-                .try_collect::<Vec<_>>(),
-        )
-        .unwrap();
+        let mut u: Vec<twitch_api::helix::users::User> = client
+            .get_users_from_ids(&twitch_api::types::Collection::from(ids), &token_guard)
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(|err| {
+                error!("failed to get followed users: err={}", err);
+                err.to_string()
+            })?;
         users.append(&mut u);
     }
 
@@ -1399,12 +1408,6 @@ async fn clear_auth_if_current_async(
     true
 }
 
-/// Clears auth state, channel cache, and background auth tasks.
-/// Used by both explicit logout and automatic auth expiration handling.
-fn clear_auth(app_handle: &AppHandle) {
-    tauri::async_runtime::block_on(clear_auth_async(app_handle, true));
-}
-
 fn persist_authorized_token(state_syncer: &StateSyncer, token: types::UserToken) {
     state_syncer.update::<AuthState>(
         "auth_state",
@@ -1567,9 +1570,9 @@ impl inbound::Scrubber<tauri::Wry> for PepoScrubber {
 
 #[tauri::command]
 #[specta::specta]
-fn logout(app_handle: AppHandle) -> Result<(), String> {
+async fn logout(app_handle: AppHandle) -> Result<(), String> {
     info!("logout");
-    clear_auth(&app_handle);
+    clear_auth_async(&app_handle, true).await;
     Ok(())
 }
 
