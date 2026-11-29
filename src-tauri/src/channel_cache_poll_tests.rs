@@ -145,10 +145,11 @@ fn runtime_token() -> twitch_oauth2::UserToken {
     )
 }
 
-async fn poll_once(
+async fn poll_once_with_joined(
     client: &HelixClient<'_, ScriptedClient>,
     published: &RefCell<Published>,
     settings: types::ChannelCacheSettings,
+    joined: Vec<ChannelCacheCandidate>,
 ) -> Result<(), ChannelCacheFetchError> {
     let previous = published.borrow().cache.clone();
     complete_channel_cache_poll(
@@ -157,7 +158,7 @@ async fn poll_once(
             &runtime_token(),
             settings,
             &previous,
-            Vec::new(),
+            joined,
             CHANNEL_CACHE_POLL_TIMEOUT,
         ),
         |update| {
@@ -172,6 +173,14 @@ async fn poll_once(
         },
     )
     .await
+}
+
+async fn poll_once(
+    client: &HelixClient<'_, ScriptedClient>,
+    published: &RefCell<Published>,
+    settings: types::ChannelCacheSettings,
+) -> Result<(), ChannelCacheFetchError> {
+    poll_once_with_joined(client, published, settings, Vec::new()).await
 }
 
 fn assert_retained(published: &Published) {
@@ -223,13 +232,13 @@ async fn failures_keep_data_and_recurring_poll_resumes_updates() {
                     identity: Some(identity()),
                 })
         },
-        |context, failure| {
+        |context, failure, _| {
             if failure.identity.is_some() {
                 assert_retained(&published.borrow());
             }
             errors.borrow_mut().push(context);
             async move {
-                channel_cache_poll_should_stop(
+                channel_cache_poll_action(
                     &failure,
                     async { panic!("non-auth failure invoked credential recovery") },
                     |_| async { panic!("non-auth failure cleared credentials") },
@@ -248,8 +257,15 @@ async fn failures_keep_data_and_recurring_poll_resumes_updates() {
     let published = published.borrow();
     assert_eq!(published.updates, 1);
     assert_eq!(published.followed, ["maya"]);
+    assert_eq!(
+        published.cache.load_state,
+        types::ChannelCacheLoadState::Ready
+    );
+    assert!(published.cache.last_refreshed_at.is_some());
     assert_eq!(published.cache.channels.len(), 1);
     assert!(published.cache.channels["maya"].is_live);
+    assert!(published.cache.channels["maya"].is_followed);
+    assert!(!published.cache.channels["maya"].is_joined);
     assert_eq!(
         published.cache.channels["maya"]
             .stream
@@ -258,7 +274,9 @@ async fn failures_keep_data_and_recurring_poll_resumes_updates() {
             .title,
         "Recovered"
     );
-    assert!(client.get_client().uris.lock().unwrap()[0].contains("user_id=14012"));
+    let followed_uri = &client.get_client().uris.lock().unwrap()[0];
+    assert!(followed_uri.contains("user_id=14012"));
+    assert!(followed_uri.contains("first=100"));
     client.get_client().assert_finished();
 }
 
@@ -296,14 +314,13 @@ async fn failures_after_partial_fetch_never_publish() {
         assert_eq!(failure.operation, operation);
         assert_eq!(failure.status, Some(500));
         assert_retained(&published.borrow());
-        assert!(client
-            .get_client()
-            .uris
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .contains("after=next"));
+        let uris = client.get_client().uris.lock().unwrap();
+        assert!(uris[0].contains("first=100"));
+        assert!(uris.last().unwrap().contains("after=next"));
+        if operation == "followed_channels" {
+            assert!(uris.last().unwrap().contains("first=100"));
+        }
+        drop(uris);
         client.get_client().assert_finished();
     }
 }
@@ -409,6 +426,107 @@ async fn later_user_chunk_failure_keeps_cache_and_membership() {
     client.get_client().assert_finished();
 }
 
+#[tokio::test(start_paused = true)]
+async fn user_lookup_chunks_run_concurrently_and_populate_membership_flags() {
+    let followed = serde_json::json!({
+        "total": 2,
+        "data": [
+            {
+                "broadcaster_id": "1",
+                "broadcaster_login": "maya",
+                "broadcaster_name": "Maya",
+                "followed_at": "2026-01-01T00:00:00Z"
+            },
+            {
+                "broadcaster_id": "2",
+                "broadcaster_login": "luna",
+                "broadcaster_name": "Luna",
+                "followed_at": "2026-01-01T00:00:00Z"
+            }
+        ],
+        "pagination": {}
+    })
+    .to_string();
+    let user_body = |id: &str, login: &str, name: &str| {
+        serde_json::json!({
+            "data": [{
+                "id": id,
+                "login": login,
+                "display_name": name,
+                "type": "",
+                "broadcaster_type": "",
+                "description": "",
+                "profile_image_url": format!("https://example.test/{login}.png"),
+                "offline_image_url": "",
+                "view_count": 0,
+                "created_at": "2026-01-01T00:00:00Z"
+            }]
+        })
+        .to_string()
+        .into_bytes()
+    };
+    let client = ScriptedClient::new([
+        reply(FOLLOWED_PATH, 200, followed),
+        Step::Response(
+            USERS_PATH,
+            200,
+            user_body("3", "guest", "Guest"),
+            Duration::from_secs(10),
+        ),
+        Step::Response(
+            USERS_PATH,
+            200,
+            user_body("2", "luna", "Luna"),
+            Duration::from_secs(10),
+        ),
+        Step::Response(
+            USERS_PATH,
+            200,
+            user_body("1", "maya", "Maya"),
+            Duration::from_secs(10),
+        ),
+        reply(STREAMS_PATH, 200, LIVE),
+    ]);
+    let published = RefCell::new(Published::default());
+    let settings = types::ChannelCacheSettings {
+        user_lookup_chunk_size: 1,
+        ..Default::default()
+    };
+    let joined = vec![
+        ChannelCacheCandidate::joined("3".to_owned(), "guest".to_owned(), "Guest".to_owned()),
+        ChannelCacheCandidate::joined("1".to_owned(), "maya".to_owned(), "Maya".to_owned()),
+    ];
+    let started = tokio::time::Instant::now();
+    poll_once_with_joined(&client, &published, settings, joined)
+        .await
+        .unwrap();
+
+    // All three 10s user-lookup chunks overlap concurrently instead of taking 30s serially.
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    let published = published.borrow();
+    assert_eq!(
+        published.cache.load_state,
+        types::ChannelCacheLoadState::Ready
+    );
+    assert!(published.cache.last_refreshed_at.is_some());
+    assert!(published.cache.channels["maya"].is_followed);
+    assert!(published.cache.channels["maya"].is_joined);
+    assert_eq!(
+        published.cache.channels["maya"].profile_image_url,
+        "https://example.test/maya.png"
+    );
+    assert!(published.cache.channels["luna"].is_followed);
+    assert!(!published.cache.channels["luna"].is_joined);
+    assert!(!published.cache.channels["guest"].is_followed);
+    assert!(published.cache.channels["guest"].is_joined);
+    let uris = client.get_client().uris.lock().unwrap();
+    assert!(uris[0].contains("first=100"));
+    assert!(uris[1].contains("id=3"));
+    assert!(uris[2].contains("id=2"));
+    assert!(uris[3].contains("id=1"));
+    client.get_client().assert_finished();
+}
+
 #[tokio::test]
 async fn authentication_classification_uses_http_status_at_every_stage() {
     let body_claims_401 =
@@ -455,21 +573,25 @@ async fn authentication_recovery_preserves_existing_stop_and_clear_policy() {
         },
         issue: token::AuthIssue::permanent("refresh_token_rejected"),
     };
-    for (result, expected_stop, expected_clear) in [
-        (Ok(()), false, None),
+    for (result, expected_action, expected_clear) in [
+        (Ok(()), ChannelCachePollAction::RetryImmediately, None),
         (
             Err(token::RecoveryError::RetryLater(token::AuthIssue::retry(
                 "connect",
             ))),
-            false,
+            ChannelCachePollAction::WaitForNextPoll,
             None,
         ),
-        (Err(token::RecoveryError::SessionChanged), true, None),
+        (
+            Err(token::RecoveryError::SessionChanged),
+            ChannelCachePollAction::Stop,
+            None,
+        ),
         (
             Err(token::RecoveryError::ReauthenticationRequired(
                 terminal.clone(),
             )),
-            true,
+            ChannelCachePollAction::Stop,
             Some(terminal),
         ),
     ] {
@@ -483,7 +605,7 @@ async fn authentication_recovery_preserves_existing_stop_and_clear_policy() {
         };
         let recovered = Cell::new(false);
         let cleared = RefCell::new(None);
-        let stop = channel_cache_poll_should_stop(
+        let action = channel_cache_poll_action(
             &failure,
             async {
                 recovered.set(true);
@@ -496,11 +618,23 @@ async fn authentication_recovery_preserves_existing_stop_and_clear_policy() {
         )
         .await;
         assert!(recovered.get());
-        assert_eq!(stop, expected_stop);
+        assert_eq!(action, expected_action);
         assert_eq!(*cleared.borrow(), expected_clear);
         assert_retained(&published.borrow());
         client.get_client().assert_finished();
     }
+
+    let session_lost = ChannelCachePollError {
+        failure: ChannelCacheFetchError::session_unavailable(),
+        identity: Some(identity()),
+    };
+    let action = channel_cache_poll_action(
+        &session_lost,
+        async { panic!("session loss invoked recovery") },
+        |_| async { panic!("session loss cleared credentials") },
+    )
+    .await;
+    assert_eq!(action, ChannelCachePollAction::Stop);
 }
 
 #[tokio::test(start_paused = true)]
@@ -513,10 +647,10 @@ async fn unavailable_session_stops_initial_poll_without_recovery_or_sleep() {
             attempts.set(attempts.get() + 1);
             std::future::ready(Err(no_session()))
         },
-        |context, failure| {
+        |context, failure, _| {
             assert_eq!(context, "initial");
             async move {
-                channel_cache_poll_should_stop(
+                channel_cache_poll_action(
                     &failure,
                     async { panic!("unavailable session invoked recovery") },
                     |_| async { panic!("unavailable session cleared credentials") },
@@ -549,10 +683,10 @@ async fn disabled_recurring_polling_keeps_initial_poll_and_rechecks_settings() {
                 Err(no_session())
             })
         },
-        |context, failure| {
+        |context, failure, _| {
             assert_eq!(context, "recurring");
             async move {
-                channel_cache_poll_should_stop(
+                channel_cache_poll_action(
                     &failure,
                     async { panic!("unavailable session invoked recovery") },
                     |_| async { panic!("unavailable session cleared credentials") },
@@ -592,11 +726,136 @@ async fn manual_retry_runs_when_recurring_directory_polling_is_disabled() {
                 Err(no_session())
             })
         },
-        |_, _| std::future::ready(true),
+        |_, _, _| std::future::ready(ChannelCachePollAction::Stop),
         Some(retry.clone()),
     )
     .await;
     assert_eq!(attempts.get(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovered_auth_rejection_retries_immediately_without_waiting_for_poll_interval() {
+    let client = ScriptedClient::new([reply(FOLLOWED_PATH, 401, "")].into_iter().chain(success()));
+    let published = RefCell::new(Published::default());
+    let attempts = Cell::new(0);
+    let settings = types::ChannelCacheSettings {
+        recurring_poll_enabled: false,
+        poll_interval_secs: 60,
+        ..Default::default()
+    };
+    let retry = Arc::new(tokio::sync::Notify::new());
+    let started = tokio::time::Instant::now();
+    let poll_elapsed = Cell::new(None);
+    run_channel_cache_poll_loop_with_wake(
+        || settings,
+        || {
+            let attempt = attempts.get();
+            attempts.set(attempt + 1);
+            let client = &client;
+            let published = &published;
+            let retry = &retry;
+            let poll_elapsed = &poll_elapsed;
+            async move {
+                if attempt == 2 {
+                    return Err(no_session());
+                }
+                let result = poll_once(client, published, settings)
+                    .await
+                    .map_err(|failure| ChannelCachePollError {
+                        failure,
+                        identity: Some(identity()),
+                    });
+                if result.is_ok() {
+                    poll_elapsed.set(Some(started.elapsed()));
+                    retry.notify_one();
+                }
+                result
+            }
+        },
+        |context, failure, can_retry_immediately| async move {
+            if failure.identity.is_some() {
+                assert_eq!(context, "initial");
+                assert!(can_retry_immediately);
+            }
+            channel_cache_poll_action(&failure, async { Ok(()) }, |_| async {
+                panic!("recovered 401 cleared credentials")
+            })
+            .await
+        },
+        Some(retry.clone()),
+    )
+    .await;
+    assert_eq!(attempts.get(), 3);
+    assert_eq!(poll_elapsed.get(), Some(Duration::ZERO));
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(published.borrow().updates, 1);
+    assert_eq!(published.borrow().followed, ["maya"]);
+    client.get_client().assert_finished();
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_auth_rejection_caps_immediate_retry_and_waits_for_next_poll() {
+    let client = ScriptedClient::new(
+        [reply(FOLLOWED_PATH, 401, ""), reply(FOLLOWED_PATH, 401, "")]
+            .into_iter()
+            .chain(success()),
+    );
+    let published = RefCell::new(Published::default());
+    let attempts = Cell::new(0);
+    let can_retry_flags = RefCell::new(Vec::new());
+    let settings = types::ChannelCacheSettings {
+        poll_interval_secs: 60,
+        ..Default::default()
+    };
+    let started = tokio::time::Instant::now();
+    let recovered_at = Cell::new(None);
+    run_channel_cache_poll_loop(
+        || settings,
+        || {
+            let attempt = attempts.get();
+            attempts.set(attempt + 1);
+            let client = &client;
+            let published = &published;
+            let recovered_at = &recovered_at;
+            async move {
+                if attempt == 3 {
+                    return Err(no_session());
+                }
+                let result = poll_once(client, published, settings)
+                    .await
+                    .map_err(|failure| ChannelCachePollError {
+                        failure,
+                        identity: Some(identity()),
+                    });
+                if result.is_ok() {
+                    recovered_at.set(Some(started.elapsed()));
+                }
+                result
+            }
+        },
+        |_, failure, can_retry_immediately| {
+            if failure.identity.is_some() {
+                can_retry_flags.borrow_mut().push(can_retry_immediately);
+            }
+            async move {
+                let action = channel_cache_poll_action(&failure, async { Ok(()) }, |_| async {
+                    panic!("recovered 401 cleared credentials")
+                })
+                .await;
+                if action == ChannelCachePollAction::RetryImmediately && !can_retry_immediately {
+                    ChannelCachePollAction::WaitForNextPoll
+                } else {
+                    action
+                }
+            }
+        },
+    )
+    .await;
+    assert_eq!(*can_retry_flags.borrow(), [true, false]);
+    assert_eq!(recovered_at.get(), Some(Duration::from_secs(60)));
+    assert_eq!(started.elapsed(), Duration::from_secs(120));
+    assert_eq!(published.borrow().updates, 1);
+    client.get_client().assert_finished();
 }
 
 #[tokio::test]

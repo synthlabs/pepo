@@ -1,7 +1,19 @@
 <script lang="ts">
+	import { setContext } from 'svelte';
 	import * as Sidebar from '$lib/components/ui/sidebar';
 	import AppSidebar from '$lib/components/app-sidebar.svelte';
 	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
+	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
+	import { sidebarNative } from './native.svelte';
+
+	const network = new NetworkStatusController();
+	const originalShow = network.show.bind(network);
+	network.show = (opener: HTMLElement) => {
+		sidebarNative.networkOpens += 1;
+		originalShow(opener);
+	};
+	setContext(NETWORK_STATUS_CONTEXT, network);
+	sidebarNative.network = network;
 
 	let {
 		open = $bindable(true),

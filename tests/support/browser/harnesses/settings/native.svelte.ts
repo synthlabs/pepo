@@ -81,7 +81,23 @@ export class SyncedState {
 			};
 		}
 		if (key === 'channel_cache') {
-			value = { channels: { maya: { display_name: 'Maya', is_live: false } } };
+			value = {
+				channels: {
+					maya: {
+						broadcaster_id: '1',
+						login: 'maya',
+						display_name: 'Maya',
+						profile_image_url: '',
+						is_live: false,
+						is_partner: false,
+						is_followed: true,
+						is_joined: false,
+						stream: null
+					}
+				},
+				load_state: 'ready',
+				last_refreshed_at: 1700000000000
+			};
 		}
 		if (key === 'app_settings') {
 			if (!sessionStorage.getItem('settings-check-started')) {
@@ -129,14 +145,6 @@ export class SyncedState {
 }
 
 export const commands = {
-	getFollowedChannels: async () => ({
-		status: 'ok',
-		data: [{ id: '1', login: 'maya', display_name: 'Maya', profile_image_url: '' }]
-	}),
-	getChannelInfo: async () => ({
-		status: 'ok',
-		data: { broadcaster_id: '1', broadcaster_login: 'maya', broadcaster_name: 'Maya' }
-	}),
 	logout: async () => ({ status: 'ok' })
 };
 export default { debug() {}, info() {}, error() {} };

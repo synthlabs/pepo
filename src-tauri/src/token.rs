@@ -204,6 +204,13 @@ impl TokenManagerState {
             .is_some_and(|snapshot| snapshot.identity == *identity)
     }
 
+    fn matches_session(&self, identity: &TokenIdentity) -> bool {
+        self.active_snapshot().is_some_and(|snapshot| {
+            snapshot.identity.user_id == identity.user_id
+                && snapshot.identity.session == identity.session
+        })
+    }
+
     fn persisted(&self) -> StoredTokenState {
         let mut tokens = self.unrestored_tokens.clone();
         tokens.extend(
@@ -491,6 +498,25 @@ fn new_device_builder() -> twitch_oauth2::DeviceUserTokenBuilder {
     )
 }
 
+async fn ensure_loaded_with<F, Fut>(
+    state: &Mutex<TokenManagerState>,
+    maintenance: &TokenMaintenance,
+    load: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    if state.lock().await.loaded {
+        return Ok(());
+    }
+    let _guard = maintenance.gate.lock().await;
+    if state.lock().await.loaded {
+        return Ok(());
+    }
+    load().await
+}
+
 #[derive(Clone)]
 pub struct TokenManager {
     state: Arc<Mutex<TokenManagerState>>,
@@ -515,73 +541,71 @@ impl TokenManager {
     }
 
     pub async fn ensure_loaded(&self, seed_token: Option<types::UserToken>) -> Result<(), String> {
-        let _guard = self.maintenance.gate.lock().await;
-        if self.state.lock().await.loaded {
-            return Ok(());
-        }
+        ensure_loaded_with(&self.state, &self.maintenance, || async move {
+            let mut stored = self.read_persisted_state();
+            let mut changed = seed_token
+                .map(|token| stored.seed_from_auth_token(token))
+                .unwrap_or(false);
+            changed = stored.repair_active_user_id() || changed;
 
-        let mut stored = self.read_persisted_state();
-        let mut changed = seed_token
-            .map(|token| stored.seed_from_auth_token(token))
-            .unwrap_or(false);
-        changed = stored.repair_active_user_id() || changed;
-
-        if changed {
-            self.write_persisted_state(&stored)?;
-        }
-
-        let mut runtime_tokens = BTreeMap::new();
-        for (user_id, public_token) in &stored.tokens {
-            match public_token.clone().into_unvalidated_twitch_token() {
-                Some(twitch_token) => {
-                    let token_user_id = twitch_token.user_id.to_string();
-                    let public = public_from_twitch_token(
-                        twitch_token.clone(),
-                        Some(public_token.profile_image_url.clone()),
-                    );
-                    runtime_tokens.insert(
-                        token_user_id.clone(),
-                        ManagedToken {
-                            twitch: twitch_token,
-                            public,
-                            identity: TokenIdentity {
-                                user_id: token_user_id,
-                                session: runtime_tokens.len() as u64 + 1,
-                                generation: runtime_tokens.len() as u64 + 1,
-                            },
-                            last_failure: None,
-                        },
-                    );
-                }
-                None => warn!(
-                    user_id,
-                    "failed to restore persisted token into runtime manager"
-                ),
+            if changed {
+                self.write_persisted_state(&stored)?;
             }
-        }
 
-        let active_user_id = stored
-            .active_user_id
-            .filter(|user_id| runtime_tokens.contains_key(user_id))
-            .or_else(|| runtime_tokens.keys().next().cloned());
+            let mut runtime_tokens = BTreeMap::new();
+            for (user_id, public_token) in &stored.tokens {
+                match public_token.clone().into_unvalidated_twitch_token() {
+                    Some(twitch_token) => {
+                        let token_user_id = twitch_token.user_id.to_string();
+                        let public = public_from_twitch_token(
+                            twitch_token.clone(),
+                            Some(public_token.profile_image_url.clone()),
+                        );
+                        runtime_tokens.insert(
+                            token_user_id.clone(),
+                            ManagedToken {
+                                twitch: twitch_token,
+                                public,
+                                identity: TokenIdentity {
+                                    user_id: token_user_id,
+                                    session: runtime_tokens.len() as u64 + 1,
+                                    generation: runtime_tokens.len() as u64 + 1,
+                                },
+                                last_failure: None,
+                            },
+                        );
+                    }
+                    None => warn!(
+                        user_id,
+                        "failed to restore persisted token into runtime manager"
+                    ),
+                }
+            }
 
-        let mut state = self.state.lock().await;
-        if state.loaded {
-            return Ok(());
-        }
-        state.generation = runtime_tokens.len() as u64;
-        state.unrestored_tokens = stored
-            .tokens
-            .into_iter()
-            .filter(|(user_id, _)| !runtime_tokens.contains_key(user_id))
-            .collect();
-        state.tokens = runtime_tokens;
-        state.active_user_id = active_user_id;
-        state.loaded = true;
-        state.dirty = true;
-        self.persist_runtime_state(&state)?;
-        state.dirty = false;
-        Ok(())
+            let active_user_id = stored
+                .active_user_id
+                .filter(|user_id| runtime_tokens.contains_key(user_id))
+                .or_else(|| runtime_tokens.keys().next().cloned());
+
+            let mut state = self.state.lock().await;
+            if state.loaded {
+                return Ok(());
+            }
+            state.generation = runtime_tokens.len() as u64;
+            state.unrestored_tokens = stored
+                .tokens
+                .into_iter()
+                .filter(|(user_id, _)| !runtime_tokens.contains_key(user_id))
+                .collect();
+            state.tokens = runtime_tokens;
+            state.active_user_id = active_user_id;
+            state.loaded = true;
+            state.dirty = true;
+            self.persist_runtime_state(&state)?;
+            state.dirty = false;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn start_device_code_flow(
@@ -691,6 +715,20 @@ impl TokenManager {
     ) -> Option<AuthSessionGuard<'_>> {
         let state = self.state.lock().await;
         if identity.is_some_and(|identity| !state.matches(identity)) {
+            return None;
+        }
+        Some(AuthSessionGuard {
+            state,
+            manager: self,
+        })
+    }
+
+    pub(crate) async fn guard_active_session(
+        &self,
+        identity: &TokenIdentity,
+    ) -> Option<AuthSessionGuard<'_>> {
+        let state = self.state.lock().await;
+        if !state.matches_session(identity) {
             return None;
         }
         Some(AuthSessionGuard {
@@ -1483,5 +1521,109 @@ mod tests {
         assert!(state.seed_from_auth_token(public_token("1", "first")));
         assert_eq!(state.tokens["1"].access_token, "access-1");
         assert_eq!(state.active_user_id.as_deref(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn ensure_loaded_does_not_block_on_inflight_maintenance_once_loaded() {
+        let (state, identity) = runtime_state(Duration::ZERO);
+        state.lock().await.loaded = true;
+        let maintenance = TokenMaintenance::default();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let client = ScriptedClient::new([ScriptStep::Wait(
+            started.clone(),
+            release.clone(),
+            200,
+            ROTATED,
+        )]);
+
+        let maintain = maintenance.run(&state, &client, &identity, options(false), |_| Ok(()));
+        let fast_path = async {
+            started.notified().await;
+            let result = tokio::time::timeout(
+                Duration::from_millis(200),
+                ensure_loaded_with(&state, &maintenance, || async {
+                    panic!("loaded state must not re-run persistence load");
+                }),
+            )
+            .await
+            .expect("ensure_loaded blocked behind maintenance gate");
+            assert!(result.is_ok());
+            release.notify_one();
+        };
+
+        let (maintain_result, ()) = tokio::join!(maintain, fast_path);
+        assert!(maintain_result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn ensure_loaded_serializes_initial_load_on_maintenance_gate() {
+        let state = Mutex::new(TokenManagerState::default());
+        let maintenance = TokenMaintenance::default();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let loads = AtomicUsize::new(0);
+
+        let first = ensure_loaded_with(&state, &maintenance, || {
+            let started = started.clone();
+            let release = release.clone();
+            let state = &state;
+            let loads = &loads;
+            async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                started.notify_one();
+                release.notified().await;
+                state.lock().await.loaded = true;
+                Ok(())
+            }
+        });
+        let second = async {
+            started.notified().await;
+            let wait_second = ensure_loaded_with(&state, &maintenance, || async {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+            release.notify_one();
+            wait_second.await
+        };
+
+        let (first_result, second_result) = tokio::join!(first, second);
+        assert!(first_result.is_ok());
+        assert!(second_result.is_ok());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn matches_session_survives_token_rotation_but_rejects_logout_and_new_session() {
+        let (state, identity) = runtime_state(Duration::ZERO);
+        let maintenance = TokenMaintenance::default();
+        let client = ScriptedClient::new([ScriptStep::Response(200, ROTATED)]);
+
+        let rotated = maintenance
+            .run(&state, &client, &identity, options(false), |_| Ok(()))
+            .await
+            .unwrap();
+        assert_ne!(rotated.identity.generation, identity.generation);
+        assert_eq!(rotated.identity.session, identity.session);
+
+        {
+            let locked = state.lock().await;
+            assert!(!locked.matches(&identity));
+            assert!(locked.matches_session(&identity));
+        }
+
+        {
+            let mut locked = state.lock().await;
+            let new_session = locked.next_identity("1".to_owned(), None);
+            locked.tokens.get_mut("1").unwrap().identity = new_session;
+            assert!(!locked.matches_session(&identity));
+        }
+
+        {
+            let mut locked = state.lock().await;
+            locked.tokens.clear();
+            locked.active_user_id = None;
+            assert!(!locked.matches_session(&identity));
+        }
     }
 }

@@ -1,0 +1,332 @@
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChannelCache, ChannelStatus } from '$lib/bindings';
+import { NetworkStatusController } from '$lib/network/status.svelte';
+
+const mocks = vi.hoisted(() => ({
+	goto: vi.fn(),
+	logout: vi.fn(async () => ({ status: 'ok', data: null })),
+	page: { url: new URL('http://localhost/app') },
+	authState: {
+		ready: true,
+		obj: {
+			phase: 'authorized' as const,
+			device_code: '',
+			token: {
+				access_token: 'a',
+				client_id: 'c',
+				login: 'jerod',
+				user_id: '2',
+				refresh_token: null,
+				expires_in: 3600,
+				profile_image_url: ''
+			}
+		}
+	}
+}));
+
+const storeHarness = vi.hoisted(() => ({
+	cache: null as { ready: boolean; obj: ChannelCache } | null
+}));
+
+vi.mock('$app/state', async () => {
+	const { createPageMock } = await import('../../support/unit/channel-cache-mock.svelte');
+	const pageState = createPageMock();
+	mocks.page = pageState;
+	return { page: pageState };
+});
+vi.mock('$app/navigation', () => ({ goto: mocks.goto }));
+vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$utils/log', () => ({ default: { debug: vi.fn(), error: vi.fn() } }));
+vi.mock('$utils/inbound', () => ({
+	ReportWizard: () => ({})
+}));
+vi.mock('$lib/bindings.ts', () => ({
+	commands: { logout: mocks.logout }
+}));
+vi.mock('$lib/bindings', () => ({
+	commands: { logout: mocks.logout }
+}));
+vi.mock('$lib/stores/auth.svelte', () => ({
+	authState: mocks.authState
+}));
+vi.mock('$lib/stores/channel-cache.svelte', async () => {
+	const { createChannelCacheMock } = await import('../../support/unit/channel-cache-mock.svelte');
+	const cache = createChannelCacheMock();
+	storeHarness.cache = cache;
+	return { channelCache: cache };
+});
+
+import AppSidebarFixture from '../../support/unit/fixtures/app-sidebar.svelte';
+
+function makeChannel(overrides: Partial<ChannelStatus> = {}): ChannelStatus {
+	return {
+		broadcaster_id: '1',
+		login: 'maya',
+		display_name: 'Maya',
+		profile_image_url: 'https://example.com/maya.png',
+		is_live: false,
+		is_partner: false,
+		is_followed: true,
+		is_joined: false,
+		stream: null,
+		...overrides
+	};
+}
+
+let component: ReturnType<typeof mount> | undefined;
+const originalGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+
+async function flushUi() {
+	flushSync();
+	await tick();
+	flushSync();
+}
+
+beforeEach(() => {
+	mocks.goto.mockReset();
+	mocks.logout.mockClear();
+	mocks.page.url = new URL('http://localhost/app');
+	if (storeHarness.cache) {
+		storeHarness.cache.ready = true;
+		storeHarness.cache.obj = {
+			channels: {},
+			load_state: 'idle',
+			last_refreshed_at: null
+		};
+	}
+	vi.stubGlobal('matchMedia', () => ({
+		matches: false,
+		media: '',
+		addEventListener() {},
+		removeEventListener() {},
+		dispatchEvent: () => false
+	}));
+	vi.stubGlobal(
+		'ResizeObserver',
+		class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		}
+	);
+	Object.defineProperty(Element.prototype, 'getAnimations', {
+		configurable: true,
+		value: () => []
+	});
+});
+
+afterEach(async () => {
+	if (component) await unmount(component);
+	component = undefined;
+	await flushUi();
+	document.body.replaceChildren();
+	vi.unstubAllGlobals();
+	if (originalGetAnimations) {
+		Object.defineProperty(Element.prototype, 'getAnimations', originalGetAnimations);
+	} else {
+		Reflect.deleteProperty(Element.prototype, 'getAnimations');
+	}
+});
+
+async function render(network?: NetworkStatusController) {
+	const target = document.createElement('div');
+	document.body.append(target);
+	component = mount(AppSidebarFixture, { target, props: { open: true, network } });
+	await flushUi();
+}
+
+function followingLinks(): HTMLAnchorElement[] {
+	return Array.from(
+		document.querySelectorAll<HTMLAnchorElement>('[data-sidebar-following-list] a')
+	);
+}
+
+describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
+	it('renders persisted followed channels immediately on mount without waiting on RPCs', async () => {
+		storeHarness.cache!.obj = {
+			channels: {
+				zeta: makeChannel({ broadcaster_id: '2', login: 'zeta', display_name: 'Zeta' }),
+				maya: makeChannel({
+					broadcaster_id: '1',
+					login: 'maya',
+					display_name: 'Maya',
+					is_live: true,
+					stream: {
+						game_id: 'g',
+						game_name: 'Game',
+						id: 's1',
+						language: 'en',
+						is_mature: false,
+						started_at: '2026-01-01T00:00:00Z',
+						tags: [],
+						thumbnail_url: '',
+						title: 'Live stream',
+						user_id: '1',
+						user_name: 'Maya',
+						user_login: 'maya',
+						viewer_count: 120
+					}
+				})
+			},
+			load_state: 'loading',
+			last_refreshed_at: 1700000000000
+		};
+
+		await render();
+
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual([
+			'/app/chat/maya',
+			'/app/chat/zeta'
+		]);
+		expect(document.querySelector('[data-sidebar-following-state]')).toBeNull();
+	});
+
+	it('recovers from loading -> error -> ready without remounting and opens shared Background activity', async () => {
+		const network = new NetworkStatusController();
+		const showSpy = vi.spyOn(network, 'show');
+		storeHarness.cache!.obj = {
+			channels: {},
+			load_state: 'loading',
+			last_refreshed_at: null
+		};
+
+		await render(network);
+		expect(document.querySelector('[data-sidebar-following-state="loading"]')).not.toBeNull();
+
+		storeHarness.cache!.obj = {
+			channels: {},
+			load_state: 'error',
+			last_refreshed_at: null
+		};
+		await flushUi();
+		expect(document.querySelector('[data-sidebar-following-state="error"]')).not.toBeNull();
+
+		const button = document.querySelector<HTMLButtonElement>(
+			'[data-sidebar-open-background-activity]'
+		);
+		expect(button).not.toBeNull();
+		button!.click();
+		expect(showSpy).toHaveBeenCalledWith(button);
+
+		storeHarness.cache!.obj = {
+			channels: {
+				maya: makeChannel({ login: 'maya', display_name: 'Maya' })
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000000000
+		};
+		await flushUi();
+
+		expect(document.querySelector('[data-sidebar-following-state]')).toBeNull();
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/maya']);
+	});
+
+	it('keeps cached followed channels visible when a background refresh fails', async () => {
+		storeHarness.cache!.obj = {
+			channels: {
+				maya: makeChannel({ login: 'maya', display_name: 'Maya' })
+			},
+			load_state: 'error',
+			last_refreshed_at: 1700000000000
+		};
+
+		await render();
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/maya']);
+		expect(document.querySelector('[data-sidebar-following-state="error"]')).toBeNull();
+	});
+
+	it('reacts to follow/unfollow, metadata updates, search, and empty state', async () => {
+		storeHarness.cache!.obj = {
+			channels: {
+				korean: makeChannel({ broadcaster_id: '1', login: 'korean', display_name: '마야' }),
+				maya: makeChannel({ broadcaster_id: '2', login: 'maya', display_name: 'Maya' })
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000000000
+		};
+
+		await render();
+		const searchInput = document.querySelector<HTMLInputElement>('#search')!;
+		searchInput.value = '마야';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/korean']);
+
+		searchInput.value = 'nomatch';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+		expect(document.querySelector('[data-sidebar-following-state="no-matches"]')).not.toBeNull();
+
+		searchInput.value = '';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+
+		storeHarness.cache!.obj = {
+			channels: {
+				maya: makeChannel({
+					broadcaster_id: '2',
+					login: 'maya',
+					display_name: 'Maya Updated',
+					profile_image_url: 'https://example.com/updated.png'
+				})
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000001000
+		};
+		await flushUi();
+		expect(followingLinks()).toHaveLength(1);
+		expect(followingLinks()[0].textContent).toContain('Maya Updated');
+
+		storeHarness.cache!.obj = {
+			channels: {},
+			load_state: 'ready',
+			last_refreshed_at: 1700000002000
+		};
+		await flushUi();
+		expect(document.querySelector('[data-sidebar-following-state="empty"]')).not.toBeNull();
+	});
+
+	it('shows only the active non-followed route in the extra group and navigates cleanly on search submit', async () => {
+		mocks.page.url = new URL('http://localhost/app/chat/Summit1G');
+		storeHarness.cache!.obj = {
+			channels: {
+				maya: makeChannel({ broadcaster_id: '1', login: 'maya', is_followed: true }),
+				summit1g: makeChannel({
+					broadcaster_id: '2',
+					login: 'summit1g',
+					display_name: 'summit1g',
+					is_followed: false,
+					is_joined: true
+				}),
+				other_guest: makeChannel({
+					broadcaster_id: '3',
+					login: 'other_guest',
+					display_name: 'Other Guest',
+					is_followed: false,
+					is_joined: true
+				})
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000000000
+		};
+
+		await render();
+		const extraLinks = Array.from(
+			document.querySelectorAll<HTMLAnchorElement>('[data-sidebar-extra-channel] a')
+		);
+		expect(extraLinks.map((a) => a.getAttribute('href'))).toEqual(['/app/chat/summit1g']);
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/maya']);
+
+		mocks.page.url = new URL('http://localhost/app');
+		await flushUi();
+		expect(document.querySelector('[data-sidebar-extra-channel]')).toBeNull();
+
+		const searchInput = document.querySelector<HTMLInputElement>('#search')!;
+		searchInput.value = ' Lirik ';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		searchInput.closest('form')!.requestSubmit();
+		await flushUi();
+		expect(mocks.goto).toHaveBeenCalledWith('/app/chat/lirik');
+	});
+});

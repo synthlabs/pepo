@@ -30,6 +30,8 @@ function status(overrides: Partial<ChannelStatus> = {}): ChannelStatus {
 		profile_image_url: '',
 		is_live: false,
 		is_partner: false,
+		is_followed: true,
+		is_joined: false,
 		stream: null,
 		...overrides
 	};

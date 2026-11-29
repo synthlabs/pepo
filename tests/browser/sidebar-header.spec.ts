@@ -379,3 +379,153 @@ for (const scenario of cases) {
 		}
 	});
 }
+
+for (const open of [true, false] as const) {
+	test(`sidebar channel cache recovery, updates, and overflow (${open ? 'expanded' : 'collapsed'})`, async ({
+		app
+	}) => {
+		const { evaluate, waitFor } = app;
+		await app.viewport(1200, 600);
+		await app.page.goto(`/?harness=sidebar-header&cache=loading&open=${open}`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await waitFor(`!!document.querySelector('[data-sidebar-following-state="loading"]')`);
+		await app.waitForAnimations(
+			'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search]'
+		);
+		assert.equal(
+			await evaluate('document.documentElement.scrollWidth > innerWidth'),
+			false,
+			'loading state horizontal overflow'
+		);
+
+		await evaluate(`sidebarNative.setCache({
+			channels: {},
+			load_state: 'error',
+			last_refreshed_at: null
+		})`);
+		await waitFor(`!!document.querySelector('[data-sidebar-following-state="error"]')`);
+		assert.equal(
+			await evaluate('document.documentElement.scrollWidth > innerWidth'),
+			false,
+			'error state horizontal overflow'
+		);
+		if (open) {
+			await evaluate(`document.querySelector('[data-sidebar-open-background-activity]').click()`);
+			assert.equal(
+				await evaluate('sidebarNative.networkOpens'),
+				1,
+				'error state button opens shared Background activity'
+			);
+		}
+
+		// Offline-to-online recovery populates Following without remounting the sidebar.
+		await evaluate(`window.initialSidebar = document.querySelector('[data-sidebar="sidebar"]');
+		sidebarNative.setCache({
+			channels: {
+				zeta: {
+					broadcaster_id: '2',
+					login: 'zeta',
+					display_name: 'Zeta',
+					profile_image_url: '',
+					is_live: false,
+					is_partner: false,
+					is_followed: true,
+					is_joined: false,
+					stream: null
+				},
+				maya: {
+					broadcaster_id: '1',
+					login: 'maya',
+					display_name: 'Maya',
+					profile_image_url: '',
+					is_live: true,
+					is_partner: true,
+					is_followed: true,
+					is_joined: true,
+					stream: {
+						game_id: 'g',
+						game_name: 'Game',
+						id: 's1',
+						language: 'en',
+						is_mature: false,
+						started_at: '2026-01-01T00:00:00Z',
+						tags: [],
+						thumbnail_url: '',
+						title: 'Recovered live',
+						user_id: '1',
+						user_name: 'Maya',
+						user_login: 'maya',
+						viewer_count: 150
+					}
+				}
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000000000
+		})`);
+		await waitFor(`document.querySelectorAll('[data-sidebar-following-list] a').length === 2`);
+		assert.equal(
+			await evaluate(
+				`window.initialSidebar === document.querySelector('[data-sidebar="sidebar"]')`
+			),
+			true,
+			'recovery preserves sidebar instance without remounting'
+		);
+		assert.deepEqual(
+			await evaluate(
+				`Array.from(document.querySelectorAll('[data-sidebar-following-list] a'), a => a.getAttribute('href'))`
+			),
+			['/app/chat/maya', '/app/chat/zeta'],
+			'live followed channel sorts before offline followed channel'
+		);
+
+		// Follow/unfollow, metadata update, and active non-followed extra channel.
+		await evaluate(`sidebarNative.setPath('/app/chat/summit1g');
+		sidebarNative.setCache({
+			channels: {
+				maya: {
+					broadcaster_id: '1',
+					login: 'maya',
+					display_name: 'Maya Renamed',
+					profile_image_url: '',
+					is_live: false,
+					is_partner: true,
+					is_followed: true,
+					is_joined: false,
+					stream: null
+				},
+				summit1g: {
+					broadcaster_id: '9',
+					login: 'summit1g',
+					display_name: 'summit1g',
+					profile_image_url: '',
+					is_live: true,
+					is_partner: true,
+					is_followed: false,
+					is_joined: true,
+					stream: null
+				}
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000001000
+		})`);
+		await waitFor(
+			`document.querySelectorAll('[data-sidebar-following-list] a').length === 1 && !!document.querySelector('[data-sidebar-extra-channel] a[href="/app/chat/summit1g"]')`
+		);
+		assert.equal(
+			await evaluate(
+				`document.querySelector('[data-sidebar-following-list] a')?.textContent.includes('Maya Renamed')`
+			),
+			true,
+			'display name updates reactively'
+		);
+
+		await evaluate(`sidebarNative.setPath('/app')`);
+		await waitFor(`!document.querySelector('[data-sidebar-extra-channel]')`);
+		assert.equal(
+			await evaluate('document.documentElement.scrollWidth > innerWidth'),
+			false,
+			'populated state horizontal overflow'
+		);
+	});
+}

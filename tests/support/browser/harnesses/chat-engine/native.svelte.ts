@@ -36,21 +36,6 @@ let sequence = 0;
 const histories = new Map<string, any[]>();
 const channelSequences = new Map<string, number>();
 
-const info = (channel: string) => ({
-	broadcaster_id: channel,
-	broadcaster_login: channel,
-	broadcaster_name: channel,
-	game_id: '',
-	game_name: '',
-	broadcaster_language: 'en',
-	title: channel,
-	description: '',
-	tags: [],
-	delay: 0,
-	is_branded_content: false,
-	profile_image_url: ''
-});
-
 const message = (channel: string, text: string) => {
 	const channel_sequence = channelSequences.get(channel) ?? 0;
 	channelSequences.set(channel, channel_sequence + 1);
@@ -202,9 +187,31 @@ export class SyncedState {
 		if (key === 'channel_cache') {
 			this.obj = {
 				channels: {
-					rooma: { display_name: 'Room A', is_live: false },
-					roomb: { display_name: 'Room B', is_live: true }
-				}
+					rooma: {
+						broadcaster_id: 'rooma',
+						login: 'rooma',
+						display_name: 'Room A',
+						profile_image_url: '',
+						is_live: false,
+						is_partner: false,
+						is_followed: true,
+						is_joined: true,
+						stream: null
+					},
+					roomb: {
+						broadcaster_id: 'roomb',
+						login: 'roomb',
+						display_name: 'Room B',
+						profile_image_url: '',
+						is_live: true,
+						is_partner: false,
+						is_followed: true,
+						is_joined: true,
+						stream: null
+					}
+				},
+				load_state: 'ready',
+				last_refreshed_at: 1700000000000
 			};
 		}
 		if (key === 'app_settings') native.settings = this;
@@ -260,21 +267,6 @@ export const commands = {
 	},
 	async acknowledgeChat(request: unknown, cursor: unknown) {
 		native.acknowledgements.push({ request, cursor });
-	},
-	async getChannelInfo(channel: string) {
-		native.metadataRequests++;
-		return { status: 'ok', data: info(channel) };
-	},
-	async getFollowedChannels() {
-		return {
-			status: 'ok',
-			data: ['rooma', 'roomb'].map((login) => ({
-				id: login,
-				login,
-				display_name: login,
-				profile_image_url: ''
-			}))
-		};
 	},
 	async getChatEngineStatus() {
 		return {

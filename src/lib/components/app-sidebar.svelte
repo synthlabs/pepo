@@ -1,66 +1,49 @@
 <script lang="ts">
-	import { onMount, type ComponentProps } from 'svelte';
+	import { getContext, type ComponentProps } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
 	import * as Avatar from '$lib/components/ui/avatar/index.ts';
+	import { Button } from '$lib/components/ui/button/index.ts';
 	import NavUser from '$lib/components/nav-user.svelte';
 	import SidebarControls from '$lib/components/sidebar-controls.svelte';
 	import { Separator } from '$lib/components/ui/separator/index.ts';
+	import { commands, type AuthPhase, type ChannelStatus } from '$lib/bindings.ts';
+	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
 	import {
-		commands,
-		type AuthPhase,
-		type Broadcaster,
-		type ChannelInfo,
-		type ChannelStatus
-	} from '$lib/bindings.ts';
+		getActiveExtraChannel,
+		getFollowedChannels,
+		getFollowingSectionState,
+		normalizeChannelLogin,
+		routeChannelLogin
+	} from '$lib/sidebar/channels';
 	import { authState } from '$lib/stores/auth.svelte';
 	import { channelCache } from '$lib/stores/channel-cache.svelte';
 	import Logger from '$utils/log';
 	import Users from '@lucide/svelte/icons/users';
 
-	let followed_channels: Broadcaster[] = $state([]);
-	let extra_channel: ChannelInfo | null = $state(null);
-	let pending_extra_channel_login: string | null = $state(null);
+	const LOADING_SKELETON_ROWS = [0, 1, 2, 3];
+	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
+
 	let search = $state('');
-	let filtered_channels = $derived(
-		(search
-			? followed_channels.filter((c) => c.login.includes(search.toLowerCase()))
-			: followed_channels
-		).toSorted((a, b) => {
-			const aStatus = channelCache.obj.channels[a.login];
-			const bStatus = channelCache.obj.channels[b.login];
-			const aLive = aStatus?.is_live ? 1 : 0;
-			const bLive = bStatus?.is_live ? 1 : 0;
-			if (aLive !== bLive) return bLive - aLive;
-			const aViewers = aStatus?.stream?.viewer_count ?? 0;
-			const bViewers = bStatus?.stream?.viewer_count ?? 0;
-			return bViewers - aViewers;
+	let followed_channels = $derived(getFollowedChannels(channelCache.obj));
+	let filtered_channels = $derived(getFollowedChannels(channelCache.obj, search));
+	let current_channel = $derived(routeChannelLogin(page.url.pathname));
+	let extra_channel = $derived(getActiveExtraChannel(channelCache.obj, current_channel));
+	let following_state = $derived(
+		getFollowingSectionState({
+			ready: channelCache.ready,
+			loadState: channelCache.obj.load_state,
+			followedCount: followed_channels.length,
+			filteredCount: filtered_channels.length
 		})
-	);
-	let current_channel = $derived(page.url.pathname.match(/^\/app\/chat\/(.+)$/)?.[1] ?? null);
-	let is_extra = $derived(
-		current_channel && !followed_channels.some((f) => f.login === current_channel)
 	);
 
 	function joinChannel(login: string) {
-		if (!followed_channels.some((f) => f.login === login)) {
-			extra_channel = null;
-			pending_extra_channel_login = login;
-			void commands
-				.getChannelInfo(login)
-				.then((result) => {
-					if (result.status === 'ok' && pending_extra_channel_login === login) {
-						extra_channel = result.data;
-					}
-				})
-				.catch((error) => Logger.error('failed to get channel info:', error));
-		} else {
-			extra_channel = null;
-			pending_extra_channel_login = null;
-		}
-		void goto(resolve(`/app/chat/${login}`));
+		const normalized = normalizeChannelLogin(login);
+		if (!normalized) return;
+		void goto(resolve(`/app/chat/${normalized}`));
 	}
 
 	let accounts = $derived(
@@ -86,16 +69,6 @@
 		}
 	}
 
-	onMount(async () => {
-		let channels = await commands.getFollowedChannels();
-		if (channels.status == 'ok') {
-			Logger.debug(channels.data);
-			followed_channels = channels.data;
-		} else {
-			Logger.error('failure', channels.error);
-		}
-	});
-
 	let {
 		ref = $bindable(null),
 		collapsible = 'icon',
@@ -103,22 +76,18 @@
 	}: ComponentProps<typeof Sidebar.Root> = $props();
 </script>
 
-{#snippet channelItem(
-	login: string,
-	displayName: string,
-	imageUrl: string | undefined,
-	status: ChannelStatus | null
-)}
-	<Sidebar.MenuItem isActive={`/app/chat/${login}` === page.url.pathname}>
+{#snippet channelItem(channel: ChannelStatus)}
+	{@const displayName = channel.display_name || channel.login}
+	<Sidebar.MenuItem isActive={current_channel === channel.login}>
 		<Sidebar.MenuButton size="lg" class="p-2">
 			{#snippet child({ props })}
-				<a href={resolve(`/app/chat/${login}`)} {...props}>
+				<a href={resolve(`/app/chat/${channel.login}`)} {...props}>
 					<div class="relative">
 						<Avatar.Root class="size-8">
-							<Avatar.Image src={imageUrl} alt={displayName} />
+							<Avatar.Image src={channel.profile_image_url || undefined} alt={displayName} />
 							<Avatar.Fallback>{displayName}</Avatar.Fallback>
 						</Avatar.Root>
-						{#if status?.is_live}
+						{#if channel.is_live}
 							<span
 								class="bg-primary ring-sidebar absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2"
 							></span>
@@ -126,18 +95,18 @@
 					</div>
 					<div class="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
 						<span>{displayName}</span>
-						{#if status?.stream}
+						{#if channel.stream}
 							<span class="text-muted-foreground block truncate text-xs">
-								{status.stream.title}
+								{channel.stream.title}
 							</span>
 						{/if}
 					</div>
-					{#if status?.stream}
+					{#if channel.stream}
 						<div
 							class="text-muted-foreground flex shrink-0 items-center gap-1 text-xs group-data-[collapsible=icon]:hidden"
 						>
 							<Users class="size-3" />
-							{status.stream.viewer_count.toLocaleString()}
+							{channel.stream.viewer_count.toLocaleString()}
 						</div>
 					{/if}
 				</a>
@@ -149,18 +118,13 @@
 <Sidebar.Root bind:ref {collapsible} {...restProps}>
 	<SidebarControls bind:value={search} onsubmit={joinChannel} />
 	<Sidebar.Content class="overscroll-none">
-		{#if is_extra && extra_channel && extra_channel.broadcaster_login === current_channel}
-			<Sidebar.Group>
+		{#if extra_channel}
+			<Sidebar.Group data-sidebar-extra-channel>
 				<Sidebar.GroupContent>
 					<Sidebar.Menu
 						class="px-2 py-1 transition-[padding] duration-200 ease-linear group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-0"
 					>
-						{@render channelItem(
-							extra_channel.broadcaster_login,
-							extra_channel.broadcaster_name,
-							extra_channel.profile_image_url,
-							channelCache.obj.channels[extra_channel.broadcaster_login] ?? null
-						)}
+						{@render channelItem(extra_channel)}
 					</Sidebar.Menu>
 				</Sidebar.GroupContent>
 			</Sidebar.Group>
@@ -168,18 +132,65 @@
 		<Sidebar.Group>
 			<Sidebar.GroupLabel>Following</Sidebar.GroupLabel>
 			<Sidebar.GroupContent>
-				<Sidebar.Menu
-					class="px-2 py-1 transition-[padding] duration-200 ease-linear group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-0"
-				>
-					{#each filtered_channels as item (item.id)}
-						{@render channelItem(
-							item.login,
-							item.display_name,
-							item.profile_image_url,
-							channelCache.obj.channels[item.login] ?? null
-						)}
-					{/each}
-				</Sidebar.Menu>
+				{#if following_state === 'channels'}
+					<Sidebar.Menu
+						class="px-2 py-1 transition-[padding] duration-200 ease-linear group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-0"
+						data-sidebar-following-list
+					>
+						{#each filtered_channels as item (item.login)}
+							{@render channelItem(item)}
+						{/each}
+					</Sidebar.Menu>
+				{:else if following_state === 'loading'}
+					<Sidebar.Menu
+						aria-busy="true"
+						aria-label="Loading followed channels"
+						class="px-2 py-1 transition-[padding] duration-200 ease-linear group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-0"
+						data-sidebar-following-state="loading"
+					>
+						{#each LOADING_SKELETON_ROWS as row (row)}
+							<Sidebar.MenuItem>
+								<Sidebar.MenuSkeleton
+									showIcon
+									class="h-12 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 [&_[data-sidebar=menu-skeleton-icon]]:size-8 [&_[data-sidebar=menu-skeleton-icon]]:shrink-0 [&_[data-sidebar=menu-skeleton-icon]]:rounded-full [&_[data-sidebar=menu-skeleton-text]]:group-data-[collapsible=icon]:hidden"
+								/>
+							</Sidebar.MenuItem>
+						{/each}
+					</Sidebar.Menu>
+				{:else if following_state === 'error'}
+					<div
+						role="status"
+						class="text-muted-foreground space-y-2 px-4 py-2 text-xs group-data-[collapsible=icon]:hidden"
+						data-sidebar-following-state="error"
+					>
+						<p>Couldn't load followed channels.</p>
+						{#if network}
+							<Button
+								variant="outline"
+								size="sm"
+								class="h-7 text-xs"
+								onclick={(event) => network.show(event.currentTarget)}
+								data-sidebar-open-background-activity
+							>
+								Background activity
+							</Button>
+						{/if}
+					</div>
+				{:else if following_state === 'no-matches'}
+					<p
+						class="text-muted-foreground px-4 py-2 text-xs group-data-[collapsible=icon]:hidden"
+						data-sidebar-following-state="no-matches"
+					>
+						No matching channels
+					</p>
+				{:else}
+					<p
+						class="text-muted-foreground px-4 py-2 text-xs group-data-[collapsible=icon]:hidden"
+						data-sidebar-following-state="empty"
+					>
+						No followed channels
+					</p>
+				{/if}
 			</Sidebar.GroupContent>
 		</Sidebar.Group>
 	</Sidebar.Content>

@@ -23,6 +23,7 @@
 	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
 	import { InternalRoot } from '$internal';
 	import { channelHeader } from '$lib/chat/channel-header';
+	import { normalizeChannelLogin } from '$lib/sidebar/channels';
 	import { userDirectory } from '$lib/chat/users.svelte';
 
 	let { children } = $props();
@@ -45,9 +46,10 @@
 		}
 	});
 
-	let channelStatus = $derived(
-		page.params.id ? (channelCache.obj.channels[page.params.id] ?? null) : null
-	);
+	let channelStatus = $derived.by(() => {
+		const login = normalizeChannelLogin(page.params.id);
+		return login ? (channelCache.obj.channels[login] ?? null) : null;
+	});
 	let header = $derived(channelHeader(page.params.id, channelStatus));
 	let isSettings = $derived(page.url.pathname === resolve('/app/settings'));
 

@@ -32,7 +32,23 @@ export class SyncedState {
 						token: { user_id: '2', login: 'jerod', profile_image_url: '' }
 					}
 				: key === 'channel_cache'
-					? { channels: { maya: { broadcaster_id: '1', display_name: 'Maya', is_live: false } } }
+					? {
+							channels: {
+								maya: {
+									broadcaster_id: '1',
+									login: 'maya',
+									display_name: 'Maya',
+									profile_image_url: '',
+									is_live: false,
+									is_partner: false,
+									is_followed: true,
+									is_joined: true,
+									stream: null
+								}
+							},
+							load_state: 'ready',
+							last_refreshed_at: 1700000000000
+						}
 					: structuredClone(fallback ?? {});
 	}
 	async sync() {
@@ -62,14 +78,6 @@ export const commands = {
 		pending: 0,
 		limited: 0,
 		failures: []
-	}),
-	getFollowedChannels: async () => ({
-		status: 'ok',
-		data: [{ id: '1', login: 'maya', display_name: 'Maya', profile_image_url: '' }]
-	}),
-	getChannelInfo: async () => ({
-		status: 'ok',
-		data: { broadcaster_id: '1', broadcaster_login: 'maya', broadcaster_name: 'Maya' }
 	}),
 	logout: async () => ({ status: 'ok' })
 };

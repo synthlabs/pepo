@@ -136,9 +136,13 @@ describe('shared synced stores', () => {
 					profile_image_url: '',
 					is_live: true,
 					is_partner: false,
+					is_followed: true,
+					is_joined: false,
 					stream: null
 				}
-			}
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000000000
 		};
 
 		harness.emit('auth_state', nextAuth);

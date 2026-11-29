@@ -847,20 +847,35 @@ pub struct Stream {
     pub viewer_count: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
-pub struct ChannelCache {
-    pub channels: HashMap<String, ChannelStatus>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelCacheLoadState {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Error,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
+#[serde(default)]
+pub struct ChannelCache {
+    pub channels: HashMap<String, ChannelStatus>,
+    pub load_state: ChannelCacheLoadState,
+    pub last_refreshed_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
+#[serde(default)]
 pub struct ChannelStatus {
     pub broadcaster_id: String,
     pub login: String,
     pub display_name: String,
     pub profile_image_url: String,
     pub is_live: bool,
-    #[serde(default)]
     pub is_partner: bool,
+    pub is_followed: bool,
+    pub is_joined: bool,
     pub stream: Option<Stream>,
 }
 
@@ -884,48 +899,6 @@ impl From<twitch_api::helix::streams::Stream> for Stream {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Type, Debug)]
-pub struct Broadcaster {
-    /// An ID that uniquely identifies the broadcaster that this user is following.
-    pub id: String,
-    /// The broadcaster’s login name.
-    pub login: String,
-    /// The broadcaster’s display name.
-    pub display_name: String,
-    pub profile_image_url: String,
-    pub offline_image_url: String,
-    pub description: String,
-    pub created_at: String,
-}
-
-impl From<twitch_api::helix::channels::FollowedBroadcaster> for Broadcaster {
-    fn from(item: twitch_api::helix::channels::FollowedBroadcaster) -> Self {
-        Broadcaster {
-            id: item.broadcaster_id.to_string(),
-            login: item.broadcaster_login.to_string(),
-            display_name: item.broadcaster_name.to_string(),
-            profile_image_url: "".to_string(),
-            offline_image_url: "".to_string(),
-            description: "".to_string(),
-            created_at: "".to_string(),
-        }
-    }
-}
-
-impl From<twitch_api::helix::users::User> for Broadcaster {
-    fn from(item: twitch_api::helix::users::User) -> Self {
-        Broadcaster {
-            id: item.id.to_string(),
-            login: item.login.to_string(),
-            display_name: item.display_name.to_string(),
-            profile_image_url: item.profile_image_url.unwrap_or_default(),
-            offline_image_url: item.offline_image_url.unwrap_or_default(),
-            description: item.description.unwrap_or_default(),
-            created_at: item.created_at.to_string(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Type, PartialEq, Eq)]
 pub struct ChatRoomInfo {
     pub broadcaster_id: String,
@@ -939,60 +912,6 @@ impl From<twitch_api::helix::channels::ChannelInformation> for ChatRoomInfo {
             broadcaster_id: channel.broadcaster_id.into(),
             broadcaster_login: channel.broadcaster_login.into(),
             broadcaster_name: channel.broadcaster_name.into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Type)]
-pub struct ChannelInfo {
-    /// Twitch User ID of this channel owner
-    pub broadcaster_id: String,
-    /// Twitch User login of this channel owner
-    pub broadcaster_login: String,
-    /// Twitch user display name of this channel owner
-    pub broadcaster_name: String,
-    /// Current game ID being played on the channel
-    pub game_id: String,
-    /// Name of the game being played on the channel
-    pub game_name: String,
-    /// Language of the channel
-    pub broadcaster_language: String,
-    /// Title of the stream
-    pub title: String,
-    /// Description of the stream
-    #[serde(default)]
-    pub description: String,
-    /// Stream delay in seconds
-    ///
-    /// # Notes
-    ///
-    /// This value may not be accurate, it'll only be accurate when the token belongs to the broadcaster and they are partnered.
-    #[serde(default)]
-    pub delay: i64,
-    /// The tags applied to the channel.
-    pub tags: Vec<String>,
-    /// Boolean flag indicating if the channel has branded content.
-    pub is_branded_content: bool,
-    /// Profile image URL of the broadcaster
-    #[serde(default)]
-    pub profile_image_url: String,
-}
-
-impl From<twitch_api::helix::channels::ChannelInformation> for ChannelInfo {
-    fn from(value: twitch_api::helix::channels::ChannelInformation) -> Self {
-        ChannelInfo {
-            broadcaster_id: value.broadcaster_id.into(),
-            broadcaster_login: value.broadcaster_login.into(),
-            broadcaster_name: value.broadcaster_name.into(),
-            game_id: value.game_id.into(),
-            game_name: value.game_name.into(),
-            broadcaster_language: value.broadcaster_language.clone(),
-            title: value.title.clone(),
-            description: value.description.clone(),
-            delay: value.delay,
-            tags: value.tags.clone(),
-            is_branded_content: value.is_branded_content,
-            profile_image_url: String::new(),
         }
     }
 }

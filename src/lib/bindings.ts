@@ -6,8 +6,6 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	getFollowedChannels: (options?: InvokeOptions) => typedError<Broadcaster[], string>(__TAURI_INVOKE("get_followed_channels", undefined, options)),
-	getChannelInfo: (channelName: string, options?: InvokeOptions) => typedError<ChannelInfo, string>(__TAURI_INVOKE("get_channel_info", { channelName }, options)),
 	subscribeChat: (channelName: string, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<ChatRoomInfo, string>(__TAURI_INVOKE("subscribe_chat", { channelName, request, onEvent }, options)),
 	postSystemMessage: (room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
@@ -105,19 +103,6 @@ export type BadgeRef = {
 	badge: Badge,
 };
 
-export type Broadcaster = {
-	/**  An ID that uniquely identifies the broadcaster that this user is following. */
-	id: string,
-	/**  The broadcaster’s login name. */
-	login: string,
-	/**  The broadcaster’s display name. */
-	display_name: string,
-	profile_image_url: string,
-	offline_image_url: string,
-	description: string,
-	created_at: string,
-};
-
 export type CardAnchor = {
 	x: number,
 	y: number,
@@ -127,7 +112,11 @@ export type CardAnchor = {
 
 export type ChannelCache = {
 	channels: { [key in string]: ChannelStatus },
+	load_state: ChannelCacheLoadState,
+	last_refreshed_at: number | null,
 };
+
+export type ChannelCacheLoadState = "idle" | "loading" | "ready" | "error";
 
 export type ChannelCacheSettings = {
 	recurring_poll_enabled: boolean,
@@ -135,39 +124,6 @@ export type ChannelCacheSettings = {
 	error_log_throttle_enabled: boolean,
 	error_log_throttle_secs: number,
 	user_lookup_chunk_size: number,
-};
-
-export type ChannelInfo = {
-	/**  Twitch User ID of this channel owner */
-	broadcaster_id: string,
-	/**  Twitch User login of this channel owner */
-	broadcaster_login: string,
-	/**  Twitch user display name of this channel owner */
-	broadcaster_name: string,
-	/**  Current game ID being played on the channel */
-	game_id: string,
-	/**  Name of the game being played on the channel */
-	game_name: string,
-	/**  Language of the channel */
-	broadcaster_language: string,
-	/**  Title of the stream */
-	title: string,
-	/**  Description of the stream */
-	description?: string,
-	/**
-	 *  Stream delay in seconds
-	 *
-	 *  # Notes
-	 *
-	 *  This value may not be accurate, it'll only be accurate when the token belongs to the broadcaster and they are partnered.
-	 */
-	delay?: number,
-	/**  The tags applied to the channel. */
-	tags: string[],
-	/**  Boolean flag indicating if the channel has branded content. */
-	is_branded_content: boolean,
-	/**  Profile image URL of the broadcaster */
-	profile_image_url?: string,
 };
 
 export type ChannelMessage = {
@@ -239,7 +195,9 @@ export type ChannelStatus = {
 	display_name: string,
 	profile_image_url: string,
 	is_live: boolean,
-	is_partner?: boolean,
+	is_partner: boolean,
+	is_followed: boolean,
+	is_joined: boolean,
 	stream: Stream | null,
 };
 

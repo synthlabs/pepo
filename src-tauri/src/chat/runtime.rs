@@ -77,7 +77,23 @@ pub async fn resolve_channel(
     engine: &Arc<ChatEngine>,
     login: &str,
 ) -> Result<ChatRoomInfo, String> {
-    if let Some(info) = engine.state.lock().unwrap().directory.get(login).cloned() {
+    let cached = engine.state.lock().unwrap().directory.get(login).cloned();
+    if let Some(info) = cached {
+        let needs_refresh = app
+            .state::<tauri_svelte_synced_store::StateSyncer>()
+            .snapshot::<crate::types::ChannelCache>("channel_cache")
+            .channels
+            .get(login)
+            .is_none_or(|status| !status.is_joined);
+        if needs_refresh {
+            if let Some(token) = app
+                .state::<crate::token::TokenManager>()
+                .active_twitch_token()
+                .await
+            {
+                crate::spawn_joined_channel_cache_refresh(app.clone(), info.clone(), token);
+            }
+        }
         return Ok(info);
     }
     let token = app
@@ -404,13 +420,18 @@ pub fn start(app: AppHandle, engine: Arc<ChatEngine>) {
                     {
                         Ok(()) => {
                             coordinator.cleanup_succeeded(&login);
-                            let mut state = engine.state.lock().unwrap();
-                            state.membership.selected.remove(&login);
-                            if displaced {
-                                state.membership.displaced(&login);
+                            let still_foreground = {
+                                let mut state = engine.state.lock().unwrap();
+                                state.membership.selected.remove(&login);
+                                if displaced {
+                                    state.membership.displaced(&login);
+                                }
+                                state.refresh_notice_roster();
+                                state.membership.foreground.contains(&login)
+                            };
+                            if !still_foreground {
+                                crate::set_channel_cache_joined(&app, &login, false);
                             }
-                            state.refresh_notice_roster();
-                            drop(state);
                             engine.wake();
                         }
                         Err(error) => {
@@ -485,6 +506,7 @@ pub fn start(app: AppHandle, engine: Arc<ChatEngine>) {
                                     if !wanted {
                                         coordinator.require_cleanup(&login);
                                     } else {
+                                        crate::set_channel_cache_joined(&app, &login, true);
                                         let channel = Some((login.clone(), info.broadcaster_id));
                                         badges.schedule(&app, &engine, channel.clone()).await;
                                         emotes.schedule(&app, &engine, channel);

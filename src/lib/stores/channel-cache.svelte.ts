@@ -3,7 +3,9 @@ import type { ChannelCache } from '$lib/bindings';
 import { appErrors } from '$lib/errors/controller';
 
 export const DEFAULT_CHANNEL_CACHE: ChannelCache = {
-	channels: {}
+	channels: {},
+	load_state: 'idle',
+	last_refreshed_at: null
 };
 
 export const channelCache = new SyncedState<ChannelCache>(
