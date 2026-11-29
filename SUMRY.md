@@ -1,25 +1,23 @@
-[commit]: # '82584136c107a01c5c48ba304b714ec788f899a2'
+[commit]: # 'e83b0c011974140d434de0e344691770d3855c82'
 
 Features:
 
+- (release): enable proper mac app signing
+- (usercards): more layout adjustments
 - (usercards): adjust layout and fix focus bug
-- (chat): initial usercard support
-- (chat): support username detection and core primitives
-- (core): support base moderation event notices
-- (settings): add back button
-- (chat): support system messages in the chat timeline
-- (build): add ci make command
 
 Fixes:
 
-- (chat): adjust system notice settings
-- (settings): advanced translation settings page opens correctly
-- (chat): prevent message jittering when translating history
-- (chat): improve performance of scrolling controller
-- (chat): improve performance by reducing timestamp formatting
+- (macos): convert blocking tauri commands to async to prevent startup deadlock
+- (tests): resolved dev startup error
+- (ci): update node test version
 
 Misc:
 
-- refactor: keep sidebar collapse state in localStorage
-- (chat): extract scroll controller
-- (updater): version bump 0.2.32
+- (deps): update utils to 9157723
+- (test): drop test:shared and exclude utils rust workspaces
+- (sync): complete tauri-svelte-synced-store channel and plugin migration
+- (deps): upgrade frontend, rust, pnpm, workflow, and utils dependencies
+- (test): consolidate suites and local verification
+- (deps): update utils to dbaa282
+- (updater): version bump 0.2.33
