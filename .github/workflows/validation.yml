@@ -11,6 +11,9 @@ on:
       aur-access:
         type: boolean
         default: false
+      apple-sign:
+        type: boolean
+        default: false
     secrets:
       TAURI_PEPO_SIGNING_KEY:
         required: false
@@ -20,9 +23,22 @@ on:
         required: false
       AUR_SSH_PRIVATE_KEY:
         required: false
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
 
 env:
   PUBLISH_RELEASE: ${{ inputs.publish && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  APPLE_SIGN_ENABLED: ${{ inputs.apple-sign && github.event_name == 'push' }}
 
 jobs:
   verify:
@@ -122,6 +138,7 @@ jobs:
             args: -- --locked
             bundle-dir: target/release/bundle
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -147,6 +164,20 @@ jobs:
       - name: Read release metadata
         id: metadata
         run: node scripts/ci-metadata.mjs
+      - name: Configure macOS signing keychain
+        if: runner.os == 'macOS' && env.APPLE_SIGN_ENABLED == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            test -n "${!var}" || { echo "${var} is not configured" >&2; exit 1; }
+          done
+          bash utils/packaging/tauri/macos/setup-keychain.sh
       - name: Build signed packages
         uses: tauri-apps/tauri-action@v1
         env:
@@ -154,14 +185,23 @@ jobs:
           INBOUND_WEBHOOK_PEPO: ${{ secrets.INBOUND_WEBHOOK_PEPO }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PEPO_SIGNING_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_PEPO_SIGNING_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && env.APPLE_SIGN_ENABLED == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && env.APPLE_SIGN_ENABLED == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && env.APPLE_SIGN_ENABLED == 'true' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && env.APPLE_SIGN_ENABLED == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          TAURI_MACOS_NOTARIZE_DMG: ${{ runner.os == 'macOS' && env.APPLE_SIGN_ENABLED == 'true' && '1' || '0' }}
         with:
           tagName: ${{ env.PUBLISH_RELEASE == 'true' && steps.metadata.outputs.release-tag || '' }}
           releaseName: ${{ env.PUBLISH_RELEASE == 'true' && format('Pepo v{0}-{1}', steps.metadata.outputs.version, steps.metadata.outputs.short-sha) || '' }}
           releaseBody: ${{ steps.metadata.outputs.release-body }}
-          includeUpdaterJson: ${{ env.PUBLISH_RELEASE == 'true' }}
+          uploadUpdaterJson: ${{ env.PUBLISH_RELEASE == 'true' }}
           releaseDraft: false
           prerelease: false
+          tauriScript: ${{ runner.os == 'macOS' && 'bash utils/packaging/tauri/macos/tauri-build.sh' || '' }}
           args: ${{ matrix.args }}
+      - name: Clean up macOS signing keychain
+        if: always() && runner.os == 'macOS' && env.TAURI_MACOS_KEYCHAIN_PATH != ''
+        run: bash utils/packaging/tauri/macos/cleanup-keychain.sh
       - name: Verify bundles and updater signatures
         id: artifacts
         run: node scripts/ci-artifacts.mjs "${{ matrix.bundle-dir }}"

@@ -22,6 +22,10 @@
             "icons/icon.icns",
             "icons/icon.ico"
         ],
+        "macOS": {
+            "hardenedRuntime": true,
+            "minimumSystemVersion": "10.13"
+        },
         "targets": [
             "deb",
             "rpm",

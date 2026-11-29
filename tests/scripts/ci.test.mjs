@@ -175,7 +175,7 @@ test('pull requests share validation without packaging or secrets', () => {
 	assert.equal(pullRequest.jobs.validation.uses, './.github/workflows/validation.yml');
 	assert.equal(pullRequest.jobs.validation.secrets, undefined);
 	assert.equal(pullRequest.jobs.validation.with, undefined);
-	for (const input of ['packages', 'publish', 'aur-access']) {
+	for (const input of ['packages', 'publish', 'aur-access', 'apple-sign']) {
 		assert.equal(validation.on.workflow_call.inputs[input].default, false);
 	}
 });
@@ -238,11 +238,69 @@ test('publication requires the input, push event, and main ref together', () => 
 					evaluate(buildAction.with.tagName, context),
 					permitted ? 'app-1.0.0-test' : ''
 				);
-				assert.equal(evaluate(buildAction.with.includeUpdaterJson, context), permitted);
+				assert.equal(buildAction.with.includeUpdaterJson, undefined);
+				assert.equal(evaluate(buildAction.with.uploadUpdaterJson, context), permitted);
 				for (const step of publicationSteps) assert.equal(evaluate(step.if, context), permitted);
 			}
 		}
 	}
+});
+
+test('macOS Apple signing and notarization are gated to push releases with keychain cleanup', () => {
+	const appleSecrets = [
+		'APPLE_CERTIFICATE',
+		'APPLE_CERTIFICATE_PASSWORD',
+		'APPLE_SIGNING_IDENTITY',
+		'APPLE_ID',
+		'APPLE_PASSWORD',
+		'APPLE_TEAM_ID'
+	];
+	const pullRequest = workflow('test.yml').jobs.validation;
+	const branch = workflow('test-on-push.yml').jobs.validation;
+	const main = workflow('publish-release.yml').jobs.validation;
+
+	assert.equal(pullRequest.with?.['apple-sign'], undefined);
+	assert.equal(branch.with?.['apple-sign'], undefined);
+	assert.equal(main.with['apple-sign'], true);
+	for (const secret of appleSecrets) {
+		assert.equal(pullRequest.secrets?.[secret], undefined);
+		assert.equal(branch.secrets?.[secret], undefined);
+		assert.equal(main.secrets[secret], `\${{ secrets.${secret} }}`);
+		assert.equal(validation.on.workflow_call.secrets[secret].required, false);
+	}
+
+	for (const appleSign of [false, true]) {
+		for (const eventName of ['push', 'pull_request', 'workflow_dispatch']) {
+			assert.equal(
+				evaluate(validation.env.APPLE_SIGN_ENABLED, {
+					inputs: { 'apple-sign': appleSign },
+					github: { event_name: eventName }
+				}),
+				appleSign && eventName === 'push'
+			);
+		}
+	}
+
+	const steps = validation.jobs.build.steps;
+	const setupStep = steps.find((step) => step.name === 'Configure macOS signing keychain');
+	const buildStep = steps.find((step) => step.uses?.startsWith('tauri-apps/'));
+	const cleanupStep = steps.find((step) => step.name === 'Clean up macOS signing keychain');
+	assert.ok(setupStep);
+	assert.ok(buildStep);
+	assert.ok(cleanupStep);
+	assert.match(setupStep.if, /runner\.os == 'macOS'/);
+	assert.match(setupStep.if, /env\.APPLE_SIGN_ENABLED == 'true'/);
+	assert.match(setupStep.run, /utils\/packaging\/tauri\/macos\/setup-keychain\.sh/);
+	assert.match(buildStep.with.tauriScript, /utils\/packaging\/tauri\/macos\/tauri-build\.sh/);
+	assert.match(buildStep.env.TAURI_MACOS_NOTARIZE_DMG, /APPLE_SIGN_ENABLED/);
+	assert.match(cleanupStep.if, /always\(\)/);
+	assert.match(cleanupStep.run, /utils\/packaging\/tauri\/macos\/cleanup-keychain\.sh/);
+
+	const tauriConfig = JSON.parse(
+		readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8')
+	);
+	assert.equal(tauriConfig.bundle.macOS.hardenedRuntime, true);
+	assert.equal(tauriConfig.bundle.macOS.signingIdentity, undefined);
 });
 
 test('native tests and packages cover all platforms without fail-fast', () => {

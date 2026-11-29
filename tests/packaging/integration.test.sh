@@ -38,6 +38,15 @@ assert_contains "${install_output}" '/utils/packaging/tauri/install.sh'
 assert_contains "${install_output}" "--artifact \"${project_root}/Sample.deb\""
 assert_not_contains "${install_output}" "${project_root}/packaging/install.sh"
 
+macos_release_output="$(make -n release-macos)"
+assert_contains "${macos_release_output}" '/utils/packaging/tauri/macos/release-local.sh'
+assert_contains "${macos_release_output}" "--project-root \"${project_root}\""
+assert_not_contains "${macos_release_output}" '--universal'
+
+macos_universal_output="$(make -n release-macos TAURI_MACOS_UNIVERSAL=1)"
+assert_contains "${macos_universal_output}" '/utils/packaging/tauri/macos/release-local.sh'
+assert_contains "${macos_universal_output}" '--universal'
+
 [[ -f packaging/arch/PKGBUILD ]] || fail 'Pepo Arch descriptor is missing'
 [[ -f packaging/arch/pepo.desktop ]] || fail 'Pepo desktop descriptor is missing'
 [[ -f packaging/aur/PKGBUILD.in ]] || fail 'Pepo AUR descriptor is missing'
