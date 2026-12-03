@@ -529,3 +529,320 @@ for (const open of [true, false] as const) {
 		);
 	});
 }
+
+test('sidebar active indicator slides between channels, tracks collapse and mobile, and respects reduced motion', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+
+	await app.viewport(1200, 600);
+	await page.goto('/?harness=sidebar-header&path=/app/chat/alpha', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('!!document.querySelector("[data-sidebar-following-list]")');
+	await evaluate(`sidebarNative.setCache({
+		channels: {
+			alpha: {
+				broadcaster_id: '1',
+				login: 'alpha',
+				display_name: 'Alpha',
+				profile_image_url: '',
+				is_live: false,
+				is_partner: false,
+				is_followed: true,
+				is_joined: false,
+				stream: null
+			},
+			beta: {
+				broadcaster_id: '2',
+				login: 'beta',
+				display_name: 'Beta',
+				profile_image_url: '',
+				is_live: false,
+				is_partner: false,
+				is_followed: true,
+				is_joined: false,
+				stream: null
+			},
+			gamma: {
+				broadcaster_id: '3',
+				login: 'gamma',
+				display_name: 'Gamma',
+				profile_image_url: '',
+				is_live: false,
+				is_partner: false,
+				is_followed: true,
+				is_joined: false,
+				stream: null
+			},
+			guest: {
+				broadcaster_id: '4',
+				login: 'guest',
+				display_name: 'Guest',
+				profile_image_url: '',
+				is_live: true,
+				is_partner: false,
+				is_followed: false,
+				is_joined: true,
+				stream: null
+			}
+		},
+		load_state: 'ready',
+		last_refreshed_at: 1700000000000
+	})`);
+	await waitFor(
+		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'visible'`
+	);
+	await app.waitForAnimations(
+		'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search], [data-sidebar-active-indicator], [data-sidebar-active-indicator-bar]'
+	);
+	// Wait two frames so post-mount presence transitions are enabled.
+	await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+
+	const measureAlignment = async (href: string) =>
+		evaluate<{
+			indicatorTop: number;
+			indicatorLeft: number;
+			indicatorWidth: number;
+			indicatorHeight: number;
+			itemTop: number;
+			itemHeight: number;
+			sidebarLeft: number;
+			state: string | null;
+			sliding: string | null;
+			barOpacity: string;
+		}>(`(() => {
+			const indicator = document.querySelector('[data-sidebar-active-indicator]');
+			const bar = document.querySelector('[data-sidebar-active-indicator-bar]');
+			const item = document.querySelector('a[href="${href}"]')?.closest('[data-sidebar="menu-item"]');
+			const sidebar = document.querySelector('[data-sidebar="sidebar"]');
+			const ir = indicator.getBoundingClientRect();
+			const tr = item.getBoundingClientRect();
+			const sr = sidebar.getBoundingClientRect();
+			return {
+				indicatorTop: ir.top,
+				indicatorLeft: ir.left,
+				indicatorWidth: ir.width,
+				indicatorHeight: ir.height,
+				itemTop: tr.top,
+				itemHeight: tr.height,
+				sidebarLeft: sr.left,
+				state: indicator.getAttribute('data-state'),
+				sliding: indicator.getAttribute('data-sliding'),
+				barOpacity: getComputedStyle(bar).opacity
+			};
+		})()`);
+
+	const assertAligned = (m: Awaited<ReturnType<typeof measureAlignment>>, label: string) => {
+		assert.equal(m.state, 'visible', `${label} visible`);
+		assert.equal(m.barOpacity, '1', `${label} bar opacity`);
+		assert.equal(m.indicatorWidth, 4, `${label} 4px width`);
+		assert(
+			Math.abs(m.indicatorLeft - m.sidebarLeft) < 1,
+			`${label} left aligned (${m.indicatorLeft} vs ${m.sidebarLeft})`
+		);
+		assert(
+			Math.abs(m.indicatorTop - m.itemTop) < 1,
+			`${label} top aligned (${m.indicatorTop} vs ${m.itemTop})`
+		);
+		assert(
+			Math.abs(m.indicatorHeight - m.itemHeight) < 1,
+			`${label} height aligned (${m.indicatorHeight} vs ${m.itemHeight})`
+		);
+	};
+
+	const activeTransitions = async (selector: string) =>
+		evaluate<string[]>(
+			`document.querySelector(${JSON.stringify(selector)}).getAnimations().filter(a => 'transitionProperty' in a && a.playState === 'running').map(a => a.transitionProperty)`
+		);
+
+	assertAligned(await measureAlignment('/app/chat/alpha'), 'initial expanded');
+
+	// Switch within Following: runs a real transform transition and settles on Gamma.
+	await evaluate(`sidebarNative.setPath('/app/chat/gamma')`);
+	await waitFor(
+		`document.querySelector('a[href="/app/chat/gamma"]')?.getAttribute('aria-current') === 'page'`
+	);
+	assert(
+		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
+		'channel switch animates transform'
+	);
+	await app.waitForAnimations('[data-sidebar-active-indicator]');
+	assertAligned(await measureAlignment('/app/chat/gamma'), 'after switch to gamma');
+
+	// Switch to unfollowed extra_channel and back across the Following header.
+	await evaluate(`sidebarNative.setPath('/app/chat/guest')`);
+	await waitFor(
+		`!!document.querySelector('[data-sidebar-extra-channel] a[href="/app/chat/guest"]')`
+	);
+	assert(
+		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
+		'cross-group switch to extra channel animates transform'
+	);
+	await app.waitForAnimations('[data-sidebar-active-indicator]');
+	assertAligned(await measureAlignment('/app/chat/guest'), 'after switch to extra guest');
+
+	await evaluate(`sidebarNative.setPath('/app/chat/beta')`);
+	await waitFor(`!document.querySelector('[data-sidebar-extra-channel]')`);
+	assert(
+		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
+		'cross-group switch back to Following animates transform'
+	);
+	await app.waitForAnimations('[data-sidebar-active-indicator]');
+	assertAligned(await measureAlignment('/app/chat/beta'), 'after switch back to beta');
+
+	// Leaving to Home fades/scales out in place without sliding; returning snaps in place and fades in.
+	const betaTop = (await measureAlignment('/app/chat/beta')).indicatorTop;
+	await evaluate(`sidebarNative.setPath('/app')`);
+	await waitFor(
+		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'hidden'`
+	);
+	assert.deepEqual(
+		await activeTransitions('[data-sidebar-active-indicator]'),
+		[],
+		'hiding indicator does not slide'
+	);
+	const barFadeOut = await activeTransitions('[data-sidebar-active-indicator-bar]');
+	assert(barFadeOut.includes('opacity'), 'hiding indicator fades opacity');
+	await app.waitForAnimations('[data-sidebar-active-indicator-bar]');
+	assert(
+		Math.abs(
+			(await evaluate<number>(
+				`document.querySelector('[data-sidebar-active-indicator]').getBoundingClientRect().top`
+			)) - betaTop
+		) < 1,
+		'indicator stays in place while fading out'
+	);
+
+	await evaluate(`sidebarNative.setPath('/app/chat/alpha')`);
+	await waitFor(
+		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'visible'`
+	);
+	assert.deepEqual(
+		await activeTransitions('[data-sidebar-active-indicator]'),
+		[],
+		'appearing from hidden snaps position without sliding'
+	);
+	const barFadeIn = await activeTransitions('[data-sidebar-active-indicator-bar]');
+	assert(barFadeIn.includes('opacity'), 'appearing indicator fades opacity in');
+	await app.waitForAnimations('[data-sidebar-active-indicator-bar]');
+	assertAligned(await measureAlignment('/app/chat/alpha'), 'after reappearing on alpha');
+
+	// Reordering channels while staying on alpha snaps without sliding.
+	await evaluate(`(() => {
+		const next = JSON.parse(JSON.stringify(sidebarNative.cache.obj));
+		next.channels.gamma.is_live = true;
+		sidebarNative.setCache(next);
+	})()`);
+	await waitFor(
+		`document.querySelector('[data-sidebar-following-list] a')?.getAttribute('href') === '/app/chat/gamma'`
+	);
+	assert.deepEqual(
+		await activeTransitions('[data-sidebar-active-indicator]'),
+		[],
+		'list reorder does not slide'
+	);
+	assertAligned(await measureAlignment('/app/chat/alpha'), 'after live reorder');
+
+	// Collapse to icon rail, slide while collapsed, and expand back.
+	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
+	await app.waitForAnimations(
+		'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search], [data-sidebar="group-label"], [data-sidebar="menu"]'
+	);
+	await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+	assertAligned(await measureAlignment('/app/chat/alpha'), 'collapsed icon rail');
+
+	await evaluate(`sidebarNative.setPath('/app/chat/beta')`);
+	await waitFor(
+		`document.querySelector('a[href="/app/chat/beta"]')?.getAttribute('aria-current') === 'page'`
+	);
+	assert(
+		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
+		'channel switch slides while collapsed'
+	);
+	await app.waitForAnimations('[data-sidebar-active-indicator]');
+	assertAligned(await measureAlignment('/app/chat/beta'), 'after switch while collapsed');
+
+	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
+	await app.waitForAnimations(
+		'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search], [data-sidebar="group-label"], [data-sidebar="menu"]'
+	);
+	await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+	assertAligned(await measureAlignment('/app/chat/beta'), 'after re-expanding');
+
+	// Mobile drawer: aligns on open and slides between channels.
+	await app.viewport(375, 600);
+	await waitFor('!!document.querySelector("[data-mobile-opener]")');
+	await page.click('[data-mobile-opener]');
+	await waitFor(
+		`document.querySelector('[data-sidebar="sidebar"][data-mobile="true"] [data-sidebar-active-indicator]')?.getAttribute('data-state') === 'visible'`
+	);
+	await app.waitForAnimations('[data-sidebar="sidebar"][data-mobile="true"]');
+	await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+	const measureMobile = async (href: string) =>
+		evaluate<{
+			indicatorTop: number;
+			indicatorLeft: number;
+			indicatorWidth: number;
+			indicatorHeight: number;
+			itemTop: number;
+			itemHeight: number;
+			sidebarLeft: number;
+			state: string | null;
+			sliding: string | null;
+			barOpacity: string;
+		}>(`(() => {
+			const sidebar = document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]');
+			const indicator = sidebar.querySelector('[data-sidebar-active-indicator]');
+			const bar = sidebar.querySelector('[data-sidebar-active-indicator-bar]');
+			const item = sidebar.querySelector('a[href="${href}"]')?.closest('[data-sidebar="menu-item"]');
+			const ir = indicator.getBoundingClientRect();
+			const tr = item.getBoundingClientRect();
+			const sr = sidebar.getBoundingClientRect();
+			return {
+				indicatorTop: ir.top,
+				indicatorLeft: ir.left,
+				indicatorWidth: ir.width,
+				indicatorHeight: ir.height,
+				itemTop: tr.top,
+				itemHeight: tr.height,
+				sidebarLeft: sr.left,
+				state: indicator.getAttribute('data-state'),
+				sliding: indicator.getAttribute('data-sliding'),
+				barOpacity: getComputedStyle(bar).opacity
+			};
+		})()`);
+	assertAligned(await measureMobile('/app/chat/beta'), 'mobile sheet open');
+
+	await evaluate(`sidebarNative.setPath('/app/chat/gamma')`);
+	await waitFor(
+		`document.querySelector('[data-sidebar="sidebar"][data-mobile="true"] a[href="/app/chat/gamma"]')?.getAttribute('aria-current') === 'page'`
+	);
+	assert(
+		(
+			await activeTransitions(
+				'[data-sidebar="sidebar"][data-mobile="true"] [data-sidebar-active-indicator]'
+			)
+		).includes('transform'),
+		'mobile sheet channel switch animates transform'
+	);
+	await app.waitForAnimations(
+		'[data-sidebar="sidebar"][data-mobile="true"] [data-sidebar-active-indicator]'
+	);
+	assertAligned(await measureMobile('/app/chat/gamma'), 'mobile sheet after switch');
+
+	// Reduced motion disables slide and presence transitions completely.
+	await app.viewport(1200, 600);
+	await waitFor('!!document.querySelector("[data-sidebar=panel]")');
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await evaluate(`sidebarNative.setPath('/app/chat/alpha')`);
+	await waitFor(
+		`document.querySelector('a[href="/app/chat/alpha"]')?.getAttribute('aria-current') === 'page'`
+	);
+	assert.deepEqual(
+		await activeTransitions('[data-sidebar-active-indicator]'),
+		[],
+		'reduced motion disables slide transition'
+	);
+	assertAligned(await measureAlignment('/app/chat/alpha'), 'reduced motion instant alignment');
+});

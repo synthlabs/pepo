@@ -17,13 +17,8 @@
 <li
 	bind:this={ref}
 	data-sidebar="menu-item"
-	class={cn(
-		'group/menu-item relative',
-		className,
-		isActive
-			? 'before:bg-ring before:absolute before:inset-y-0 before:left-[-8px] before:w-1 before:rounded-r before:transition-[left] before:duration-200 before:ease-linear group-data-[collapsible=icon]:before:left-0'
-			: ''
-	)}
+	data-active={isActive ? 'true' : undefined}
+	class={cn('group/menu-item relative', className)}
 	{...restProps}
 >
 	{@render children?.()}

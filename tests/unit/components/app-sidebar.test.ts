@@ -331,3 +331,188 @@ describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 		expect(mocks.goto).toHaveBeenCalledWith('/app/chat/lirik');
 	});
 });
+
+describe('AppSidebar active channel indicator', () => {
+	const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+
+	function mockSidebarGeometry() {
+		Element.prototype.getBoundingClientRect = function () {
+			const el = this as HTMLElement;
+			const content = document.querySelector<HTMLElement>('[data-sidebar="content"]');
+			const listWrap = content?.firstElementChild as HTMLElement | null;
+			if (el === listWrap) {
+				return {
+					x: 0,
+					y: 48,
+					top: 48,
+					left: 0,
+					right: 256,
+					bottom: 448,
+					width: 256,
+					height: 400,
+					toJSON: () => ({})
+				} as DOMRect;
+			}
+			if (el.matches('[data-sidebar="menu-item"]')) {
+				const extraGroup = el.closest('[data-sidebar-extra-channel]');
+				if (extraGroup) {
+					return {
+						x: 8,
+						y: 52,
+						top: 52,
+						left: 8,
+						right: 248,
+						bottom: 92,
+						width: 240,
+						height: 40,
+						toJSON: () => ({})
+					} as DOMRect;
+				}
+				const followingItems = Array.from(
+					document.querySelectorAll<HTMLElement>(
+						'[data-sidebar-following-list] [data-sidebar="menu-item"]'
+					)
+				);
+				const index = followingItems.indexOf(el);
+				if (index >= 0) {
+					const extraOffset = document.querySelector('[data-sidebar-extra-channel]') ? 56 : 0;
+					const top = 48 + extraOffset + 36 + index * 48;
+					return {
+						x: 8,
+						y: top,
+						top,
+						left: 8,
+						right: 248,
+						bottom: top + 40,
+						width: 240,
+						height: 40,
+						toJSON: () => ({})
+					} as DOMRect;
+				}
+			}
+			return originalGetBoundingClientRect.call(this);
+		};
+	}
+
+	afterEach(() => {
+		Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+	});
+
+	function indicatorEl(): HTMLElement {
+		const el = document.querySelector<HTMLElement>('[data-sidebar-active-indicator]');
+		expect(el).not.toBeNull();
+		return el!;
+	}
+
+	it('slides on channel switches across followed and unfollowed groups and snaps on reorders or search', async () => {
+		mockSidebarGeometry();
+		mocks.page.url = new URL('http://localhost/app/chat/alpha');
+		storeHarness.cache!.obj = {
+			channels: {
+				alpha: makeChannel({ broadcaster_id: '1', login: 'alpha', display_name: 'Alpha' }),
+				beta: makeChannel({ broadcaster_id: '2', login: 'beta', display_name: 'Beta' }),
+				gamma: makeChannel({ broadcaster_id: '3', login: 'gamma', display_name: 'Gamma' }),
+				guest: makeChannel({
+					broadcaster_id: '4',
+					login: 'guest',
+					display_name: 'Guest',
+					is_followed: false,
+					is_joined: true
+				})
+			},
+			load_state: 'ready',
+			last_refreshed_at: 1700000000000
+		};
+
+		await render();
+
+		// Initial mount snaps to Alpha without sliding.
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('false');
+		expect(indicatorEl().style.transform).toBe('translateY(36px)');
+		expect(indicatorEl().style.height).toBe('40px');
+		expect(document.querySelector('a[href="/app/chat/alpha"]')?.getAttribute('aria-current')).toBe(
+			'page'
+		);
+
+		// Switching within Following slides to Gamma.
+		mocks.page.url = new URL('http://localhost/app/chat/gamma');
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('true');
+		expect(indicatorEl().style.transform).toBe('translateY(132px)');
+
+		// Switching to an unfollowed channel slides across the Following header into extra_channel.
+		mocks.page.url = new URL('http://localhost/app/chat/guest');
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('true');
+		expect(indicatorEl().style.transform).toBe('translateY(4px)');
+
+		// Switching back to a followed channel slides down across the Following header.
+		mocks.page.url = new URL('http://localhost/app/chat/gamma');
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('true');
+		expect(indicatorEl().style.transform).toBe('translateY(132px)');
+
+		// Live status reorder moves Gamma to the top of Following without sliding.
+		storeHarness.cache!.obj = {
+			...storeHarness.cache!.obj,
+			channels: {
+				...storeHarness.cache!.obj.channels,
+				gamma: makeChannel({
+					broadcaster_id: '3',
+					login: 'gamma',
+					display_name: 'Gamma',
+					is_live: true
+				})
+			}
+		};
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('false');
+		expect(indicatorEl().style.transform).toBe('translateY(36px)');
+
+		// Switching to Beta (now index 2 -> 132px) then filtering via search shifts Beta up without sliding.
+		mocks.page.url = new URL('http://localhost/app/chat/beta');
+		await flushUi();
+		expect(indicatorEl().dataset.sliding).toBe('true');
+		expect(indicatorEl().style.transform).toBe('translateY(132px)');
+
+		const searchInput = document.querySelector<HTMLInputElement>('#search')!;
+		searchInput.value = 'beta';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('false');
+		expect(indicatorEl().style.transform).toBe('translateY(36px)');
+
+		// Filtering out the active channel hides the indicator in place.
+		searchInput.value = 'alpha';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('hidden');
+		expect(indicatorEl().style.transform).toBe('translateY(36px)');
+
+		// Clearing search restores Beta in place without sliding.
+		searchInput.value = '';
+		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('false');
+		expect(indicatorEl().style.transform).toBe('translateY(132px)');
+
+		// Leaving to /app hides in place; entering Alpha snaps to Alpha without sliding.
+		mocks.page.url = new URL('http://localhost/app');
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('hidden');
+		expect(indicatorEl().style.transform).toBe('translateY(132px)');
+
+		mocks.page.url = new URL('http://localhost/app/chat/alpha');
+		await flushUi();
+		expect(indicatorEl().dataset.state).toBe('visible');
+		expect(indicatorEl().dataset.sliding).toBe('false');
+		expect(indicatorEl().style.transform).toBe('translateY(84px)');
+	});
+});
