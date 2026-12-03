@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 		obj: {
 			phase: 'authorized' as const,
 			device_code: '',
+			verification_uri: '',
 			token: {
 				access_token: 'a',
 				client_id: 'c',

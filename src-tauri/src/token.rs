@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{watch, Mutex, MutexGuard};
 use tracing::{debug, error, info, warn};
 use twitch_api::HelixClient;
 use twitch_oauth2::tokens::errors::{RefreshTokenError, ValidationError};
@@ -517,13 +517,147 @@ where
     load().await
 }
 
+struct ActiveLoginAttempt {
+    generation: u64,
+    cancel: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+pub(crate) struct LoginAttemptCoordinator {
+    generation: u64,
+    active: Option<ActiveLoginAttempt>,
+}
+
+impl LoginAttemptCoordinator {
+    pub(crate) fn begin(&mut self) -> (u64, watch::Receiver<bool>) {
+        if let Some(previous) = self.active.take() {
+            let _ = previous.cancel.send(true);
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let (cancel, cancel_rx) = watch::channel(false);
+        self.active = Some(ActiveLoginAttempt { generation, cancel });
+        (generation, cancel_rx)
+    }
+
+    pub(crate) fn cancel(&mut self) -> bool {
+        match self.active.take() {
+            Some(active) => {
+                let _ = active.cancel.send(true);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn is_active(&self, generation: u64) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.generation == generation && !*active.cancel.borrow())
+    }
+
+    pub(crate) fn finish(&mut self, generation: u64) -> bool {
+        if !self.is_active(generation) {
+            return false;
+        }
+        self.active = None;
+        true
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeviceLoginStep<T> {
+    Ready(T),
+    Cancelled,
+}
+
+async fn wait_for_cancellation(cancel: &mut watch::Receiver<bool>) {
+    while !*cancel.borrow() {
+        if cancel.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+pub(crate) async fn wait_or_cancel<F, T>(
+    cancel: &mut watch::Receiver<bool>,
+    future: F,
+) -> DeviceLoginStep<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    if *cancel.borrow() {
+        return DeviceLoginStep::Cancelled;
+    }
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        _ = wait_for_cancellation(cancel) => DeviceLoginStep::Cancelled,
+        result = &mut future => DeviceLoginStep::Ready(result),
+    }
+}
+
+pub(crate) struct DeviceLoginSession {
+    generation: u64,
+    cancel: watch::Receiver<bool>,
+    builder: twitch_oauth2::DeviceUserTokenBuilder,
+    coordinator: Arc<Mutex<LoginAttemptCoordinator>>,
+}
+
+impl DeviceLoginSession {
+    pub(crate) async fn is_active(&self) -> bool {
+        self.coordinator.lock().await.is_active(self.generation)
+    }
+
+    pub(crate) async fn start<C: twitch_oauth2::client::Client>(
+        &mut self,
+        client: &C,
+    ) -> Result<DeviceLoginStep<twitch_oauth2::id::DeviceCodeResponse>, String> {
+        debug!("starting device flow");
+        match wait_or_cancel(&mut self.cancel, self.builder.start(client)).await {
+            DeviceLoginStep::Cancelled => Ok(DeviceLoginStep::Cancelled),
+            DeviceLoginStep::Ready(Ok(response)) => Ok(DeviceLoginStep::Ready(response.clone())),
+            DeviceLoginStep::Ready(Err(_)) => {
+                Err("Could not contact Twitch to start sign-in. Try again.".to_owned())
+            }
+        }
+    }
+
+    pub(crate) async fn wait_delay(&mut self, delay: Duration) -> DeviceLoginStep<()> {
+        wait_or_cancel(&mut self.cancel, tokio::time::sleep(delay)).await
+    }
+
+    pub(crate) async fn wait_for_token<C: twitch_oauth2::client::Client>(
+        &mut self,
+        client: &C,
+    ) -> Result<DeviceLoginStep<twitch_oauth2::UserToken>, String> {
+        debug!("finishing device flow");
+        match wait_or_cancel(
+            &mut self.cancel,
+            self.builder.wait_for_code(client, tokio::time::sleep),
+        )
+        .await
+        {
+            DeviceLoginStep::Cancelled => Ok(DeviceLoginStep::Cancelled),
+            DeviceLoginStep::Ready(Ok(token)) => Ok(DeviceLoginStep::Ready(token)),
+            DeviceLoginStep::Ready(Err(_)) => {
+                Err("Twitch sign-in could not complete. Try again.".to_owned())
+            }
+        }
+    }
+
+    pub(crate) async fn release(self) -> bool {
+        self.coordinator.lock().await.finish(self.generation)
+    }
+}
+
 #[derive(Clone)]
 pub struct TokenManager {
     state: Arc<Mutex<TokenManagerState>>,
     maintenance: Arc<TokenMaintenance>,
     client: HelixClient<'static, reqwest::Client>,
     app_handle: tauri::AppHandle,
-    builder: Arc<Mutex<twitch_oauth2::DeviceUserTokenBuilder>>,
+    login_attempts: Arc<Mutex<LoginAttemptCoordinator>>,
 }
 
 impl TokenManager {
@@ -536,7 +670,7 @@ impl TokenManager {
             maintenance: Arc::new(TokenMaintenance::default()),
             client,
             app_handle,
-            builder: Arc::new(Mutex::new(new_device_builder())),
+            login_attempts: Arc::new(Mutex::new(LoginAttemptCoordinator::default())),
         }
     }
 
@@ -608,34 +742,41 @@ impl TokenManager {
         .await
     }
 
-    pub async fn start_device_code_flow(
-        &self,
-    ) -> Result<twitch_oauth2::id::DeviceCodeResponse, String> {
-        debug!("starting device flow");
-
-        let mut build_guard = self.builder.lock().await;
-        build_guard
-            .start(&self.client)
-            .await
-            .cloned()
-            .map_err(|_| "Could not contact Twitch to start sign-in. Try again.".to_owned())
+    pub(crate) async fn begin_device_login(&self) -> DeviceLoginSession {
+        let (generation, cancel) = self.login_attempts.lock().await.begin();
+        DeviceLoginSession {
+            generation,
+            cancel,
+            builder: new_device_builder(),
+            coordinator: self.login_attempts.clone(),
+        }
     }
 
-    pub async fn finish_device_code_flow(&self) -> Result<twitch_oauth2::UserToken, String> {
-        debug!("finishing device flow");
+    pub(crate) async fn cancel_device_login(&self) -> bool {
+        self.login_attempts.lock().await.cancel()
+    }
 
-        let mut build_guard = self.builder.lock().await;
-        let token = build_guard
-            .wait_for_code(&self.client, tokio::time::sleep)
-            .await
-            .map_err(|_| "Twitch sign-in could not complete. Try again.".to_owned())?;
-        drop(build_guard);
-
-        if let Err(err) = self.set_active_twitch_token(token.clone(), None).await {
-            error!("failed to persist completed device flow token: {}", err);
+    pub(crate) async fn complete_device_login(
+        &self,
+        session: DeviceLoginSession,
+        token: twitch_oauth2::UserToken,
+    ) -> Result<DeviceLoginStep<types::UserToken>, String> {
+        let mut coordinator = self.login_attempts.lock().await;
+        if !coordinator.finish(session.generation) {
+            return Ok(DeviceLoginStep::Cancelled);
         }
 
-        Ok(token)
+        let public = match self.set_active_twitch_token(token.clone(), None).await {
+            Ok(public) => public,
+            Err(err) => {
+                error!("failed to persist completed device flow token: {}", err);
+                self.active_public_token()
+                    .await
+                    .ok_or_else(|| "no active token".to_owned())?
+            }
+        };
+
+        Ok(DeviceLoginStep::Ready(public))
     }
 
     pub(crate) async fn validate_startup(&self) -> Result<(), RecoveryError> {
@@ -1625,5 +1766,66 @@ mod tests {
             locked.active_user_id = None;
             assert!(!locked.matches_session(&identity));
         }
+    }
+
+    #[tokio::test]
+    async fn login_attempt_coordinator_cancels_in_flight_wait_and_blocks_stale_finish() {
+        let coordinator = Arc::new(Mutex::new(LoginAttemptCoordinator::default()));
+        let (first_gen, mut first_rx) = coordinator.lock().await.begin();
+        assert!(coordinator.lock().await.is_active(first_gen));
+
+        let waiting = tokio::spawn(async move {
+            wait_or_cancel(&mut first_rx, std::future::pending::<()>()).await
+        });
+
+        assert!(coordinator.lock().await.cancel());
+        assert_eq!(waiting.await.unwrap(), DeviceLoginStep::Cancelled);
+        assert!(!coordinator.lock().await.is_active(first_gen));
+        assert!(!coordinator.lock().await.finish(first_gen));
+        assert!(!coordinator.lock().await.cancel());
+    }
+
+    #[tokio::test]
+    async fn starting_second_login_attempt_cancels_first_and_protects_second() {
+        let coordinator = Arc::new(Mutex::new(LoginAttemptCoordinator::default()));
+        let (first_gen, mut first_rx) = coordinator.lock().await.begin();
+        let (second_gen, mut second_rx) = coordinator.lock().await.begin();
+
+        assert_eq!(
+            wait_or_cancel(&mut first_rx, async { "late" }).await,
+            DeviceLoginStep::Cancelled
+        );
+        assert!(!coordinator.lock().await.is_active(first_gen));
+        assert!(!coordinator.lock().await.finish(first_gen));
+        assert!(coordinator.lock().await.is_active(second_gen));
+
+        assert_eq!(
+            wait_or_cancel(&mut second_rx, async { "fresh" }).await,
+            DeviceLoginStep::Ready("fresh")
+        );
+        assert!(coordinator.lock().await.finish(second_gen));
+    }
+
+    #[tokio::test]
+    async fn device_login_session_cancels_delay_and_releases_cleanly() {
+        let coordinator = Arc::new(Mutex::new(LoginAttemptCoordinator::default()));
+        let (generation, cancel) = coordinator.lock().await.begin();
+        let mut session = DeviceLoginSession {
+            generation,
+            cancel,
+            builder: new_device_builder(),
+            coordinator: coordinator.clone(),
+        };
+
+        let cancel_coordinator = coordinator.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            cancel_coordinator.lock().await.cancel()
+        });
+
+        let step = session.wait_delay(Duration::from_secs(60)).await;
+        assert_eq!(step, DeviceLoginStep::Cancelled);
+        assert!(cancel_task.await.unwrap());
+        assert!(!session.release().await);
     }
 }

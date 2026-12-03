@@ -1,5 +1,8 @@
 import type { AppearanceTheme, AppSettings, EmoteProviderId } from '$lib/bindings';
 
+const DEFAULT_LOGIN_ACTIVATION_DELAY_MS = 2200;
+const LEGACY_LOGIN_ACTIVATION_DELAY_MS = new Set([500, 1400]);
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
 	schema_version: 1,
 	appearance: {
@@ -68,7 +71,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		user_lookup_chunk_size: 100
 	},
 	auth: {
-		login_activation_delay_ms: 500,
+		login_activation_delay_ms: DEFAULT_LOGIN_ACTIVATION_DELAY_MS,
 		refresh_supervisor_tick_secs: 15,
 		validation_interval_secs: 300,
 		refresh_if_remaining_lt_secs: 600
@@ -273,10 +276,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 		auth: {
 			...DEFAULT_APP_SETTINGS.auth,
 			...auth,
-			login_activation_delay_ms: positive(
-				auth.login_activation_delay_ms,
-				DEFAULT_APP_SETTINGS.auth.login_activation_delay_ms
-			),
+			login_activation_delay_ms: normalizeLoginActivationDelay(auth.login_activation_delay_ms),
 			refresh_supervisor_tick_secs: positive(
 				auth.refresh_supervisor_tick_secs,
 				DEFAULT_APP_SETTINGS.auth.refresh_supervisor_tick_secs
@@ -396,6 +396,13 @@ export function px(value: number): string {
 
 function positive(value: number, fallback: number): number {
 	return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+function normalizeLoginActivationDelay(value: number): number {
+	const normalized = positive(value, DEFAULT_LOGIN_ACTIVATION_DELAY_MS);
+	return LEGACY_LOGIN_ACTIVATION_DELAY_MS.has(normalized)
+		? DEFAULT_LOGIN_ACTIVATION_DELAY_MS
+		: normalized;
 }
 
 function translationLimit(value: number, fallback: number): number {

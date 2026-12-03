@@ -12,7 +12,8 @@ export const commands = {
 	acknowledgeChat: (request: ChatFeedRequest, cursor: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("acknowledge_chat", { request, cursor }, options),
 	getChatEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<EngineStatus>("get_chat_engine_status", undefined, options),
 	getChatFeedContext: (options?: InvokeOptions) => typedError<ChatFeedContext, string>(__TAURI_INVOKE("get_chat_feed_context", undefined, options)),
-	login: (quick: boolean, options?: InvokeOptions) => typedError<UserToken, string>(__TAURI_INVOKE("login", { quick }, options)),
+	login: (quick: boolean, options?: InvokeOptions) => typedError<LoginOutcome, string>(__TAURI_INVOKE("login", { quick }, options)),
+	cancelLogin: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_login", undefined, options)),
 	logout: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("logout", undefined, options)),
 	sendChatMessage: (broadcasterId: string, message: string, diagnostics: ChatSendDiagnostics | null, options?: InvokeOptions) => typedError<null, ChatSendError>(__TAURI_INVOKE("send_chat_message", { broadcasterId, message, diagnostics }, options)),
 	subscribeState: (name: string, channel: Channel<SyncMessage>, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel }, options)),
@@ -51,7 +52,7 @@ export type AppearanceSettings = {
 
 export type AppearanceTheme = "system" | "light" | "dark";
 
-export type AuthPhase = "unauthorized" | "waitingForDeviceCode" | "waitingForAuth" | "failedAuth" | "authorized";
+export type AuthPhase = "unauthorized" | "waitingForDeviceCode" | "showingDeviceCode" | "waitingForAuth" | "failedAuth" | "authorized";
 
 export type AuthSettings = {
 	login_activation_delay_ms: number,
@@ -63,6 +64,7 @@ export type AuthSettings = {
 export type AuthState = {
 	phase: AuthPhase,
 	device_code: string,
+	verification_uri: string,
 	token: UserToken | null,
 };
 
@@ -398,6 +400,8 @@ export type Fragment = ({ Text: TextFragment }) & { Cheer?: never; Emote?: never
  *  variants with `BigIntForbidden`.
  */
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
+
+export type LoginOutcome = { kind: "authorized"; token: UserToken } | { kind: "cancelled" };
 
 export type MentionFragment = {
 	index: number,

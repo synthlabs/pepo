@@ -14,21 +14,34 @@ use crate::{
 pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Default)]
+#[serde(default)]
 pub struct AuthState {
     pub phase: AuthPhase,
     pub device_code: String,
+    pub verification_uri: String,
     pub token: Option<UserToken>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+pub const DEFAULT_LOGIN_ACTIVATION_DELAY_MS: u64 = 2200;
+const LEGACY_LOGIN_ACTIVATION_DELAY_MS: [u64; 2] = [500, 1400];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AuthPhase {
     #[default]
     Unauthorized,
     WaitingForDeviceCode,
+    ShowingDeviceCode,
     WaitingForAuth,
     FailedAuth,
     Authorized,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LoginOutcome {
+    Authorized { token: UserToken },
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
@@ -115,7 +128,7 @@ pub struct AuthSettings {
 impl Default for AuthSettings {
     fn default() -> Self {
         Self {
-            login_activation_delay_ms: 500,
+            login_activation_delay_ms: DEFAULT_LOGIN_ACTIVATION_DELAY_MS,
             refresh_supervisor_tick_secs: 15,
             validation_interval_secs: 300,
             refresh_if_remaining_lt_secs: 600,
@@ -126,10 +139,13 @@ impl Default for AuthSettings {
 impl AuthSettings {
     pub fn normalized(mut self) -> Self {
         let defaults = Self::default();
-        self.login_activation_delay_ms = u64_or_default(
-            self.login_activation_delay_ms,
-            defaults.login_activation_delay_ms,
-        );
+        self.login_activation_delay_ms = if self.login_activation_delay_ms == 0
+            || LEGACY_LOGIN_ACTIVATION_DELAY_MS.contains(&self.login_activation_delay_ms)
+        {
+            defaults.login_activation_delay_ms
+        } else {
+            self.login_activation_delay_ms
+        };
         self.refresh_supervisor_tick_secs = u64_or_default(
             self.refresh_supervisor_tick_secs,
             defaults.refresh_supervisor_tick_secs,
@@ -1310,7 +1326,7 @@ mod tests {
         assert!(settings.channel_cache.error_log_throttle_enabled);
         assert_eq!(settings.channel_cache.error_log_throttle_secs, 300);
         assert_eq!(settings.channel_cache.user_lookup_chunk_size, 100);
-        assert_eq!(settings.auth.login_activation_delay_ms, 500);
+        assert_eq!(settings.auth.login_activation_delay_ms, 2200);
         assert_eq!(settings.auth.refresh_supervisor_tick_secs, 15);
         assert_eq!(settings.auth.validation_interval_secs, 300);
         assert_eq!(settings.auth.refresh_if_remaining_lt_secs, 600);
@@ -1563,7 +1579,7 @@ mod tests {
         assert!(!settings.channel_cache.error_log_throttle_enabled);
         assert_eq!(settings.channel_cache.error_log_throttle_secs, 300);
         assert_eq!(settings.channel_cache.user_lookup_chunk_size, 100);
-        assert_eq!(settings.auth.login_activation_delay_ms, 500);
+        assert_eq!(settings.auth.login_activation_delay_ms, 2200);
         assert_eq!(settings.auth.refresh_supervisor_tick_secs, 15);
         assert_eq!(settings.auth.validation_interval_secs, 300);
         assert_eq!(settings.auth.refresh_if_remaining_lt_secs, 600);
@@ -1582,6 +1598,25 @@ mod tests {
             settings.providers.metadata_retention_secs,
             30 * 24 * 60 * 60
         );
+    }
+
+    #[test]
+    fn auth_settings_upgrades_legacy_login_activation_delay_and_preserves_custom_values() {
+        for legacy_delay in [500, 1400] {
+            let legacy = AuthSettings {
+                login_activation_delay_ms: legacy_delay,
+                ..Default::default()
+            }
+            .normalized();
+            assert_eq!(legacy.login_activation_delay_ms, 2200);
+        }
+
+        let custom = AuthSettings {
+            login_activation_delay_ms: 2500,
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(custom.login_activation_delay_ms, 2500);
     }
 }
 

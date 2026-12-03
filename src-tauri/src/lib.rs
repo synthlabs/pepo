@@ -370,6 +370,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<types::ChannelMessageTranslationUpdate>()
         .typ::<types::AuthState>()
         .typ::<types::AuthPhase>()
+        .typ::<types::LoginOutcome>()
         .typ::<types::ChannelCache>()
         .typ::<types::ChannelCacheLoadState>()
         .typ::<types::ChannelStatus>()
@@ -382,6 +383,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             get_chat_engine_status,
             get_chat_feed_context,
             login,
+            cancel_login,
             logout,
             send_chat_message,
             tauri_svelte_synced_store::commands::subscribe_state,
@@ -1142,6 +1144,53 @@ async fn run_channel_cache_poll_loop_with_wake<P, E>(
     }
 }
 
+fn sanitize_hydrated_auth_state(auth_state: AuthState) -> AuthState {
+    match auth_state.phase {
+        types::AuthPhase::Authorized => AuthState {
+            phase: types::AuthPhase::Authorized,
+            device_code: String::new(),
+            verification_uri: String::new(),
+            token: auth_state.token,
+        },
+        types::AuthPhase::Unauthorized
+        | types::AuthPhase::WaitingForDeviceCode
+        | types::AuthPhase::ShowingDeviceCode
+        | types::AuthPhase::WaitingForAuth
+        | types::AuthPhase::FailedAuth => AuthState::default(),
+    }
+}
+
+fn reset_pending_auth_state(state_syncer: &StateSyncer) -> bool {
+    let current = state_syncer.snapshot::<AuthState>("auth_state");
+    if matches!(
+        current.phase,
+        types::AuthPhase::WaitingForDeviceCode
+            | types::AuthPhase::ShowingDeviceCode
+            | types::AuthPhase::WaitingForAuth
+    ) {
+        state_syncer.update::<AuthState>("auth_state", AuthState::default(), true);
+        true
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn cancel_login(
+    state_syncer: State<'_, StateSyncer>,
+    token_manager: State<'_, TokenManager>,
+) -> Result<(), String> {
+    let cancelled = token_manager.cancel_device_login().await;
+    let reset = if token_manager.active_snapshot().await.is_none() {
+        reset_pending_auth_state(state_syncer.inner())
+    } else {
+        false
+    };
+    info!(cancelled, reset, "cancel_login");
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn login(
@@ -1150,7 +1199,7 @@ async fn login(
     client: State<'_, HelixClient<'static, reqwest::Client>>,
     token_manager: State<'_, TokenManager>,
     quick: bool,
-) -> Result<types::UserToken, String> {
+) -> Result<types::LoginOutcome, String> {
     let client = client.inner();
     let token_manager = token_manager.inner().clone();
     info!(quick, "login");
@@ -1176,36 +1225,109 @@ async fn login(
     } else if quick {
         return Err("no valid token".to_string());
     } else {
-        let device_code = token_manager.start_device_code_flow().await?;
-
-        {
-            let auth_state_ref = state_syncer.get::<AuthState>("auth_state");
-            let mut auth_state = auth_state_ref.lock().unwrap();
-
-            auth_state.phase = types::AuthPhase::WaitingForAuth;
-            auth_state.device_code = device_code.user_code;
-            auth_state.token = None;
+        let mut session = token_manager.begin_device_login().await;
+        if session.is_active().await {
+            state_syncer.update::<AuthState>(
+                "auth_state",
+                AuthState {
+                    phase: types::AuthPhase::WaitingForDeviceCode,
+                    device_code: String::new(),
+                    verification_uri: String::new(),
+                    token: None,
+                },
+                true,
+            );
         }
 
+        let device_code = match session.start(client).await {
+            Ok(token::DeviceLoginStep::Ready(device_code)) => device_code,
+            Ok(token::DeviceLoginStep::Cancelled) => {
+                session.release().await;
+                return Ok(types::LoginOutcome::Cancelled);
+            }
+            Err(err) => {
+                if session.release().await {
+                    reset_pending_auth_state(state_syncer.inner());
+                }
+                return Err(err);
+            }
+        };
+
+        if !session.is_active().await {
+            return Ok(types::LoginOutcome::Cancelled);
+        }
+
+        state_syncer.update::<AuthState>(
+            "auth_state",
+            AuthState {
+                phase: types::AuthPhase::ShowingDeviceCode,
+                device_code: device_code.user_code.clone(),
+                verification_uri: device_code.verification_uri.clone(),
+                token: None,
+            },
+            true,
+        );
+
         debug!("pausing to show verification code");
-        tokio::time::sleep(
-            app_settings(state_syncer.inner())
-                .auth
-                .login_activation_delay(),
-        )
-        .await;
+        let activation_delay = app_settings(state_syncer.inner())
+            .auth
+            .login_activation_delay();
+        if matches!(
+            session.wait_delay(activation_delay).await,
+            token::DeviceLoginStep::Cancelled
+        ) {
+            session.release().await;
+            return Ok(types::LoginOutcome::Cancelled);
+        }
+
+        if !session.is_active().await {
+            return Ok(types::LoginOutcome::Cancelled);
+        }
 
         info!("login {}", device_code.verification_uri);
-        app_handle
+        if let Err(err) = app_handle
             .opener()
             .open_url(device_code.verification_uri.clone(), None::<&str>)
-            .unwrap();
+        {
+            warn!("could not open browser for Twitch activation: {}", err);
+        }
 
-        token_manager.finish_device_code_flow().await?;
-        token_manager
-            .active_public_token()
-            .await
-            .ok_or_else(|| "no active token".to_owned())?
+        if !session.is_active().await {
+            return Ok(types::LoginOutcome::Cancelled);
+        }
+
+        state_syncer.update::<AuthState>(
+            "auth_state",
+            AuthState {
+                phase: types::AuthPhase::WaitingForAuth,
+                device_code: device_code.user_code.clone(),
+                verification_uri: device_code.verification_uri.clone(),
+                token: None,
+            },
+            true,
+        );
+
+        let twitch_token = match session.wait_for_token(client).await {
+            Ok(token::DeviceLoginStep::Ready(token)) => token,
+            Ok(token::DeviceLoginStep::Cancelled) => {
+                session.release().await;
+                return Ok(types::LoginOutcome::Cancelled);
+            }
+            Err(err) => {
+                if session.release().await {
+                    reset_pending_auth_state(state_syncer.inner());
+                }
+                return Err(err);
+            }
+        };
+
+        match token_manager
+            .complete_device_login(session, twitch_token)
+            .await?
+        {
+            token::DeviceLoginStep::Ready(public_token) => public_token,
+            token::DeviceLoginStep::Cancelled => return Ok(types::LoginOutcome::Cancelled),
+        }
     };
 
     let directory_store = app_handle.store("channel-directory.json").ok();
@@ -1253,14 +1375,16 @@ async fn login(
         .state::<ChatRuntime>()
         .activate(&app_handle, app_settings(state_syncer.inner()).chat);
     chat_engine.configure_translation(app_settings(state_syncer.inner()).translation);
-    {
-        let auth_state_ref = state_syncer.get::<AuthState>("auth_state");
-        let mut auth_state = auth_state_ref.lock().unwrap();
-
-        auth_state.phase = types::AuthPhase::Authorized;
-        auth_state.device_code = String::new();
-        auth_state.token = Some(user_token.clone());
-    }
+    state_syncer.update::<AuthState>(
+        "auth_state",
+        AuthState {
+            phase: types::AuthPhase::Authorized,
+            device_code: String::new(),
+            verification_uri: String::new(),
+            token: Some(user_token.clone()),
+        },
+        true,
+    );
 
     // Token refresh is handled by the always-on `token_refresh_supervisor`
     // spawned once at startup.
@@ -1492,7 +1616,7 @@ async fn login(
     }
 
     info!("login returned");
-    Ok(user_token)
+    Ok(types::LoginOutcome::Authorized { token: user_token })
 }
 
 async fn clear_auth_async(app_handle: &AppHandle, abort_poll: bool) {
@@ -1552,6 +1676,7 @@ fn persist_authorized_token(state_syncer: &StateSyncer, token: types::UserToken)
         AuthState {
             phase: types::AuthPhase::Authorized,
             device_code: String::new(),
+            verification_uri: String::new(),
             token: Some(token.clone()),
         },
         true,
@@ -1660,6 +1785,40 @@ fn internal_build_info(build_info: &inbound::BuildInfo) -> internal::InternalBui
     }
 }
 
+fn scrub_auth_state_json(value: &mut serde_json::Value) {
+    if let Some(auth) = value
+        .get_mut("auth_state")
+        .and_then(|value| value.as_object_mut())
+    {
+        for field in ["device_code", "verification_uri"] {
+            if auth
+                .get(field)
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.is_empty())
+            {
+                auth.insert(
+                    field.to_owned(),
+                    serde_json::Value::String("[redacted]".to_owned()),
+                );
+            }
+        }
+
+        if let Some(token) = auth
+            .get_mut("token")
+            .and_then(|value| value.as_object_mut())
+        {
+            token.insert(
+                "access_token".to_owned(),
+                serde_json::Value::String("[redacted]".to_owned()),
+            );
+            token.insert(
+                "refresh_token".to_owned(),
+                serde_json::Value::String("[redacted]".to_owned()),
+            );
+        }
+    }
+}
+
 struct PepoScrubber;
 
 impl inbound::Scrubber<tauri::Wry> for PepoScrubber {
@@ -1672,35 +1831,7 @@ impl inbound::Scrubber<tauri::Wry> for PepoScrubber {
             "app_settings": settings,
         });
 
-        if let Some(auth) = value
-            .get_mut("auth_state")
-            .and_then(|value| value.as_object_mut())
-        {
-            if auth
-                .get("device_code")
-                .and_then(|value| value.as_str())
-                .is_some_and(|value| !value.is_empty())
-            {
-                auth.insert(
-                    "device_code".to_owned(),
-                    serde_json::Value::String("[redacted]".to_owned()),
-                );
-            }
-
-            if let Some(token) = auth
-                .get_mut("token")
-                .and_then(|value| value.as_object_mut())
-            {
-                token.insert(
-                    "access_token".to_owned(),
-                    serde_json::Value::String("[redacted]".to_owned()),
-                );
-                token.insert(
-                    "refresh_token".to_owned(),
-                    serde_json::Value::String("[redacted]".to_owned()),
-                );
-            }
-        }
+        scrub_auth_state_json(&mut value);
 
         Ok(Some(value))
     }
@@ -1816,7 +1947,15 @@ pub fn run() {
 
             let state_syncer = app.state::<StateSyncer>().inner().clone();
 
-            let _auth_state: AuthState = state_syncer.load("auth_state");
+            let auth_state: AuthState = state_syncer.load("auth_state");
+            let sanitized_auth = sanitize_hydrated_auth_state(auth_state.clone());
+            if sanitized_auth.phase != auth_state.phase
+                || sanitized_auth.device_code != auth_state.device_code
+                || sanitized_auth.verification_uri != auth_state.verification_uri
+                || sanitized_auth.token.is_some() != auth_state.token.is_some()
+            {
+                state_syncer.update("auth_state", sanitized_auth, true);
+            }
             let channel_cache: ChannelCache = state_syncer.load("channel_cache");
             state_syncer.set(
                 "channel_cache",
@@ -1932,6 +2071,8 @@ mod tests {
         assert!(generated.contains("\"subscribe_state\""));
         assert!(generated.contains("\"unsubscribe_state\""));
         assert!(generated.contains("\"update_state\""));
+        assert!(generated.contains("\"cancel_login\""));
+        assert!(generated.contains("LoginOutcome"));
         assert!(generated.contains("ChannelCacheLoadState"));
         assert!(!generated.contains("get_followed_channels"));
         assert!(!generated.contains("get_channel_info"));
@@ -1944,6 +2085,7 @@ mod tests {
         AuthState {
             phase,
             device_code: String::new(),
+            verification_uri: String::new(),
             token,
         }
     }
@@ -2167,6 +2309,7 @@ mod tests {
         for phase in [
             types::AuthPhase::Unauthorized,
             types::AuthPhase::WaitingForDeviceCode,
+            types::AuthPhase::ShowingDeviceCode,
             types::AuthPhase::WaitingForAuth,
             types::AuthPhase::FailedAuth,
         ] {
@@ -2174,5 +2317,85 @@ mod tests {
 
             assert!(!is_stale_authorized_auth(&auth_state, false));
         }
+    }
+
+    #[test]
+    fn auth_state_without_verification_uri_deserializes_cleanly() {
+        let auth: AuthState = serde_json::from_value(serde_json::json!({
+            "phase": "waitingForAuth",
+            "device_code": "RCHBGSBT",
+            "token": null
+        }))
+        .unwrap();
+
+        assert_eq!(auth.phase, types::AuthPhase::WaitingForAuth);
+        assert_eq!(auth.device_code, "RCHBGSBT");
+        assert!(auth.verification_uri.is_empty());
+        assert!(auth.token.is_none());
+    }
+
+    #[test]
+    fn sanitize_hydrated_auth_state_clears_in_progress_flows_and_preserves_authorized() {
+        for phase in [
+            types::AuthPhase::Unauthorized,
+            types::AuthPhase::WaitingForDeviceCode,
+            types::AuthPhase::ShowingDeviceCode,
+            types::AuthPhase::WaitingForAuth,
+            types::AuthPhase::FailedAuth,
+        ] {
+            let sanitized = sanitize_hydrated_auth_state(AuthState {
+                phase,
+                device_code: "RCHBGSBT".to_owned(),
+                verification_uri: "https://www.twitch.tv/activate?device-code=RCHBGSBT".to_owned(),
+                token: Some(user_token()),
+            });
+
+            assert_eq!(sanitized.phase, types::AuthPhase::Unauthorized);
+            assert!(sanitized.device_code.is_empty());
+            assert!(sanitized.verification_uri.is_empty());
+            assert!(sanitized.token.is_none());
+        }
+
+        let authorized = sanitize_hydrated_auth_state(AuthState {
+            phase: types::AuthPhase::Authorized,
+            device_code: "STALE".to_owned(),
+            verification_uri: "https://www.twitch.tv/activate?device-code=STALE".to_owned(),
+            token: Some(user_token()),
+        });
+        assert_eq!(authorized.phase, types::AuthPhase::Authorized);
+        assert!(authorized.device_code.is_empty());
+        assert!(authorized.verification_uri.is_empty());
+        assert_eq!(
+            authorized
+                .token
+                .as_ref()
+                .map(|token| token.user_id.as_str()),
+            Some("1234")
+        );
+    }
+
+    #[test]
+    fn scrub_auth_state_json_redacts_device_code_verification_uri_and_tokens() {
+        let mut payload = serde_json::json!({
+            "auth_state": {
+                "phase": "waitingForAuth",
+                "device_code": "RCHBGSBT",
+                "verification_uri": "https://www.twitch.tv/activate?device-code=RCHBGSBT",
+                "token": {
+                    "access_token": "secret-access",
+                    "refresh_token": "secret-refresh"
+                }
+            }
+        });
+
+        scrub_auth_state_json(&mut payload);
+
+        assert_eq!(payload["auth_state"]["device_code"], "[redacted]");
+        assert_eq!(payload["auth_state"]["verification_uri"], "[redacted]");
+        assert_eq!(payload["auth_state"]["token"]["access_token"], "[redacted]");
+        assert_eq!(
+            payload["auth_state"]["token"]["refresh_token"],
+            "[redacted]"
+        );
     }
 }
