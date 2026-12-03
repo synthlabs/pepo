@@ -8,6 +8,7 @@ declare global {
 		networkFixture?: any;
 		settingsNative?: any;
 		translationNative?: any;
+		updateNative?: any;
 		fixture?: any;
 		fixtureReady?: any;
 		routeFixture?: any;

@@ -29,6 +29,11 @@ dev-internal:
 build-internal: export ENABLE_INTERNAL := 1
 build-internal: export PEPO_LOG := debug
 
+.PHONY: run-force-update
+run-force-update: export PEPO_LOG ?= debug
+run-force-update:
+	$(TOKE) -v node scripts/run-force-update.mjs --pnpm "$(PNPM)"
+
 include utils/packaging/tauri/tauri.mk
 
 .PHONY: format

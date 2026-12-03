@@ -70,6 +70,7 @@ function harnessAliases(name) {
 					'$app/state',
 					'$utils/log',
 					'$utils/updater',
+					'$lib/updater/controller.svelte',
 					'$env/static/public',
 					'tauri-svelte-synced-store',
 					'@tauri-apps/api/event',
@@ -154,6 +155,14 @@ function harnessAliases(name) {
 				].map((find) => ({ find, replacement: native })),
 				...baseAliases
 			];
+		case 'update-toast':
+			return [
+				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
+				...['$utils/log', '@tauri-apps/plugin-updater', '@tauri-apps/plugin-opener'].map(
+					(find) => ({ find, replacement: native })
+				),
+				...baseAliases
+			];
 		default:
 			throw new Error(`Unknown browser harness: ${name}`);
 	}
@@ -168,6 +177,7 @@ const HARNESSES = new Set([
 	'network-ui',
 	'settings',
 	'sidebar-header',
+	'update-toast',
 	'user-card'
 ]);
 
@@ -196,6 +206,7 @@ async function getVite(name) {
 						'@tauri-apps/api/event',
 						'@tauri-apps/api/window',
 						'@tauri-apps/plugin-opener',
+						'@tauri-apps/plugin-updater',
 						'@tauri-apps/plugin-log'
 					]
 				},
