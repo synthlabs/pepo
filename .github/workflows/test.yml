@@ -6,5 +6,5 @@ permissions:
   contents: read
 
 jobs:
-  validation:
+  pr-validation:
     uses: ./.github/workflows/validation.yml
