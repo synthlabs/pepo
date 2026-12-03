@@ -2,7 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_UPDATE_INSTALL_MODE } from '$env/static/public';
 	import '../app.css';
-	import { checkForAppUpdates, type UpdateAction } from '$utils/updater';
+	import { checkForAppUpdates, type UpdateAction } from '$lib/updater/controller.svelte';
 	import { Toaster } from '$lib/components/ui/sonner/index.ts';
 	import { applyThemePreference } from '$lib/settings';
 	import ErrorHost from '$lib/components/error-host.svelte';
