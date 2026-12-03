@@ -170,11 +170,12 @@ test('ESLint still reports app and tooling errors and parses Svelte TypeScript',
 
 test('pull requests share validation without packaging or secrets', () => {
 	const pullRequest = workflow('test.yml');
+	const caller = pullRequest.jobs['pr-validation'];
 	assert.deepEqual(Object.keys(pullRequest.on), ['pull_request']);
 	assert.equal(pullRequest.permissions.contents, 'read');
-	assert.equal(pullRequest.jobs.validation.uses, './.github/workflows/validation.yml');
-	assert.equal(pullRequest.jobs.validation.secrets, undefined);
-	assert.equal(pullRequest.jobs.validation.with, undefined);
+	assert.equal(caller.uses, './.github/workflows/validation.yml');
+	assert.equal(caller.secrets, undefined);
+	assert.equal(caller.with, undefined);
 	for (const input of ['packages', 'publish', 'aur-access', 'apple-sign']) {
 		assert.equal(validation.on.workflow_call.inputs[input].default, false);
 	}
@@ -255,7 +256,7 @@ test('macOS Apple signing and notarization are gated to push releases with keych
 		'APPLE_PASSWORD',
 		'APPLE_TEAM_ID'
 	];
-	const pullRequest = workflow('test.yml').jobs.validation;
+	const pullRequest = workflow('test.yml').jobs['pr-validation'];
 	const branch = workflow('test-on-push.yml').jobs.validation;
 	const main = workflow('publish-release.yml').jobs.validation;
 
