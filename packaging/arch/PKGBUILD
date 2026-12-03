@@ -23,11 +23,11 @@ depends=(
 )
 makedepends=(
   'appmenu-gtk-module'
-  'corepack'
   'git'
   'libappindicator'
   'librsvg'
   'nodejs'
+  'npm'
   'pkgconf'
   'rust'
   'xdotool'
@@ -52,17 +52,15 @@ build() {
 
   export CI=true
   export PUBLIC_UPDATE_INSTALL_MODE=package-manager
-  local corepack_bin="${srcdir}/corepack-bin"
+  local pnpm_dir="${srcdir}/pnpm"
 
-  export COREPACK_HOME="${srcdir}/corepack-home"
-  export COREPACK_ENABLE_PROJECT_SPEC=0
+  export PNPM_HOME="${srcdir}/pnpm-home"
   export CARGO_TARGET_DIR="${srcdir}/cargo-target"
-  export npm_config_store_dir="${srcdir}/pnpm-store"
 
-  mkdir -p "${corepack_bin}"
-  corepack install --global pnpm@12.25.1
-  corepack enable --install-directory "${corepack_bin}" pnpm
-  export PATH="${corepack_bin}:${PATH}"
+  npm install --prefix "${pnpm_dir}" --cache "${srcdir}/npm-cache" \
+    --no-save --no-package-lock --no-audit --no-fund pnpm@12.25.1
+  export PATH="${pnpm_dir}/node_modules/.bin:${PATH}"
+  export npm_config_store_dir="${srcdir}/pnpm-store"
 
   test "$(pnpm --version)" = '12.25.1'
   pnpm install --frozen-lockfile
