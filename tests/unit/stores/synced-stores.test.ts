@@ -117,6 +117,7 @@ describe('shared synced stores', () => {
 		const nextAuth: AuthState = {
 			phase: 'authorized',
 			device_code: '',
+			verification_uri: '',
 			token: {
 				access_token: 'access',
 				client_id: 'client',

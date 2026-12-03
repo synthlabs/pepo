@@ -246,6 +246,26 @@ describe('settings helpers', () => {
 		expect(px(0)).toBe('1px');
 		expect(gridTemplateColumns(0)).toBe('repeat(8, minmax(0, 1fr))');
 	});
+
+	it('defaults login activation delay to 2200ms and upgrades legacy delays while preserving custom values', () => {
+		expect(DEFAULT_APP_SETTINGS.auth.login_activation_delay_ms).toBe(2200);
+
+		for (const legacyDelay of [500, 1400]) {
+			const legacy = structuredClone(DEFAULT_APP_SETTINGS);
+			legacy.auth.login_activation_delay_ms = legacyDelay;
+			expect(normalizeAppSettings(legacy).auth.login_activation_delay_ms).toBe(2200);
+		}
+
+		for (const invalid of [0, -1, Number.NaN]) {
+			const settings = structuredClone(DEFAULT_APP_SETTINGS);
+			settings.auth.login_activation_delay_ms = invalid;
+			expect(normalizeAppSettings(settings).auth.login_activation_delay_ms).toBe(2200);
+		}
+
+		const custom = structuredClone(DEFAULT_APP_SETTINGS);
+		custom.auth.login_activation_delay_ms = 2500;
+		expect(normalizeAppSettings(custom).auth.login_activation_delay_ms).toBe(2500);
+	});
 });
 
 describe('chat engine settings', () => {

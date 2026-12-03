@@ -5,6 +5,7 @@ import { appErrors } from '$lib/errors/controller';
 export const DEFAULT_AUTH_STATE: AuthState = {
 	phase: 'unauthorized',
 	device_code: '',
+	verification_uri: '',
 	token: null
 };
 

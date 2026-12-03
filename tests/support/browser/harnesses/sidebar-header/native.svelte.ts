@@ -58,6 +58,7 @@ export class SyncedState {
 			this.obj = {
 				phase: 'authorized',
 				device_code: '',
+				verification_uri: '',
 				token: { user_id: '2', login: 'jerod', profile_image_url: '' }
 			};
 		} else if (key === 'channel_cache') {

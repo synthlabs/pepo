@@ -4,6 +4,7 @@ declare global {
 		__TAURI_INTERNALS__?: Record<string, any>;
 		cardNative?: any;
 		chatNative?: any;
+		loginNative?: any;
 		networkFixture?: any;
 		settingsNative?: any;
 		translationNative?: any;
