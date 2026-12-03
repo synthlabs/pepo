@@ -13,6 +13,7 @@ function state(revision: number): UserCardState {
 		error: null,
 		pinned: false,
 		chrome: 'compact',
+		native_frame: false,
 		revision
 	};
 }

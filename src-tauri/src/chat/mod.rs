@@ -18,7 +18,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
-use store::{MemoryRepository, MessageRepository, StoreMetrics};
+use store::{
+    MemoryRepository, MessageAuthor, MessageRepository, StoreMetrics, UserHistoryScope,
+    UserHistoryTarget,
+};
 use timeline::{ChatTimelineEntry, SystemMessage, SystemMessageInput};
 use tokio::sync::watch;
 
@@ -93,7 +96,17 @@ pub struct EngineStatus {
 #[derive(Clone)]
 pub enum FeedScope {
     Channel(String),
+    User {
+        scope: UserHistoryScope,
+        target: UserHistoryTarget,
+    },
     All,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeaseKind {
+    Room(String),
+    User,
 }
 
 struct Subscriber {
@@ -106,7 +119,7 @@ struct Subscriber {
 
 pub struct RoomLease {
     pub request: ChatFeedRequest,
-    pub login: String,
+    pub kind: LeaseKind,
     pub feed_id: u64,
 }
 
@@ -307,23 +320,35 @@ impl ChatEngine {
         s.next_feed += 1;
         let id = s.next_feed;
         let mut queue = VecDeque::new();
-        if let FeedScope::Channel(login) = &scope {
-            queue.push_back(Arc::new(FeedFrame {
-                cursor: s.cursor,
-                users: Some(s.users.snapshot()),
-                event: FeedEvent::Snapshot {
-                    messages: s.repository.history(login),
-                },
-            }));
-            if let Some(failure) = s.failures.get(login) {
+        match &scope {
+            FeedScope::Channel(login) => {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
-                    users: None,
-                    event: FeedEvent::Unavailable {
-                        error: failure.reason.clone(),
+                    users: Some(s.users.snapshot()),
+                    event: FeedEvent::Snapshot {
+                        messages: s.repository.history(login),
+                    },
+                }));
+                if let Some(failure) = s.failures.get(login) {
+                    queue.push_back(Arc::new(FeedFrame {
+                        cursor: s.cursor,
+                        users: None,
+                        event: FeedEvent::Unavailable {
+                            error: failure.reason.clone(),
+                        },
+                    }));
+                }
+            }
+            FeedScope::User { scope, target } => {
+                queue.push_back(Arc::new(FeedFrame {
+                    cursor: s.cursor,
+                    users: Some(s.users.snapshot()),
+                    event: FeedEvent::Snapshot {
+                        messages: s.repository.user_history(scope, target),
                     },
                 }));
             }
+            FeedScope::All => {}
         }
         let acknowledged = s.cursor;
         if s.active {
@@ -407,11 +432,35 @@ impl ChatEngine {
             owner.to_owned(),
             RoomLease {
                 request: request.clone(),
-                login,
+                kind: LeaseKind::Room(login),
                 feed_id,
             },
         );
         s.refresh_notice_roster();
+        drop(s);
+        self.wake();
+        true
+    }
+    pub fn attach_user_feed(&self, owner: &str, request: &ChatFeedRequest, feed_id: u64) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if !s.active
+            || !s.owners.get(owner).is_some_and(|record| {
+                record.epoch == request.epoch
+                    && record.revision == request.revision
+                    && record.pending
+            })
+        {
+            return false;
+        }
+        s.owners.get_mut(owner).unwrap().pending = false;
+        s.leases.insert(
+            owner.to_owned(),
+            RoomLease {
+                request: request.clone(),
+                kind: LeaseKind::User,
+                feed_id,
+            },
+        );
         drop(s);
         self.wake();
         true
@@ -469,6 +518,17 @@ impl ChatEngine {
     }
     pub fn history(&self, login: &str) -> Vec<ChatTimelineEntry> {
         self.state.lock().unwrap().repository.history(login)
+    }
+    pub fn user_history(
+        &self,
+        scope: &UserHistoryScope,
+        target: &UserHistoryTarget,
+    ) -> Vec<ChatTimelineEntry> {
+        self.state
+            .lock()
+            .unwrap()
+            .repository
+            .user_history(scope, target)
     }
     pub fn metrics(&self) -> StoreMetrics {
         self.state.lock().unwrap().repository.metrics()
@@ -528,19 +588,26 @@ impl EngineState {
 
     fn apply_translation(&mut self, login: &str, update: ChannelMessageTranslationUpdate) {
         // A paused UI can retain messages already evicted by backend retention.
+        let author = self.repository.message_author(login, &update.message_id);
         self.repository.update(login, &update);
         self.cursor += 1;
-        self.publish(login, FeedEvent::Translation { update });
+        self.publish_event(login, FeedEvent::Translation { update }, None, author);
     }
 
     fn detach_owner(&mut self, owner: &str) {
         if let Some(lease) = self.leases.remove(owner) {
             self.subscribers.remove(&lease.feed_id);
-            if !self.leases.values().any(|other| other.login == lease.login) {
-                self.membership.close(&lease.login);
-                self.translations.close(&lease.login);
+            if let LeaseKind::Room(login) = lease.kind {
+                if !self
+                    .leases
+                    .values()
+                    .any(|other| matches!(&other.kind, LeaseKind::Room(other_login) if other_login == &login))
+                {
+                    self.membership.close(&login);
+                    self.translations.close(&login);
+                }
+                self.refresh_notice_roster();
             }
-            self.refresh_notice_roster();
         }
     }
     pub fn unavailable(&mut self, login: &str, error: String) {
@@ -574,6 +641,16 @@ impl EngineState {
         event: FeedEvent,
         users: Option<users::UserDirectoryUpdate>,
     ) {
+        self.publish_event(login, event, users, None);
+    }
+
+    fn publish_event(
+        &mut self,
+        login: &str,
+        event: FeedEvent,
+        users: Option<users::UserDirectoryUpdate>,
+        translation_author: Option<MessageAuthor>,
+    ) {
         let metadata = users.as_ref().map(|users| {
             Arc::new(FeedFrame {
                 cursor: self.cursor,
@@ -587,12 +664,50 @@ impl EngineState {
             users,
         });
         for subscriber in self.subscribers.values_mut() {
-            let delivery = if matches!(&subscriber.scope, FeedScope::Channel(channel) if channel != login)
-            {
-                let Some(metadata) = &metadata else { continue };
-                metadata
-            } else {
-                &frame
+            let delivery = match &subscriber.scope {
+                FeedScope::Channel(channel) if channel != login => {
+                    let Some(metadata) = &metadata else { continue };
+                    metadata
+                }
+                FeedScope::User { scope, target } => {
+                    let matches = match &frame.event {
+                        FeedEvent::Message { message } => {
+                            scope.matches_entry(message)
+                                && message.matches_user(target.user_id.as_deref(), &target.login)
+                        }
+                        FeedEvent::Translation { .. } => {
+                            let channel_matches = match (scope, &translation_author) {
+                                (UserHistoryScope::All, _) => true,
+                                (
+                                    UserHistoryScope::Channel {
+                                        channel_id,
+                                        channel_login,
+                                    },
+                                    Some(author),
+                                ) => {
+                                    (!channel_id.is_empty() && author.broadcaster_id == *channel_id)
+                                        || (!channel_login.is_empty()
+                                            && channel_login.eq_ignore_ascii_case(login))
+                                }
+                                (scope, None) => scope.matches_channel_login(login),
+                            };
+                            channel_matches
+                                && translation_author.as_ref().is_none_or(|author| {
+                                    target.matches_author(&author.user_id, &author.login)
+                                })
+                        }
+                        FeedEvent::Users => true,
+                        _ => false,
+                    };
+                    if matches {
+                        &frame
+                    } else if let Some(metadata) = &metadata {
+                        metadata
+                    } else {
+                        continue;
+                    }
+                }
+                _ => &frame,
             };
             if subscriber.lagged {
                 continue;
@@ -635,6 +750,9 @@ impl FeedSubscription {
                 let event = match &sub.scope {
                     FeedScope::Channel(login) => FeedEvent::Reset {
                         messages: s.repository.history(login),
+                    },
+                    FeedScope::User { scope, target } => FeedEvent::Reset {
+                        messages: s.repository.user_history(scope, target),
                     },
                     FeedScope::All => FeedEvent::Gap {
                         after: sub.in_flight.back().copied().unwrap_or(sub.acknowledged),

@@ -14,6 +14,7 @@ export function cardState(patch: Partial<UserCardState> = {}): UserCardState {
 		error: null,
 		pinned: false,
 		chrome: 'compact',
+		native_frame: false,
 		revision: 1,
 		...patch
 	};

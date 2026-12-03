@@ -2,6 +2,63 @@ use super::timeline::{ChatTimelineEntry, SystemMessageSegment};
 use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate};
 use std::collections::{HashMap, VecDeque};
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, specta::Type)]
+pub struct UserHistoryTarget {
+    pub user_id: Option<String>,
+    pub login: String,
+}
+
+impl UserHistoryTarget {
+    pub fn matches_author(&self, user_id: &str, login: &str) -> bool {
+        match self.user_id.as_deref().filter(|value| !value.is_empty()) {
+            Some(id) => user_id == id,
+            None => {
+                !self.login.is_empty()
+                    && !login.is_empty()
+                    && login.eq_ignore_ascii_case(&self.login)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, specta::Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UserHistoryScope {
+    Channel {
+        channel_id: String,
+        channel_login: String,
+    },
+    All,
+}
+
+impl UserHistoryScope {
+    pub fn matches_channel_login(&self, login: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Channel { channel_login, .. } => {
+                !channel_login.is_empty() && channel_login.eq_ignore_ascii_case(login)
+            }
+        }
+    }
+
+    pub fn matches_entry(&self, entry: &ChatTimelineEntry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Channel {
+                channel_id,
+                channel_login,
+            } => entry.matches_channel(channel_id, channel_login),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageAuthor {
+    pub broadcaster_id: String,
+    pub user_id: String,
+    pub login: String,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
 pub struct StoreMetrics {
     pub channels_with_history: usize,
@@ -13,6 +70,12 @@ pub struct StoreMetrics {
 pub trait MessageRepository: Send {
     fn insert(&mut self, message: ChatTimelineEntry) -> Option<ChatTimelineEntry>;
     fn history(&self, login: &str) -> Vec<ChatTimelineEntry>;
+    fn user_history(
+        &self,
+        scope: &UserHistoryScope,
+        target: &UserHistoryTarget,
+    ) -> Vec<ChatTimelineEntry>;
+    fn message_author(&self, login: &str, message_id: &str) -> Option<MessageAuthor>;
     fn translation_candidates(
         &self,
         login: &str,
@@ -103,6 +166,60 @@ impl MessageRepository for MemoryRepository {
             .and_then(|id| self.rooms.get(id))
             .map(|room| room.iter().map(|e| e.message.clone()).collect())
             .unwrap_or_default()
+    }
+    fn user_history(
+        &self,
+        scope: &UserHistoryScope,
+        target: &UserHistoryTarget,
+    ) -> Vec<ChatTimelineEntry> {
+        let user_id = target.user_id.as_deref();
+        match scope {
+            UserHistoryScope::Channel {
+                channel_id,
+                channel_login,
+            } => {
+                let room = (!channel_id.is_empty())
+                    .then(|| self.rooms.get(channel_id))
+                    .flatten()
+                    .or_else(|| {
+                        self.logins
+                            .get(&channel_login.to_lowercase())
+                            .and_then(|id| self.rooms.get(id))
+                    });
+                let Some(room) = room else {
+                    return Vec::new();
+                };
+                room.iter()
+                    .filter(|entry| entry.message.matches_user(user_id, &target.login))
+                    .map(|entry| entry.message.clone())
+                    .collect()
+            }
+            UserHistoryScope::All => {
+                let mut entries: Vec<_> = self
+                    .rooms
+                    .values()
+                    .flat_map(|room| room.iter())
+                    .filter(|entry| entry.message.matches_user(user_id, &target.login))
+                    .map(|entry| entry.message.clone())
+                    .collect();
+                entries.sort_by_key(ChatTimelineEntry::index);
+                entries
+            }
+        }
+    }
+    fn message_author(&self, login: &str, message_id: &str) -> Option<MessageAuthor> {
+        let room = self
+            .logins
+            .get(&login.to_lowercase())
+            .and_then(|id| self.rooms.get(id))?;
+        room.iter()
+            .filter_map(|entry| entry.message.as_chat())
+            .find(|message| message.message_id == message_id)
+            .map(|message| MessageAuthor {
+                broadcaster_id: message.broadcaster_user_id.clone(),
+                user_id: message.chatter_user_id.clone(),
+                login: message.chatter_user_login.clone(),
+            })
     }
     fn translation_candidates(
         &self,

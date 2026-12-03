@@ -217,6 +217,65 @@ pub async fn subscribe_chat(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn subscribe_user_history(
+    mut scope: super::store::UserHistoryScope,
+    mut target: super::store::UserHistoryTarget,
+    request: ChatFeedRequest,
+    on_event: tauri::ipc::Channel<FeedFrame>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    let engine = app.state::<ChatRuntime>().current()?;
+    target.login = target.login.trim().to_ascii_lowercase();
+    target.user_id = target.user_id.filter(|id| !id.trim().is_empty());
+    if target.user_id.is_none() && target.login.is_empty() {
+        return Err("This user reference is incomplete.".into());
+    }
+    if let super::store::UserHistoryScope::Channel {
+        channel_id,
+        channel_login,
+    } = &mut scope
+    {
+        *channel_id = channel_id.trim().to_owned();
+        *channel_login = crate::normalize_channel_login(channel_login);
+        if channel_id.is_empty() && channel_login.is_empty() {
+            return Err("This channel reference is incomplete.".into());
+        }
+    }
+    let owner = window.label().to_owned();
+    if !engine.begin_request(&owner, &request) {
+        return Err("subscription canceled".into());
+    }
+    let mut feed = engine.subscribe(FeedScope::User { scope, target });
+    if !engine.attach_user_feed(&owner, &request, feed.id) {
+        return Err("subscription canceled".into());
+    }
+    let weak = Arc::downgrade(&engine);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let Some(engine) = weak.upgrade() else {
+                break;
+            };
+            if !engine.request_active(&owner, &request) {
+                break;
+            }
+            for frame in feed.poll() {
+                if on_event.send(frame.as_ref().clone()).is_err() {
+                    engine.detach(&owner, &request);
+                    return;
+                }
+            }
+            drop(engine);
+            if !feed.changed().await {
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn acknowledge_chat(
     request: ChatFeedRequest,
     cursor: u64,

@@ -150,6 +150,8 @@ function harnessAliases(name) {
 					'$lib/bindings',
 					'$lib/stores/settings.svelte',
 					'$lib/errors/controller',
+					'$utils/log',
+					'@tauri-apps/api/core',
 					'@tauri-apps/api/window',
 					'@tauri-apps/plugin-opener'
 				].map((find) => ({ find, replacement: native })),

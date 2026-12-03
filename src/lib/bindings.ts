@@ -7,6 +7,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	subscribeChat: (channelName: string, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<ChatRoomInfo, string>(__TAURI_INVOKE("subscribe_chat", { channelName, request, onEvent }, options)),
+	subscribeUserHistory: (scope: UserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
 	postSystemMessage: (room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
 	acknowledgeChat: (request: ChatFeedRequest, cursor: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("acknowledge_chat", { request, cursor }, options),
@@ -28,7 +29,8 @@ export const commands = {
 	retryNetworkOperation: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("retry_network_operation", { id }, options),
 	openUserCard: (target: UserCardTarget, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_user_card", { target }, options)),
 	getUserCardState: (options?: InvokeOptions) => typedError<UserCardState, string>(__TAURI_INVOKE("get_user_card_state", undefined, options)),
-	readyUserCard: (contentHeight: number | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("ready_user_card", { contentHeight }, options)),
+	readyUserCard: (contentHeight: number | null, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("ready_user_card", { contentHeight }, options)),
+	resizeUserCard: (contentHeight: number | null, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("resize_user_card", { contentHeight }, options)),
 	setUserCardPinned: (pinned: boolean, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("set_user_card_pinned", { pinned }, options)),
 	refreshUserCard: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("refresh_user_card", undefined, options)),
 	relaunchAfterUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("relaunch_after_update", undefined, options),
@@ -582,6 +584,7 @@ export type UserCardState = {
 	error: string | null,
 	pinned: boolean,
 	chrome: UserCardChrome,
+	native_frame: boolean,
 	revision: number,
 };
 
@@ -595,6 +598,13 @@ export type UserCardTarget = {
 };
 
 export type UserDirectoryUpdate = { type: "snapshot"; users: ObservedUser[] } | { type: "delta"; upserts: ObservedUser[]; removed: string[] };
+
+export type UserHistoryScope = { type: "channel"; channel_id: string; channel_login: string } | { type: "all" };
+
+export type UserHistoryTarget = {
+	user_id: string | null,
+	login: string,
+};
 
 export type UserToken = {
 	/**  The access token used to authenticate requests with */

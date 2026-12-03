@@ -1,11 +1,21 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import type { UserCardState } from '$lib/bindings';
+	import type {
+		ChatSettings,
+		ChatTranslationLayout,
+		EmoteSettings,
+		FeedFrame,
+		UserCardState
+	} from '$lib/bindings';
+	import type { UsernameActivation } from '$lib/chat/username';
 	import * as Avatar from '$lib/components/ui/avatar';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Button } from '$lib/components/ui/button';
+	import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+	import { cn } from '$lib/utils';
 	import Badge from './+badge.svelte';
+	import ChatTimeline from './chat-timeline.svelte';
 	import Pin from '@lucide/svelte/icons/pin';
 	import PinOff from '@lucide/svelte/icons/pin-off';
 	import X from '@lucide/svelte/icons/x';
@@ -15,21 +25,43 @@
 	let {
 		state: cardState,
 		closeOnUnfocus,
+		chatSettings = DEFAULT_APP_SETTINGS.chat,
+		emoteSettings = DEFAULT_APP_SETTINGS.emotes,
+		translationLayout = DEFAULT_APP_SETTINGS.translation.layout,
+		historyLoading = false,
+		historyError = null,
+		hideHistoryScrollbar = false,
 		onpin,
 		onclose,
 		onretry,
-		onprofile
+		onprofile,
+		onactivate,
+		onhistoryretry,
+		onhistorychange
 	}: {
 		state: UserCardState;
 		closeOnUnfocus: boolean;
+		chatSettings?: ChatSettings;
+		emoteSettings?: EmoteSettings;
+		translationLayout?: ChatTranslationLayout;
+		historyLoading?: boolean;
+		historyError?: string | null;
+		hideHistoryScrollbar?: boolean;
 		onpin: (pinned: boolean) => void;
 		onclose: () => void;
 		onretry: () => void;
 		onprofile: () => void;
+		onactivate?: (target: UsernameActivation) => void;
+		onhistoryretry?: () => void;
+		onhistorychange?: (count: number) => void;
 	} = $props();
 
 	let header = $state<HTMLElement>();
 	let details = $state<HTMLDivElement>();
+	let historyHeader = $state<HTMLDivElement>();
+	let historyBody = $state<HTMLDivElement>();
+	let timeline = $state<ChatTimeline>();
+	let messageCount = $state(0);
 	type Action = 'profile' | 'pin';
 	let tooltipOpen = $state({ profile: false, pin: false });
 	let keyboardFocus = false;
@@ -38,10 +70,34 @@
 		pin: { keyboardFocus: false, hovered: false }
 	};
 
+	export function applyHistoryFrame(frame: FeedFrame): void {
+		timeline?.applyFrame(frame);
+	}
+
+	export function clearHistory(): void {
+		timeline?.clear();
+	}
+
 	export function measureContentHeight(): number {
+		let historyPadding = 0;
+		if (historyBody) {
+			const style = getComputedStyle(historyBody);
+			historyPadding =
+				(Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+		}
 		return Math.ceil(
-			(header?.getBoundingClientRect().height ?? 0) + (details?.getBoundingClientRect().height ?? 0)
+			(header?.getBoundingClientRect().height ?? 0) +
+				(details?.getBoundingClientRect().height ?? 0) +
+				(historyHeader?.getBoundingClientRect().height ?? 0) +
+				historyPadding +
+				(timeline?.measureContentHeight() ?? 0) +
+				1
 		);
+	}
+
+	function handleHistoryChange(count: number) {
+		messageCount = count;
+		onhistorychange?.(count);
 	}
 
 	function clearTooltips() {
@@ -140,13 +196,18 @@
 
 <Tooltip.Provider delayDuration={150}>
 	<section
-		class="bg-background text-foreground flex h-full min-h-0 flex-col"
+		class={cn(
+			'bg-background text-foreground relative flex h-full min-h-0 flex-col',
+			cardState.chrome === 'compact' &&
+				!cardState.native_frame &&
+				'after:border-border after:pointer-events-none after:absolute after:inset-0 after:border'
+		)}
 		aria-label="User profile"
 		data-user-card
 	>
 		<header
 			bind:this={header}
-			class="border-border flex h-8 shrink-0 cursor-move items-center gap-2 border-b pr-0.5 pl-4 select-none"
+			class="bg-sidebar border-border flex h-8 shrink-0 cursor-move items-center gap-2 border-b pr-0.5 pl-4 select-none"
 			data-tauri-drag-region="deep"
 			aria-label="Window controls"
 		>
@@ -182,7 +243,7 @@
 				{/if}
 			</div>
 		</header>
-		<div class="min-h-0 flex-1 overflow-y-auto" data-user-card-scroll>
+		<div class="max-h-[60%] shrink-0 overflow-y-auto" data-user-card-scroll>
 			<div bind:this={details} class="flex flex-col gap-3 p-4" data-user-card-details>
 				<div class="flex items-start gap-3" data-user-card-summary>
 					<Avatar.Root class="size-12 shrink-0">
@@ -222,6 +283,72 @@
 						</Button>
 					</div>
 				{/if}
+			</div>
+		</div>
+		<div class="border-border flex min-h-0 flex-1 flex-col border-t" data-user-card-history>
+			<div
+				bind:this={historyHeader}
+				class="border-border/60 flex shrink-0 items-center justify-between border-b px-4 py-1.5 text-xs"
+			>
+				<span class="text-muted-foreground font-medium">Messages</span>
+				<span class="text-muted-foreground tabular-nums" data-user-card-history-count>
+					{messageCount}
+				</span>
+			</div>
+			<div
+				bind:this={historyBody}
+				class="flex min-h-0 flex-1 flex-col p-2"
+				data-user-card-history-body
+			>
+				<div class="relative min-h-0 flex-1 overflow-hidden rounded-md">
+					<ChatTimeline
+						bind:this={timeline}
+						{chatSettings}
+						{emoteSettings}
+						{translationLayout}
+						{onactivate}
+						showAuthor={false}
+						showBadges={false}
+						showHistoryDivider={false}
+						alternateByPosition={true}
+						centerSystemMessages={false}
+						ignoreUnknownTranslations={true}
+						compactJumpButton={true}
+						hideScrollbar={hideHistoryScrollbar}
+						ariaLabel="Channel messages"
+						onContentChange={handleHistoryChange}
+					>
+						{#snippet empty()}
+							{#if historyError}
+								<div class="space-y-1 px-2 py-1.5" data-user-card-history-error>
+									<p class="text-muted-foreground text-xs" role="alert">{historyError}</p>
+									{#if onhistoryretry}
+										<Button
+											variant="link"
+											size="sm"
+											class="h-6 px-0 text-xs"
+											onclick={onhistoryretry}
+										>
+											Retry
+										</Button>
+									{/if}
+								</div>
+							{:else if historyLoading}
+								<p
+									class="text-muted-foreground px-2 py-1.5 text-xs"
+									role="status"
+									data-user-card-history-empty
+								>
+									Loading messages…
+								</p>
+							{:else}
+								<p class="text-muted-foreground px-2 py-1.5 text-xs" data-user-card-history-empty>
+									No messages in #{cardState.channel_login} yet this session.
+								</p>
+							{/if}
+						{/snippet}
+					</ChatTimeline>
+				</div>
 			</div>
 		</div>
 	</section>

@@ -5,28 +5,37 @@ import {
 	type ChatFeedContext,
 	type ChatFeedRequest,
 	type ChatRoomInfo,
-	type FeedFrame
+	type FeedFrame,
+	type UserHistoryScope,
+	type UserHistoryTarget
 } from '$lib/bindings';
 
-export interface RoomFeedTransport {
+interface BaseFeedTransport {
 	context(): Promise<ChatFeedContext>;
+	acknowledge(request: ChatFeedRequest, cursor: number): Promise<unknown>;
+	unsubscribe(request: ChatFeedRequest): Promise<unknown>;
+}
+
+export interface RoomFeedTransport extends BaseFeedTransport {
 	subscribe(
 		channel: string,
 		request: ChatFeedRequest,
 		receive: (frame: FeedFrame) => void
 	): Promise<ChatRoomInfo>;
-	acknowledge(request: ChatFeedRequest, cursor: number): Promise<unknown>;
-	unsubscribe(request: ChatFeedRequest): Promise<unknown>;
 }
 
-const nativeTransport: RoomFeedTransport = {
+export interface UserHistoryFeedTransport extends BaseFeedTransport {
+	subscribe(
+		scope: UserHistoryScope,
+		target: UserHistoryTarget,
+		request: ChatFeedRequest,
+		receive: (frame: FeedFrame) => void
+	): Promise<void>;
+}
+
+const baseNativeTransport: BaseFeedTransport = {
 	async context() {
 		const result = await commands.getChatFeedContext();
-		if (result.status === 'error') throw new Error(result.error);
-		return result.data;
-	},
-	async subscribe(channel, request, receive) {
-		const result = await commands.subscribeChat(channel, request, new Channel<FeedFrame>(receive));
 		if (result.status === 'error') throw new Error(result.error);
 		return result.data;
 	},
@@ -34,13 +43,35 @@ const nativeTransport: RoomFeedTransport = {
 	unsubscribe: (request) => commands.unsubscribeChat(request)
 };
 
+const nativeRoomTransport: RoomFeedTransport = {
+	...baseNativeTransport,
+	async subscribe(channel, request, receive) {
+		const result = await commands.subscribeChat(channel, request, new Channel<FeedFrame>(receive));
+		if (result.status === 'error') throw new Error(result.error);
+		return result.data;
+	}
+};
+
+const nativeUserHistoryTransport: UserHistoryFeedTransport = {
+	...baseNativeTransport,
+	async subscribe(scope, target, request, receive) {
+		const result = await commands.subscribeUserHistory(
+			scope,
+			target,
+			request,
+			new Channel<FeedFrame>(receive)
+		);
+		if (result.status === 'error') throw new Error(result.error);
+	}
+};
+
 let nextRevision = 0;
 
-export function openRoomFeed(
-	channel: string,
+function openManagedFeed<T>(
+	subscribe: (request: ChatFeedRequest, receive: (frame: FeedFrame) => void) => Promise<T>,
 	receive: (frame: FeedFrame) => void,
-	transport: RoomFeedTransport = nativeTransport,
-	directory: UserDirectory = userDirectory
+	transport: BaseFeedTransport,
+	directory: UserDirectory
 ) {
 	const revision = ++nextRevision;
 	let request: ChatFeedRequest | undefined;
@@ -65,7 +96,7 @@ export function openRoomFeed(
 			throw new Error('subscription canceled');
 		}
 		directory.begin(context.epoch);
-		return transport.subscribe(channel, request, (frame) => {
+		return subscribe(request, (frame) => {
 			if (closed || frame.cursor < cursor) return;
 			if (frame.users) directory.apply(frame.users);
 			receive(frame);
@@ -85,4 +116,33 @@ export function openRoomFeed(
 	}
 	window.addEventListener('beforeunload', dispose);
 	return { ready, dispose };
+}
+
+export function openRoomFeed(
+	channel: string,
+	receive: (frame: FeedFrame) => void,
+	transport: RoomFeedTransport = nativeRoomTransport,
+	directory: UserDirectory = userDirectory
+) {
+	return openManagedFeed(
+		(request, onFrame) => transport.subscribe(channel, request, onFrame),
+		receive,
+		transport,
+		directory
+	);
+}
+
+export function openUserHistoryFeed(
+	scope: UserHistoryScope,
+	target: UserHistoryTarget,
+	receive: (frame: FeedFrame) => void,
+	transport: UserHistoryFeedTransport = nativeUserHistoryTransport,
+	directory: UserDirectory = userDirectory
+) {
+	return openManagedFeed(
+		(request, onFrame) => transport.subscribe(scope, target, request, onFrame),
+		receive,
+		transport,
+		directory
+	);
 }

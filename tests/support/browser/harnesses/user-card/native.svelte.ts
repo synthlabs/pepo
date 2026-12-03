@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
+import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+
+const params = new URL(location.href).searchParams;
 const callbacks = new Set<(event: { payload: any }) => void>();
-const preferences = $state({ chat: { user_card_close_on_unfocus: true } });
+const preferences = $state(structuredClone(DEFAULT_APP_SETTINGS));
+
 let current: any = {
 	user: { user_id: '1', login: 'maya', display_name: '마야', color: null },
 	profile_image_url: null,
@@ -10,23 +14,170 @@ let current: any = {
 	profile_status: 'ready',
 	error: null,
 	pinned: false,
-	chrome: new URL(location.href).searchParams.get('chrome') ?? 'compact',
+	chrome: params.get('chrome') ?? 'compact',
+	native_frame: (params.get('chrome') ?? 'compact') === 'native',
 	revision: 1
 };
+
+function makeChatMessage(index: number, id: string, text: string, extra: Record<string, any> = {}) {
+	return {
+		kind: 'chat',
+		ts: '2026-11-25T12:00:00Z',
+		broadcaster_user_id: current.channel_id,
+		broadcaster_user_name: current.channel_login,
+		broadcaster_user_login: current.channel_login,
+		chatter_user_id: current.user.user_id || '1',
+		chatter_user_login: current.user.login,
+		chatter_user_name: current.user.display_name,
+		message_id: id,
+		text,
+		fragments: [{ Text: { index: 0, text } }],
+		message_type: 'text',
+		badges: [],
+		color: '#9146ff',
+		translation: null,
+		index,
+		channel_sequence: index,
+		...extra
+	};
+}
+
+function seedMessages(): any[] {
+	if (params.get('seed') !== 'populated') return [];
+	const items: any[] = [];
+	for (let i = 1; i <= 14; i++) {
+		if (i === 12) {
+			items.push({
+				kind: 'system',
+				index: i,
+				ts: '2026-11-25T12:01:00Z',
+				message_id: `sys-${i}`,
+				broadcaster_user_id: 'room',
+				broadcaster_user_login: 'room',
+				broadcaster_user_name: 'room',
+				segments: [
+					{ type: 'user', user_id: '1', login: 'maya', display_name: '마야' },
+					{ type: 'text', text: ' was timed out for 10m.' }
+				],
+				icon: 'clock'
+			});
+		} else if (i === 13) {
+			items.push(
+				makeChatMessage(i, `msg-${i}`, 'hello @bob how are you', {
+					fragments: [
+						{ Text: { index: 0, text: 'hello ' } },
+						{
+							Mention: {
+								index: 1,
+								text: '@bob',
+								login: 'bob',
+								user_id: '2',
+								display_name: 'Bob'
+							}
+						},
+						{ Text: { index: 2, text: ' how are you' } }
+					]
+				})
+			);
+		} else {
+			items.push(makeChatMessage(i, `msg-${i}`, `Seeded history message ${i}`));
+		}
+	}
+	return items;
+}
+
+let activeChannel: Channel<any> | null = null;
+let cursor = 100;
+let manualResized = false;
+let holdResize = false;
+let pendingResizeResolvers: (() => void)[] = [];
+const maxAutoHeight = 420;
+const channelHistories = new Map<string, any[]>([['room', seedMessages()]]);
+
+export class Channel<T = unknown> {
+	onmessage?: (message: T) => void;
+	constructor(onmessage?: (message: T) => void) {
+		this.onmessage = onmessage;
+	}
+}
 
 const native: any = (window.cardNative = {
 	ready: false,
 	heights: [] as number[],
+	resizeHeights: [] as number[],
 	closes: 0,
 	retries: 0,
 	urls: [] as string[],
 	errors: [] as string[],
+	openedCards: [] as any[],
+	subscriptions: [] as { scope: any; target: any; request: any }[],
+	acks: [] as number[],
+	unsubscribes: 0,
 	update(patch: Record<string, any>) {
 		current = { ...current, ...patch, revision: current.revision + 1 };
 		for (const callback of callbacks) callback({ payload: current });
 	},
 	policy(value: boolean) {
 		preferences.chat.user_card_close_on_unfocus = value;
+	},
+	setChannelHistory(channelLogin: string, messages: any[]) {
+		channelHistories.set(channelLogin, messages);
+	},
+	setManualResized(value: boolean) {
+		manualResized = value;
+	},
+	setHoldResize(value: boolean) {
+		holdResize = value;
+		if (!value) {
+			const resolvers = pendingResizeResolvers;
+			pendingResizeResolvers = [];
+			for (const resolve of resolvers) resolve();
+		}
+	},
+	pushMessage(text: string, extra: Record<string, any> = {}) {
+		cursor += 1;
+		const message = makeChatMessage(cursor, `live-${cursor}`, text, extra);
+		activeChannel?.onmessage?.({
+			cursor,
+			event: { type: 'message', message }
+		});
+		return message;
+	},
+	pushSystem(segments: any[], icon = 'clock') {
+		cursor += 1;
+		const message = {
+			kind: 'system',
+			index: cursor,
+			ts: '2026-11-25T12:05:00Z',
+			message_id: `sys-${cursor}`,
+			broadcaster_user_id: current.channel_id,
+			broadcaster_user_login: current.channel_login,
+			broadcaster_user_name: current.channel_login,
+			segments,
+			icon
+		};
+		activeChannel?.onmessage?.({
+			cursor,
+			event: { type: 'message', message }
+		});
+		return message;
+	},
+	pushTranslation(messageId: string, translatedText: string, source = 'es', target = 'en') {
+		cursor += 1;
+		activeChannel?.onmessage?.({
+			cursor,
+			event: {
+				type: 'translation',
+				update: {
+					message_id: messageId,
+					translation: {
+						source_language: source,
+						target_language: target,
+						translated_text: translatedText
+					}
+				}
+			}
+		});
 	}
 });
 
@@ -38,7 +189,15 @@ export const commands = {
 	async readyUserCard(height: number) {
 		native.heights.push(height);
 		native.ready = true;
-		return ok(null);
+		return ok(Math.ceil(height) < maxAutoHeight);
+	},
+	async resizeUserCard(height: number) {
+		native.resizeHeights.push(height);
+		if (holdResize) {
+			await new Promise<void>((resolve) => pendingResizeResolvers.push(resolve));
+		}
+		if (manualResized) return ok(false);
+		return ok(Math.ceil(height) < maxAutoHeight);
 	},
 	async setUserCardPinned(pinned: boolean) {
 		native.update({ pinned });
@@ -47,6 +206,40 @@ export const commands = {
 	async refreshUserCard() {
 		native.retries++;
 		native.update({ profile_status: 'loading', error: null });
+		return ok(null);
+	},
+	async openUserCard(target: any) {
+		native.openedCards.push(target);
+		return ok(null);
+	},
+	async getChatFeedContext() {
+		return ok({ epoch: 'card-epoch' });
+	},
+	async subscribeUserHistory(scope: any, target: any, request: any, onEvent: Channel<any>) {
+		activeChannel = onEvent;
+		native.subscriptions.push({ scope, target, request });
+		const key = scope.type === 'channel' ? scope.channel_login : 'room';
+		const messages = channelHistories.get(key) ?? [];
+		cursor += 1;
+		onEvent.onmessage?.({
+			cursor,
+			users: {
+				type: 'snapshot',
+				users: [
+					{ user_id: '1', login: 'maya', display_name: '마야', color: '#9146ff' },
+					{ user_id: '2', login: 'bob', display_name: 'Bob', color: '#1e90ff' }
+				]
+			},
+			event: { type: 'snapshot', messages }
+		});
+		return ok(null);
+	},
+	async acknowledgeChat(_request: any, acknowledgedCursor: number) {
+		native.acks.push(acknowledgedCursor);
+		return ok(null);
+	},
+	async unsubscribeChat() {
+		native.unsubscribes += 1;
 		return ok(null);
 	}
 };
@@ -69,4 +262,10 @@ export const appErrors = {
 	capture(error: unknown) {
 		native.errors.push(String(error));
 	}
+};
+export default {
+	debug() {},
+	info() {},
+	warn() {},
+	error() {}
 };

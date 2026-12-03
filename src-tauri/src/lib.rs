@@ -26,7 +26,7 @@ mod badgepersist;
 pub mod chat;
 use chat::runtime::{
     acknowledge_chat, get_chat_engine_status, get_chat_feed_context, post_system_message,
-    subscribe_chat, unsubscribe_chat, ChatRuntime,
+    subscribe_chat, subscribe_user_history, unsubscribe_chat, ChatRuntime,
 };
 #[cfg(test)]
 mod channel_cache_poll_tests;
@@ -51,8 +51,8 @@ mod types;
 mod usercard;
 mod window_chrome;
 use usercard::{
-    get_user_card_state, open_user_card, ready_user_card, refresh_user_card, set_user_card_pinned,
-    UserCardRuntime,
+    get_user_card_state, open_user_card, ready_user_card, refresh_user_card, resize_user_card,
+    set_user_card_pinned, UserCardRuntime,
 };
 
 type SharedEventSubManager = Mutex<EventSubManager>;
@@ -382,6 +382,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<types::AppSettings>()
         .commands(collect_commands![
             subscribe_chat,
+            subscribe_user_history,
             post_system_message,
             unsubscribe_chat,
             acknowledge_chat,
@@ -404,6 +405,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             open_user_card,
             get_user_card_state,
             ready_user_card,
+            resize_user_card,
             set_user_card_pinned,
             refresh_user_card,
             relaunch_after_update,

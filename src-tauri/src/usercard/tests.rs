@@ -33,12 +33,16 @@ fn insert(registry: &mut Registry, label: &str, target: UserCardTarget, activati
                 error: None,
                 pinned: false,
                 chrome: UserCardChrome::Compact,
+                native_frame: cfg!(target_os = "macos"),
                 revision: 0,
             },
             target,
             activation,
             armed: false,
             native_ready: false,
+            shown: false,
+            manual_resized: false,
+            expected_inner_size: None,
             initial_placement: None,
             request: 0,
             tasks: Vec::new(),
@@ -124,4 +128,40 @@ fn placement_clamps_to_negative_monitor_origins_and_small_work_areas() {
         fit_position(500.0, 500.0, 360.0, 240.0, (0.0, 0.0, 300.0, 200.0)),
         (0, 0)
     );
+}
+
+#[test]
+fn auto_height_caps_at_default_maximum_and_respects_smaller_monitors() {
+    assert_eq!(fit_auto_height(172.2, Some(800.0)).unwrap(), 173.0);
+    assert_eq!(fit_auto_height(80.0, Some(800.0)).unwrap(), MIN_CARD_HEIGHT);
+    assert_eq!(
+        fit_auto_height(900.0, Some(800.0)).unwrap(),
+        DEFAULT_MAX_AUTO_HEIGHT
+    );
+    assert_eq!(fit_auto_height(900.0, Some(300.0)).unwrap(), 300.0);
+    assert_eq!(
+        fit_auto_height(900.0, None).unwrap(),
+        DEFAULT_MAX_AUTO_HEIGHT
+    );
+    for height in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+        assert!(fit_auto_height(height, None).is_err());
+    }
+}
+
+#[test]
+fn manual_resize_detection_ignores_pre_show_and_hidpi_programmatic_tolerance() {
+    let mut registry = Registry::default();
+    insert(&mut registry, "one", target(Some("1"), "maya", "a"), 1);
+    assert!(!registry.resized("one", (720, 480)));
+    assert!(!registry.cards["one"].manual_resized);
+
+    {
+        let card = registry.cards.get_mut("one").unwrap();
+        card.shown = true;
+        card.expected_inner_size = Some(tauri::PhysicalSize::new(720, 360));
+    }
+    assert!(!registry.resized("one", (721, 359)));
+    assert!(!registry.cards["one"].manual_resized);
+    assert!(registry.resized("one", (720, 500)));
+    assert!(registry.cards["one"].manual_resized);
 }

@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 const STATE_EVENT: &str = "user-card-state";
 const MIN_CARD_HEIGHT: f64 = 120.0;
+const DEFAULT_MAX_AUTO_HEIGHT: f64 = 420.0;
 
 #[derive(Clone, Debug, Deserialize, specta::Type)]
 pub struct UserCardTarget {
@@ -61,6 +62,7 @@ pub struct UserCardState {
     pub error: Option<String>,
     pub pinned: bool,
     pub chrome: UserCardChrome,
+    pub native_frame: bool,
     pub revision: u64,
 }
 
@@ -70,6 +72,9 @@ struct Card {
     activation: u64,
     armed: bool,
     native_ready: bool,
+    shown: bool,
+    manual_resized: bool,
+    expected_inner_size: Option<tauri::PhysicalSize<u32>>,
     initial_placement: Option<InitialPlacement>,
     request: u64,
     tasks: Vec<tauri::async_runtime::JoinHandle<()>>,
@@ -119,6 +124,24 @@ impl Registry {
             card.armed = true;
         }
         !focused && !native_active && card.armed && !card.state.pinned && close_on_unfocus
+    }
+
+    fn resized(&mut self, label: &str, size: (u32, u32)) -> bool {
+        let Some(card) = self.cards.get_mut(label) else {
+            return false;
+        };
+        if !card.shown {
+            return false;
+        }
+        if card
+            .expected_inner_size
+            .is_some_and(|expected| is_expected_size(size, (expected.width, expected.height)))
+        {
+            card.expected_inner_size = Some(tauri::PhysicalSize::new(size.0, size.1));
+            return false;
+        }
+        card.manual_resized = true;
+        true
     }
 
     fn resolve(&mut self, label: &str, id: &str, login: &str) -> Option<String> {
@@ -435,7 +458,20 @@ fn fit_height(content_height: f64, available_height: Option<f64>) -> Result<f64,
     Ok(content_height.ceil().clamp(MIN_CARD_HEIGHT, maximum))
 }
 
-fn fit_card(window: &WebviewWindow, content_height: f64) -> Result<(), String> {
+fn fit_auto_height(content_height: f64, available_height: Option<f64>) -> Result<f64, String> {
+    let maximum = available_height
+        .map(|available| available.min(DEFAULT_MAX_AUTO_HEIGHT))
+        .unwrap_or(DEFAULT_MAX_AUTO_HEIGHT);
+    fit_height(content_height, Some(maximum))
+}
+
+fn is_expected_size(actual: (u32, u32), expected: (u32, u32)) -> bool {
+    actual.0.abs_diff(expected.0) <= 2 && actual.1.abs_diff(expected.1) <= 2
+}
+
+fn available_card_height(
+    window: &WebviewWindow,
+) -> Result<(f64, tauri::PhysicalSize<u32>, Option<f64>), String> {
     let scale = window.scale_factor().map_err(|error| error.to_string())?;
     let inner = window.inner_size().map_err(|error| error.to_string())?;
     let frame_height = window
@@ -448,10 +484,74 @@ fn fit_card(window: &WebviewWindow, content_height: f64) -> Result<(), String> {
         .current_monitor()
         .map_err(|error| error.to_string())?
         .map(|monitor| monitor.work_area().size.height as f64 / scale - frame_height);
-    let height = fit_height(content_height, available)?;
+    Ok((scale, inner, available))
+}
+
+fn apply_programmatic_height(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    scale: f64,
+    inner: tauri::PhysicalSize<u32>,
+    height: f64,
+) -> Result<(), String> {
+    let logical_width = inner.width as f64 / scale;
+    let expected = tauri::PhysicalSize::new(
+        (logical_width * scale).round().max(1.0) as u32,
+        (height * scale).round().max(1.0) as u32,
+    );
+    {
+        let runtime = app.state::<UserCardRuntime>();
+        let mut registry = runtime.registry.lock().unwrap();
+        if let Some(card) = registry.cards.get_mut(window.label()) {
+            card.expected_inner_size = Some(expected);
+        }
+    }
     window
-        .set_size(tauri::LogicalSize::new(inner.width as f64 / scale, height))
-        .map_err(|error| error.to_string())
+        .set_size(tauri::LogicalSize::new(logical_width, height))
+        .map_err(|error| error.to_string())?;
+    let actual = window.inner_size().ok().unwrap_or(expected);
+    let runtime = app.state::<UserCardRuntime>();
+    let mut registry = runtime.registry.lock().unwrap();
+    if let Some(card) = registry.cards.get_mut(window.label()) {
+        card.expected_inner_size = Some(actual);
+    }
+    Ok(())
+}
+
+fn fit_card(app: &AppHandle, window: &WebviewWindow, content_height: f64) -> Result<bool, String> {
+    let (scale, inner, available) = available_card_height(window)?;
+    let max_auto = available
+        .unwrap_or(DEFAULT_MAX_AUTO_HEIGHT)
+        .clamp(MIN_CARD_HEIGHT, DEFAULT_MAX_AUTO_HEIGHT);
+    let height = fit_auto_height(content_height, available)?;
+    apply_programmatic_height(app, window, scale, inner, height)?;
+    Ok(height < max_auto - 0.5)
+}
+
+fn keep_card_in_work_area(window: &WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let (Ok(origin), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    let area = monitor.work_area();
+    let bounds = (
+        area.position.x as f64,
+        area.position.y as f64,
+        area.position.x as f64 + area.size.width as f64,
+        area.position.y as f64 + area.size.height as f64,
+    );
+    let (x, y) = fit_position(
+        origin.x as f64,
+        origin.y as f64,
+        size.width as f64,
+        size.height as f64,
+        bounds,
+    );
+    if x != origin.x || y != origin.y {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -592,12 +692,17 @@ pub async fn open_user_card(
                         error: None,
                         pinned: false,
                         chrome: settings.user_card_chrome,
+                        native_frame: settings.user_card_chrome == UserCardChrome::Native
+                            || cfg!(target_os = "macos"),
                         revision: 0,
                     },
                     target: target.clone(),
                     activation,
                     armed: false,
                     native_ready: false,
+                    shown: false,
+                    manual_resized: false,
+                    expected_inner_size: None,
                     initial_placement: Some(InitialPlacement {
                         parent: window.label().into(),
                         anchor: target.anchor.clone(),
@@ -625,14 +730,13 @@ pub async fn open_user_card(
         .prevent_overflow()
         .resizable(true)
         .theme(theme)
-        .decorations(settings.user_card_chrome == UserCardChrome::Native)
         .focused(false)
         .visible(false)
         .background_color(crate::window_chrome::BACKGROUND_COLOR);
     let builder = if settings.user_card_chrome == UserCardChrome::Native {
-        crate::window_chrome::configure(builder)
+        crate::window_chrome::configure(builder.decorations(true))
     } else {
-        builder
+        crate::window_chrome::configure_compact(builder)
     };
     let built = builder.build();
     let card = match built {
@@ -652,6 +756,8 @@ pub async fn open_user_card(
     };
     if settings.user_card_chrome == UserCardChrome::Native {
         crate::window_chrome::apply(&card);
+    } else {
+        crate::window_chrome::apply_compact(&card);
     }
     if let Err(error) = place_card(&card, &window, &target.anchor, settings.user_card_placement) {
         tracing::debug!(%error, "using desktop placement for user card");
@@ -682,11 +788,21 @@ pub async fn open_user_card(
                     }
                 }
             }
+            WindowEvent::Resized(size) => {
+                runtime
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .resized(&event_label, (size.width, size.height));
+            }
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
                 runtime.registry.lock().unwrap().cards.remove(&event_label);
                 event_app
                     .state::<NetworkRuntime>()
                     .release_owner(&event_label);
+                if let Ok(engine) = event_app.state::<ChatRuntime>().current() {
+                    engine.close_owner(&event_label);
+                }
             }
             _ => {}
         }
@@ -719,7 +835,7 @@ pub async fn ready_user_card(
     app: AppHandle,
     window: WebviewWindow,
     content_height: f64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     fit_height(content_height, None)?;
     let placement = loop {
         {
@@ -735,8 +851,9 @@ pub async fn ready_user_card(
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     };
+    let mut can_auto_grow = false;
     if let Some(placement) = placement {
-        fit_card(&window, content_height)?;
+        can_auto_grow = fit_card(&app, &window, content_height)?;
         if let Some(parent) = app.get_webview_window(&placement.parent) {
             if let Err(error) = place_card(&window, &parent, &placement.anchor, placement.mode) {
                 tracing::debug!(%error, "using desktop placement for user card");
@@ -744,7 +861,55 @@ pub async fn ready_user_card(
         }
     }
     window.show().map_err(|error| error.to_string())?;
-    window.set_focus().map_err(|error| error.to_string())
+    let actual = window.inner_size().ok();
+    {
+        let runtime = app.state::<UserCardRuntime>();
+        let mut registry = runtime.registry.lock().unwrap();
+        if let Some(card) = registry.cards.get_mut(window.label()) {
+            card.shown = true;
+            if actual.is_some() {
+                card.expected_inner_size = actual;
+            }
+            if card.manual_resized {
+                can_auto_grow = false;
+            }
+        }
+    }
+    window.set_focus().map_err(|error| error.to_string())?;
+    Ok(can_auto_grow)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resize_user_card(
+    app: AppHandle,
+    window: WebviewWindow,
+    content_height: f64,
+) -> Result<bool, String> {
+    fit_auto_height(content_height, None)?;
+    {
+        let runtime = app.state::<UserCardRuntime>();
+        let registry = runtime.registry.lock().unwrap();
+        let card = registry
+            .cards
+            .get(window.label())
+            .ok_or("This user card has closed.")?;
+        if !card.shown || card.manual_resized {
+            return Ok(false);
+        }
+    }
+    let (scale, inner, available) = available_card_height(&window)?;
+    let max_auto = available
+        .unwrap_or(DEFAULT_MAX_AUTO_HEIGHT)
+        .clamp(MIN_CARD_HEIGHT, DEFAULT_MAX_AUTO_HEIGHT);
+    let target_height = fit_auto_height(content_height, available)?;
+    let current_height = inner.height as f64 / scale;
+    if target_height <= current_height + 0.5 {
+        return Ok(current_height < max_auto - 0.5);
+    }
+    apply_programmatic_height(&app, &window, scale, inner, target_height)?;
+    keep_card_in_work_area(&window);
+    Ok(target_height < max_auto - 0.5)
 }
 
 #[tauri::command]

@@ -57,8 +57,8 @@ for (const theme of ['dark', 'light'] as const) {
 				const contentHeight = await evaluate<number>('cardNative.heights[0]');
 				const initialHeight = Math.max(120, contentHeight);
 				assert(
-					initialHeight >= 120 && initialHeight < 160,
-					'initial height fits the empty-badge card'
+					initialHeight >= 150 && initialHeight < 240,
+					`initial height (${initialHeight}) fits the empty-history compact card`
 				);
 				await resize(width, initialHeight);
 
@@ -67,6 +67,33 @@ for (const theme of ['dark', 'light'] as const) {
 						`document.querySelector('[aria-label="Window controls"]').getBoundingClientRect().height`
 					),
 					32
+				);
+				assert.equal(
+					await evaluate(
+						`getComputedStyle(document.querySelector('header')).backgroundColor !== getComputedStyle(document.querySelector('[data-user-card]')).backgroundColor`
+					),
+					true,
+					'user-card header uses sidebar surface color rather than page background'
+				);
+				assert.equal(
+					await evaluate(
+						`document.querySelector('[data-user-card-history-empty]')?.textContent?.trim()`
+					),
+					'No messages in #room yet this session.'
+				);
+				assert.equal(
+					await evaluate(
+						`document.querySelector('[data-user-card-history-count]')?.textContent?.trim()`
+					),
+					'0'
+				);
+				assert.equal(
+					await evaluate(`(() => {
+						const style = getComputedStyle(document.querySelector('[data-user-card-history-body]'));
+						return parseFloat(style.paddingTop) >= 8 && parseFloat(style.paddingLeft) >= 8 && parseFloat(style.paddingRight) >= 8 && parseFloat(style.paddingBottom) >= 8;
+					})()`),
+					true,
+					'messages container has inset padding around all sides'
 				);
 				assert.equal(
 					await evaluate(`getComputedStyle(document.querySelector('header')).cursor`),
@@ -257,6 +284,11 @@ for (const theme of ['dark', 'light'] as const) {
 					[contentHeight],
 					'profile and badge updates do not refit an open window'
 				);
+				assert.deepEqual(
+					await evaluate('cardNative.resizeHeights'),
+					[],
+					'profile and badge updates do not trigger auto-grow'
+				);
 				assert.equal(await evaluate('innerHeight'), initialHeight);
 				assert.equal(
 					await evaluate('document.documentElement.scrollWidth <= innerWidth'),
@@ -307,3 +339,128 @@ for (const theme of ['dark', 'light'] as const) {
 		}
 	}
 }
+
+test('user-card channel history streams live, auto-grows until capped or manually resized, pauses scroll, opens mentions, and switches channels', async ({
+	app
+}) => {
+	const { evaluate, waitFor } = app;
+	await app.viewport(360, 240);
+	await app.page.goto('/?harness=user-card&chrome=compact', { waitUntil: 'domcontentloaded' });
+	await waitFor('window.cardNative?.ready && !!document.querySelector("[data-user-card]")');
+
+	const emptyHeight = await evaluate<number>('cardNative.heights[0]');
+	await app.viewport(360, emptyHeight);
+
+	// Live message arriving on an empty card hides the scrollbar while resizing, then restores it.
+	await evaluate('cardNative.setHoldResize(true)');
+	await evaluate(`cardNative.pushMessage('first live message')`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '1'`
+	);
+	await waitFor('cardNative.resizeHeights.length === 1');
+	assert.equal(
+		await evaluate(
+			`getComputedStyle(document.querySelector('[aria-label="Channel messages"]')).overflowY`
+		),
+		'hidden',
+		'scrollbar is hidden while auto-grow resize is in flight'
+	);
+	await evaluate('cardNative.setHoldResize(false)');
+	await waitFor(
+		`getComputedStyle(document.querySelector('[aria-label="Channel messages"]')).overflowY === 'auto'`
+	);
+	const grownHeight = await evaluate<number>('cardNative.resizeHeights[0]');
+	assert(grownHeight > 0, 'auto-grow reports a valid height');
+
+	// Manual resize stops further auto-grow calls on subsequent messages.
+	await evaluate('cardNative.setManualResized(true)');
+	await evaluate(`cardNative.pushMessage('second live message')`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '2'`
+	);
+	await waitFor('cardNative.resizeHeights.length === 2');
+	await evaluate(`cardNative.pushMessage('third live message')`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '3'`
+	);
+	await delay(50);
+	assert.equal(
+		await evaluate('cardNative.resizeHeights.length'),
+		2,
+		'auto-grow stops after resizeUserCard signals manual resize'
+	);
+
+	// Populated initial open caps height at 420px, renders system notices, translations, mentions, and paused scroll.
+	await app.viewport(360, 420);
+	await app.page.goto('/?harness=user-card&chrome=compact&seed=populated', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('window.cardNative?.ready && !!document.querySelector("[data-user-card]")');
+	const populatedMeasured = await evaluate<number>('cardNative.heights[0]');
+	assert(populatedMeasured > 420, `populated history overflows cap (${populatedMeasured}px)`);
+	await app.viewport(360, 420);
+
+	assert.equal(
+		await evaluate(`document.querySelector('[data-user-card-history-count]')?.textContent?.trim()`),
+		'14'
+	);
+	assert.equal(
+		await evaluate(`!!document.querySelector('[data-chat-system-message]')`),
+		true,
+		'renders referencing system/moderation notices'
+	);
+	assert.equal(
+		await evaluate(`document.querySelectorAll('[data-chat-username="author"]').length`),
+		0,
+		'omits repeated author names in compact rows'
+	);
+
+	// Clicking an @mention inside card history opens that user's card.
+	await evaluate(`document.querySelector('[data-chat-username="mention"]').click()`);
+	await waitFor('cardNative.openedCards.length === 1');
+	assert.equal(await evaluate('cardNative.openedCards[0].login'), 'bob');
+
+	// Scroll up to pause auto-scroll, receive a live message + translation, then jump to bottom.
+	await evaluate(`(() => {
+		const el = document.querySelector('[aria-label="Channel messages"]');
+		el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+		el.scrollTop = 0;
+		el.dispatchEvent(new Event('scroll'));
+	})()`);
+	await waitFor(`!!document.querySelector('button[aria-label^="Jump to"]')`);
+	const liveMsg = await evaluate<{ message_id: string }>(
+		`cardNative.pushMessage('hola mundo while paused')`
+	);
+	await waitFor(
+		`document.querySelector('button[aria-label^="Jump to"]')?.textContent?.includes('1 new')`
+	);
+	await evaluate(`document.querySelector('button[aria-label^="Jump to"]').click()`);
+	await waitFor(`!document.querySelector('button[aria-label^="Jump to"]')`);
+	await evaluate(
+		`cardNative.pushTranslation(${JSON.stringify(liveMsg.message_id)}, 'hello world')`
+	);
+	await waitFor(
+		`document.querySelector('[data-chat-translation]')?.textContent?.includes('hello world')`
+	);
+	assert.deepEqual(
+		await evaluate('cardNative.resizeHeights'),
+		[],
+		'already-capped card does not trigger auto-grow or hide its scrollbar on live updates'
+	);
+
+	// Switching the card to another channel resubscribes and resets history cleanly.
+	await evaluate(`cardNative.setChannelHistory('other_room', [{
+		kind: 'chat', ts: '2026-11-25T13:00:00Z',
+		broadcaster_user_id: 'room-2', broadcaster_user_name: 'other_room', broadcaster_user_login: 'other_room',
+		chatter_user_id: '1', chatter_user_login: 'maya', chatter_user_name: '마야',
+		message_id: 'other-1', text: 'in other room',
+		fragments: [{ Text: { index: 0, text: 'in other room' } }],
+		message_type: 'text', badges: [], color: '#9146ff', translation: null, index: 500, channel_sequence: 1
+	}])`);
+	await evaluate(`cardNative.update({ channel_id: 'room-2', channel_login: 'other_room' })`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '1' && document.body.textContent.includes('in other room')`
+	);
+	assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+	assert.deepEqual(await evaluate('cardNative.errors'), []);
+});

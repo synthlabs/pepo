@@ -814,3 +814,272 @@ fn subscription_eviction_preserves_channel_sequence_on_rejoin() {
         vec![1, 2]
     );
 }
+
+fn chat_from(
+    channel_id: &str,
+    channel_login: &str,
+    user_id: &str,
+    user_login: &str,
+    id: &str,
+    text: &str,
+) -> ChannelMessage {
+    serde_json::from_value(json!({
+        "ts": "2026-11-25T12:00:00Z",
+        "broadcaster_user_id": channel_id,
+        "broadcaster_user_name": channel_login,
+        "broadcaster_user_login": channel_login,
+        "chatter_user_id": user_id,
+        "chatter_user_login": user_login,
+        "chatter_user_name": user_login,
+        "message_id": id,
+        "text": text,
+        "fragments": [{"Text": {"index": 0, "text": text}}],
+        "message_type": "text",
+        "badges": [],
+        "color": "#9146ff",
+        "translation": null,
+        "index": 0,
+        "channel_sequence": 0
+    }))
+    .unwrap()
+}
+
+fn room_info(id: &str, login: &str) -> ChatRoomInfo {
+    ChatRoomInfo {
+        broadcaster_id: id.into(),
+        broadcaster_login: login.into(),
+        broadcaster_name: login.into(),
+    }
+}
+
+#[test]
+fn user_history_filters_channel_and_all_scopes_including_referencing_system_notices() {
+    use super::timeline::{SystemMessageIcon, SystemMessageInput, SystemMessageSegment};
+    use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
+
+    let e = engine(20);
+    assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m1", "hi room1")));
+    assert!(e.insert(chat_from("c1", "room1", "u2", "bob", "m2", "hi bob")));
+    assert!(e
+        .insert_system(
+            room_info("c1", "room1"),
+            SystemMessageInput {
+                message_id: "sys-timeout-maya".into(),
+                ts: "2026-11-25T12:00:05Z".into(),
+                segments: vec![
+                    SystemMessageSegment::User {
+                        user_id: "u1".into(),
+                        login: "maya".into(),
+                        display_name: "Maya".into(),
+                    },
+                    SystemMessageSegment::Text {
+                        text: " was timed out for 10m.".into(),
+                    },
+                ],
+                icon: Some(SystemMessageIcon::Clock),
+            },
+        )
+        .unwrap());
+    assert!(e
+        .insert_system(
+            room_info("c1", "room1"),
+            SystemMessageInput {
+                message_id: "sys-clear".into(),
+                ts: "2026-11-25T12:00:06Z".into(),
+                segments: vec![SystemMessageSegment::Text {
+                    text: "Chat was cleared.".into(),
+                }],
+                icon: Some(SystemMessageIcon::Shield),
+            },
+        )
+        .unwrap());
+    assert!(e
+        .insert_system(
+            room_info("c1", "room1"),
+            SystemMessageInput {
+                message_id: "sys-ban-bob".into(),
+                ts: "2026-11-25T12:00:07Z".into(),
+                segments: vec![
+                    SystemMessageSegment::User {
+                        user_id: "u2".into(),
+                        login: "bob".into(),
+                        display_name: "Bob".into(),
+                    },
+                    SystemMessageSegment::Text {
+                        text: " was banned.".into(),
+                    },
+                ],
+                icon: Some(SystemMessageIcon::Shield),
+            },
+        )
+        .unwrap());
+    assert!(e.insert(chat_from("c2", "room2", "u1", "maya", "m3", "hi room2")));
+    assert!(e.insert(chat_from(
+        "c1",
+        "room1",
+        "u1",
+        "maya",
+        "m4",
+        "back in room1"
+    )));
+
+    let room1_scope = UserHistoryScope::Channel {
+        channel_id: "c1".into(),
+        channel_login: "room1".into(),
+    };
+    let maya_by_id = UserHistoryTarget {
+        user_id: Some("u1".into()),
+        login: "maya".into(),
+    };
+    let room1_ids: Vec<_> = e
+        .user_history(&room1_scope, &maya_by_id)
+        .into_iter()
+        .map(|entry| entry.message_id().to_owned())
+        .collect();
+    assert_eq!(room1_ids, vec!["m1", "sys-timeout-maya", "m4"]);
+
+    let maya_by_login = UserHistoryTarget {
+        user_id: None,
+        login: "MAYA".into(),
+    };
+    let login_ids: Vec<_> = e
+        .user_history(&room1_scope, &maya_by_login)
+        .into_iter()
+        .map(|entry| entry.message_id().to_owned())
+        .collect();
+    assert_eq!(login_ids, vec!["m1", "sys-timeout-maya", "m4"]);
+
+    let all_ids: Vec<_> = e
+        .user_history(&UserHistoryScope::All, &maya_by_id)
+        .into_iter()
+        .map(|entry| entry.message_id().to_owned())
+        .collect();
+    assert_eq!(all_ids, vec!["m1", "sys-timeout-maya", "m3", "m4"]);
+}
+
+#[test]
+fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() {
+    use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
+    use crate::types::{ChannelMessageTranslation, ChannelMessageTranslationUpdate};
+
+    let e = engine(50);
+    assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m1", "first")));
+    let scope = UserHistoryScope::Channel {
+        channel_id: "c1".into(),
+        channel_login: "room1".into(),
+    };
+    let target = UserHistoryTarget {
+        user_id: Some("u1".into()),
+        login: "maya".into(),
+    };
+    let feed = e.subscribe(FeedScope::User {
+        scope: scope.clone(),
+        target: target.clone(),
+    });
+    let card_req = ChatFeedRequest {
+        epoch: e.feed_context("user-card-1").epoch,
+        revision: 1,
+    };
+    assert!(e.begin_request("user-card-1", &card_req));
+    assert!(e.attach_user_feed("user-card-1", &card_req, feed.id));
+    assert!(
+        e.state.lock().unwrap().membership.foreground.is_empty(),
+        "user history feeds must not mark a room foreground"
+    );
+
+    let initial = feed.poll();
+    assert_eq!(initial.len(), 1);
+    let FeedEvent::Snapshot { messages } = &initial[0].event else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].message_id(), "m1");
+    assert!(initial[0].users.is_some());
+    feed.acknowledge(initial[0].cursor);
+
+    // Other user's message emits only user metadata (never the message payload).
+    assert!(e.insert(chat_from("c1", "room1", "u2", "bob", "m-bob", "hello")));
+    let frames = feed.poll();
+    assert_eq!(frames.len(), 1);
+    assert!(matches!(frames[0].event, FeedEvent::Users));
+    feed.acknowledge(frames[0].cursor);
+
+    // Non-matching user's translation is filtered out.
+    e.translate(
+        "room1",
+        ChannelMessageTranslationUpdate {
+            message_id: "m-bob".into(),
+            translation: ChannelMessageTranslation {
+                source_language: "en".into(),
+                target_language: "es".into(),
+                translated_text: "hola".into(),
+            },
+        },
+    );
+    assert!(feed.poll().is_empty());
+
+    // Matching user's translation is delivered.
+    e.translate(
+        "room1",
+        ChannelMessageTranslationUpdate {
+            message_id: "m1".into(),
+            translation: ChannelMessageTranslation {
+                source_language: "en".into(),
+                target_language: "es".into(),
+                translated_text: "primero".into(),
+            },
+        },
+    );
+    let frames = feed.poll();
+    assert_eq!(frames.len(), 1);
+    assert!(matches!(
+        &frames[0].event,
+        FeedEvent::Translation { update } if update.message_id == "m1"
+    ));
+    feed.acknowledge(frames[0].cursor);
+
+    // Matching live message in room1 is delivered; room2 message is not.
+    assert!(e.insert(chat_from(
+        "c2",
+        "room2",
+        "u1",
+        "maya",
+        "m-other",
+        "elsewhere"
+    )));
+    assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m2", "second")));
+    let frames = feed.poll();
+    let delivered_ids: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match &frame.event {
+            FeedEvent::Message { message } => Some(message.message_id().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delivered_ids, vec!["m2"]);
+    feed.acknowledge(frames.last().unwrap().cursor);
+
+    // Overflowing the queue recovers with a filtered Reset frame.
+    for i in 0..=FEED_CAPACITY {
+        e.insert(chat_from(
+            "c1",
+            "room1",
+            "u2",
+            &format!("spammer{i}"),
+            &format!("spam-{i}"),
+            "noise",
+        ));
+    }
+    assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m3", "after lag")));
+    let recovery = feed.poll();
+    assert_eq!(recovery.len(), 1);
+    let FeedEvent::Reset { messages } = &recovery[0].event else {
+        panic!("expected reset after lag");
+    };
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].message_id(), "m3");
+
+    e.close_owner("user-card-1");
+    assert!(e.state.lock().unwrap().leases.is_empty());
+    assert!(e.state.lock().unwrap().subscribers.is_empty());
+}

@@ -168,6 +168,36 @@ impl ChatTimelineEntry {
         std::mem::discriminant(self) == std::mem::discriminant(other)
             && self.message_id() == other.message_id()
     }
+
+    pub fn matches_user(&self, user_id: Option<&str>, login: &str) -> bool {
+        let id = user_id.filter(|value| !value.is_empty());
+        match self {
+            Self::Chat(message) => match id {
+                Some(id) => message.chatter_user_id == id,
+                None => {
+                    !login.is_empty()
+                        && !message.chatter_user_login.is_empty()
+                        && message.chatter_user_login.eq_ignore_ascii_case(login)
+                }
+            },
+            Self::System(message) => message.segments.iter().any(|segment| match segment {
+                SystemMessageSegment::User {
+                    user_id: segment_id,
+                    login: segment_login,
+                    ..
+                } => match id {
+                    Some(id) => segment_id == id,
+                    None => !login.is_empty() && segment_login.eq_ignore_ascii_case(login),
+                },
+                _ => false,
+            }),
+        }
+    }
+
+    pub fn matches_channel(&self, channel_id: &str, channel_login: &str) -> bool {
+        (!channel_id.is_empty() && self.broadcaster_id() == channel_id)
+            || (!channel_login.is_empty() && self.login().eq_ignore_ascii_case(channel_login))
+    }
 }
 
 #[cfg(test)]

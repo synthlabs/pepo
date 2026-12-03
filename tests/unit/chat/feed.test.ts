@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatFeedContext, ChatRoomInfo, FeedFrame } from '$lib/bindings';
-import { openRoomFeed, type RoomFeedTransport } from '$lib/chat/feed';
+import {
+	openRoomFeed,
+	openUserHistoryFeed,
+	type RoomFeedTransport,
+	type UserHistoryFeedTransport
+} from '$lib/chat/feed';
 import { UserDirectory } from '$lib/chat/users.svelte';
 
 function fixture() {
@@ -195,5 +200,57 @@ describe('room feed lifetime and backpressure', () => {
 		await expect(room.ready).rejects.toThrow('channel not found');
 		expect(receive).not.toHaveBeenCalled();
 		room.dispose();
+	});
+});
+
+describe('user history feed lifetime and backpressure', () => {
+	function historyFixture() {
+		const receivers: ((frame: FeedFrame) => void)[] = [];
+		const transport: UserHistoryFeedTransport = {
+			context: vi.fn(async () => ({ epoch: 'card' })),
+			subscribe: vi.fn(async (_scope, _target, _request, receive) => {
+				receivers.push(receive);
+			}),
+			acknowledge: vi.fn(async () => {}),
+			unsubscribe: vi.fn(async () => {})
+		};
+		return { transport, receivers };
+	}
+
+	it('forwards scope, target, user directory updates, acknowledgements, and disposal', async () => {
+		vi.useFakeTimers();
+		const f = historyFixture();
+		const users = new UserDirectory();
+		const receive = vi.fn();
+		const scope = { type: 'channel' as const, channel_id: 'c1', channel_login: 'room1' };
+		const target = { user_id: 'u1', login: 'maya' };
+		const feed = openUserHistoryFeed(scope, target, receive, f.transport, users);
+		await feed.ready;
+		expect(f.transport.subscribe).toHaveBeenCalledWith(
+			scope,
+			target,
+			{ epoch: 'card', revision: expect.any(Number) },
+			expect.any(Function)
+		);
+		const snapshot: FeedFrame = {
+			cursor: 3,
+			event: { type: 'snapshot', messages: [] },
+			users: {
+				type: 'snapshot',
+				users: [{ user_id: 'u2', login: 'bob', display_name: 'Bob', color: '#00ff00' }]
+			}
+		};
+		f.receivers[0](snapshot);
+		expect(users.get('u2', 'bob')?.display_name).toBe('Bob');
+		expect(receive).toHaveBeenCalledExactlyOnceWith(snapshot);
+		await vi.advanceTimersByTimeAsync(16);
+		expect(f.transport.acknowledge).toHaveBeenCalledExactlyOnceWith(
+			{ epoch: 'card', revision: expect.any(Number) },
+			3
+		);
+		feed.dispose();
+		expect(f.transport.unsubscribe).toHaveBeenCalledOnce();
+		f.receivers[0]({ cursor: 4, event: { type: 'snapshot', messages: [] } });
+		expect(receive).toHaveBeenCalledOnce();
 	});
 });
