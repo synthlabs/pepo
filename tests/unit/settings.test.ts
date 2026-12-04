@@ -3,6 +3,19 @@ import type { AppSettings } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS, gridTemplateColumns, normalizeAppSettings, px } from '$lib/settings';
 
 describe('settings helpers', () => {
+	it('defaults desktop notification sound on for legacy settings and preserves opt-out', () => {
+		expect(DEFAULT_APP_SETTINGS.chat.desktop_mention_notification_sound).toBe(true);
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.chat.desktop_mention_notification_sound;
+		expect(normalizeAppSettings(legacy).chat.desktop_mention_notification_sound).toBe(true);
+		for (const enabled of [true, false]) {
+			legacy.chat.desktop_mention_notification_sound = enabled;
+			expect(normalizeAppSettings(legacy).chat.desktop_mention_notification_sound).toBe(enabled);
+		}
+		legacy.chat.desktop_mention_notification_sound = 'no';
+		expect(normalizeAppSettings(legacy).chat.desktop_mention_notification_sound).toBe(true);
+	});
+
 	it('defaults system backgrounds off for legacy settings and preserves explicit choices', () => {
 		expect(DEFAULT_APP_SETTINGS.chat.show_system_message_background).toBe(false);
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));

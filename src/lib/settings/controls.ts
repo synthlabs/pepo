@@ -118,6 +118,14 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...chatMore,
+		id: 'chat.desktop_mention_notification_sound',
+		path: 'chat.desktop_mention_notification_sound',
+		label: 'Desktop notification sound',
+		description: 'Play the system notification sound when a desktop mention alert appears.',
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
 		id: 'chat.mention_match_case',
 		path: 'chat.mention_match_case',
 		label: 'Match case',

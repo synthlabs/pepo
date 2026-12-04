@@ -2,20 +2,26 @@ use std::ffi::c_void;
 
 use tokio::sync::oneshot;
 
-use super::MentionNotificationPermission;
+use super::{MentionNotificationPermission, MentionNotificationStatus};
 
 type Callback = extern "C" fn(*mut c_void, i32);
+type PermissionCallback = extern "C" fn(*mut c_void, i32, bool);
 
 unsafe extern "C" {
     fn pepo_macos_notifications_available() -> bool;
     fn pepo_macos_notifications_init();
-    fn pepo_macos_notifications_permission(request: bool, context: *mut c_void, callback: Callback);
+    fn pepo_macos_notifications_permission(
+        request: bool,
+        context: *mut c_void,
+        callback: PermissionCallback,
+    );
     fn pepo_macos_notifications_send(
         title: *const u8,
         title_length: usize,
         body: *const u8,
         body_length: usize,
         show_banner: bool,
+        play_sound: bool,
         context: *mut c_void,
         callback: Callback,
     );
@@ -40,22 +46,44 @@ extern "C" fn complete(context: *mut c_void, result: i32) {
     let _ = sender.send(result);
 }
 
-pub(super) async fn permission(request: bool) -> Result<MentionNotificationPermission, String> {
+extern "C" fn complete_permission(context: *mut c_void, result: i32, sound_disabled: bool) {
+    let sender = unsafe { Box::from_raw(context.cast::<oneshot::Sender<(i32, bool)>>()) };
+    let _ = sender.send((result, sound_disabled));
+}
+
+pub(super) async fn permission(request: bool) -> Result<MentionNotificationStatus, String> {
     let (sender, receiver) = oneshot::channel();
     let context = Box::into_raw(Box::new(sender)).cast();
-    // The bridge retains the context until complete is called.
-    unsafe { pepo_macos_notifications_permission(request, context, complete) };
+    // The bridge retains the context until complete_permission is called.
+    unsafe { pepo_macos_notifications_permission(request, context, complete_permission) };
     match receiver.await {
-        Ok(0) => Ok(MentionNotificationPermission::Blocked),
-        Ok(1) => Ok(MentionNotificationPermission::PermissionNeeded),
-        Ok(2) => Ok(MentionNotificationPermission::Available),
-        Ok(3) => Ok(MentionNotificationPermission::Quiet),
+        Ok((0, _)) => Ok(MentionNotificationStatus {
+            permission: MentionNotificationPermission::Blocked,
+            sound_disabled: false,
+        }),
+        Ok((1, _)) => Ok(MentionNotificationStatus {
+            permission: MentionNotificationPermission::PermissionNeeded,
+            sound_disabled: false,
+        }),
+        Ok((2, sound_disabled)) => Ok(MentionNotificationStatus {
+            permission: MentionNotificationPermission::Available,
+            sound_disabled,
+        }),
+        Ok((3, sound_disabled)) => Ok(MentionNotificationStatus {
+            permission: MentionNotificationPermission::Quiet,
+            sound_disabled,
+        }),
         _ if request => Err("Could not request macOS notification permission.".into()),
         _ => Err("Could not read macOS notification permission.".into()),
     }
 }
 
-pub(super) fn send(title: &str, body: &str, show_banner: bool) -> oneshot::Receiver<i32> {
+pub(super) fn send(
+    title: &str,
+    body: &str,
+    show_banner: bool,
+    play_sound: bool,
+) -> oneshot::Receiver<i32> {
     let (sender, receiver) = oneshot::channel();
     let context = Box::into_raw(Box::new(sender)).cast();
     // The bridge copies both UTF-8 strings before returning.
@@ -66,6 +94,7 @@ pub(super) fn send(title: &str, body: &str, show_banner: bool) -> oneshot::Recei
             body.as_ptr(),
             body.len(),
             show_banner,
+            play_sound,
             context,
             complete,
         );

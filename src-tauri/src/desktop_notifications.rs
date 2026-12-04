@@ -66,14 +66,42 @@ impl MentionNotificationPermission {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
+pub(crate) struct MentionNotificationStatus {
+    pub(crate) permission: MentionNotificationPermission,
+    pub(crate) sound_disabled: bool,
+}
+
+impl MentionNotificationStatus {
+    fn available() -> Self {
+        Self {
+            permission: MentionNotificationPermission::Available,
+            sound_disabled: false,
+        }
+    }
+
+    fn skipped() -> Self {
+        Self {
+            permission: MentionNotificationPermission::Skipped,
+            sound_disabled: false,
+        }
+    }
+
+    fn can_deliver(self) -> bool {
+        self.permission.can_deliver()
+    }
+}
+
 struct Confirmation {
     enabled: bool,
+    sound_enabled: bool,
     generation: u64,
     pending: bool,
 }
 
 impl Confirmation {
-    fn update(&mut self, enabled: bool) {
+    fn update(&mut self, enabled: bool, sound_enabled: bool) {
+        self.sound_enabled = sound_enabled;
         if self.enabled != enabled {
             self.enabled = enabled;
             self.generation += 1;
@@ -93,19 +121,20 @@ impl Confirmation {
 pub(crate) struct DesktopNotifications(Mutex<Confirmation>);
 
 impl DesktopNotifications {
-    pub(crate) fn new(enabled: bool) -> Self {
+    pub(crate) fn new(enabled: bool, sound_enabled: bool) -> Self {
         #[cfg(target_os = "macos")]
         macos::initialize();
 
         Self(Mutex::new(Confirmation {
             enabled,
+            sound_enabled,
             generation: 0,
             pending: false,
         }))
     }
 
-    pub(crate) fn update(&self, enabled: bool) {
-        self.0.lock().unwrap().update(enabled);
+    pub(crate) fn update(&self, enabled: bool, sound_enabled: bool) {
+        self.0.lock().unwrap().update(enabled, sound_enabled);
     }
 }
 
@@ -115,33 +144,33 @@ pub(crate) async fn mention_notification_permission(
     app: AppHandle,
     state: State<'_, DesktopNotifications>,
     send_confirmation: bool,
-) -> Result<MentionNotificationPermission, String> {
+) -> Result<MentionNotificationStatus, String> {
     if !send_confirmation {
         return permission(false).await;
     }
 
     let Some(attempt) = state.0.lock().unwrap().begin() else {
-        return Ok(MentionNotificationPermission::Skipped);
+        return Ok(MentionNotificationStatus::skipped());
     };
-    let permission = permission(true).await?;
+    let status = permission(true).await?;
     let submission = {
         let state = state.0.lock().unwrap();
         if !state.is_current(attempt) {
-            return Ok(MentionNotificationPermission::Skipped);
+            return Ok(MentionNotificationStatus::skipped());
         }
-        permission
+        status
             .can_deliver()
             .then(|| {
                 let login = signed_in_login(&app);
                 let notification = example_notification(login.as_deref());
-                submit(&app, &notification, permission)
+                submit(&app, &notification, status, state.sound_enabled)
             })
             .transpose()?
     };
     if let Some(submission) = submission {
         submission.finish().await?;
     }
-    Ok(permission)
+    Ok(status)
 }
 
 #[tauri::command]
@@ -154,13 +183,29 @@ pub(crate) async fn open_mention_notification_settings(_app: AppHandle) -> Resul
     Err("The notification settings shortcut is unavailable.".into())
 }
 
-async fn permission(_request: bool) -> Result<MentionNotificationPermission, String> {
+async fn permission(_request: bool) -> Result<MentionNotificationStatus, String> {
     #[cfg(target_os = "macos")]
     if macos::available() {
         return macos::permission(_request).await;
     }
 
-    Ok(MentionNotificationPermission::Available)
+    Ok(MentionNotificationStatus::available())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn default_plugin_sound() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Default"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "NSUserNotificationDefaultSoundName"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "message-new-instant"
+    }
 }
 
 struct Submission {
@@ -183,7 +228,8 @@ impl Submission {
 fn submit(
     _app: &AppHandle,
     _notification: &DesktopNotification,
-    _permission: MentionNotificationPermission,
+    _status: MentionNotificationStatus,
+    _play_sound: bool,
 ) -> Result<Submission, String> {
     #[cfg(target_os = "macos")]
     if macos::available() {
@@ -191,7 +237,8 @@ fn submit(
             native_result: Some(macos::send(
                 &_notification.title,
                 &_notification.body,
-                _permission == MentionNotificationPermission::Available,
+                _status.permission == MentionNotificationPermission::Available,
+                _play_sound,
             )),
         });
     }
@@ -200,10 +247,15 @@ fn submit(
     {
         use tauri_plugin_notification::NotificationExt;
 
-        _app.notification()
+        let mut builder = _app
+            .notification()
             .builder()
             .title(&_notification.title)
-            .body(&_notification.body)
+            .body(&_notification.body);
+        if _play_sound {
+            builder = builder.sound(default_plugin_sound());
+        }
+        builder
             .show()
             .map_err(|_| "Could not submit the notification.".to_owned())?;
         Ok(Submission {
@@ -224,15 +276,15 @@ pub(crate) fn send_mention(
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = async {
-            let permission = permission(false).await?;
-            if permission.can_deliver() && engine.upgrade().is_some_and(|engine| engine.active()) {
+            let status = permission(false).await?;
+            if status.can_deliver() && engine.upgrade().is_some_and(|engine| engine.active()) {
                 let submission = {
                     let state = app.state::<DesktopNotifications>();
                     let state = state.0.lock().unwrap();
                     if !state.enabled {
                         return Ok(());
                     }
-                    submit(&app, &notification, permission)?
+                    submit(&app, &notification, status, state.sound_enabled)?
                 };
                 submission.finish().await?;
             }
@@ -253,32 +305,72 @@ mod tests {
     fn only_each_new_enable_can_start_a_confirmation() {
         let mut confirmation = Confirmation {
             enabled: true,
+            sound_enabled: true,
             generation: 0,
             pending: false,
         };
         assert_eq!(confirmation.begin(), None);
-        confirmation.update(false);
-        confirmation.update(true);
+        confirmation.update(false, true);
+        confirmation.update(true, true);
         let first = confirmation.begin().unwrap();
-        confirmation.update(true);
+        confirmation.update(true, false);
         assert_eq!(confirmation.begin(), None);
         assert!(confirmation.is_current(first));
+        assert!(!confirmation.sound_enabled);
+        confirmation.update(true, true);
+        assert_eq!(confirmation.begin(), None);
+        assert!(confirmation.is_current(first));
+        assert!(confirmation.sound_enabled);
 
-        confirmation.update(false);
+        confirmation.update(false, true);
         assert!(!confirmation.is_current(first));
-        confirmation.update(true);
+        confirmation.update(true, false);
         let second = confirmation.begin().unwrap();
         assert!(!confirmation.is_current(first));
         assert!(confirmation.is_current(second));
+        assert!(!confirmation.sound_enabled);
     }
 
     #[test]
     fn only_permitted_deliveries_submit_a_test() {
-        assert!(MentionNotificationPermission::Available.can_deliver());
-        assert!(MentionNotificationPermission::Quiet.can_deliver());
-        assert!(!MentionNotificationPermission::PermissionNeeded.can_deliver());
-        assert!(!MentionNotificationPermission::Blocked.can_deliver());
-        assert!(!MentionNotificationPermission::Skipped.can_deliver());
+        for sound_disabled in [false, true] {
+            assert!(MentionNotificationStatus {
+                permission: MentionNotificationPermission::Available,
+                sound_disabled,
+            }
+            .can_deliver());
+            assert!(MentionNotificationStatus {
+                permission: MentionNotificationPermission::Quiet,
+                sound_disabled,
+            }
+            .can_deliver());
+            assert!(!MentionNotificationStatus {
+                permission: MentionNotificationPermission::PermissionNeeded,
+                sound_disabled,
+            }
+            .can_deliver());
+            assert!(!MentionNotificationStatus {
+                permission: MentionNotificationPermission::Blocked,
+                sound_disabled,
+            }
+            .can_deliver());
+            assert!(!MentionNotificationStatus {
+                permission: MentionNotificationPermission::Skipped,
+                sound_disabled,
+            }
+            .can_deliver());
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn default_plugin_sound_matches_platform_spec() {
+        #[cfg(target_os = "windows")]
+        assert_eq!(default_plugin_sound(), "Default");
+        #[cfg(target_os = "macos")]
+        assert_eq!(default_plugin_sound(), "NSUserNotificationDefaultSoundName");
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        assert_eq!(default_plugin_sound(), "message-new-instant");
     }
 
     #[test]

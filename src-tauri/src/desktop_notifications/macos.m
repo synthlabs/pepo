@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 typedef void (*PepoNotificationCallback)(void *context, int32_t result);
+typedef void (*PepoNotificationPermissionCallback)(void *context, int32_t result, bool soundDisabled);
 
 typedef enum : int32_t {
     PepoNotificationsBlocked,
@@ -23,16 +24,24 @@ API_AVAILABLE(macos(10.14))
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))complete {
     BOOL showBanner = [notification.request.content.userInfo[@"showBanner"] boolValue];
+    BOOL playSound = notification.request.content.sound != nil;
     if (@available(macOS 11.0, *)) {
         UNNotificationPresentationOptions options = UNNotificationPresentationOptionList;
         if (showBanner) {
             options |= UNNotificationPresentationOptionBanner;
         }
+        if (playSound) {
+            options |= UNNotificationPresentationOptionSound;
+        }
         complete(options);
     } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        complete(UNNotificationPresentationOptionAlert);
+        UNNotificationPresentationOptions options = UNNotificationPresentationOptionAlert;
+        if (playSound) {
+            options |= UNNotificationPresentationOptionSound;
+        }
+        complete(options);
 #pragma clang diagnostic pop
     }
 }
@@ -72,46 +81,73 @@ static PepoNotificationPermission evaluateSettings(UNNotificationSettings *setti
     return PepoNotificationsBlocked;
 }
 
-void pepo_macos_notifications_permission(bool request, void *context, PepoNotificationCallback callback) {
+API_AVAILABLE(macos(10.14))
+static bool isSoundDisabled(UNNotificationSettings *settings, PepoNotificationPermission permission) {
+    if (permission != PepoNotificationsAvailable && permission != PepoNotificationsQuiet) {
+        return false;
+    }
+    return settings.soundSetting != UNNotificationSettingEnabled;
+}
+
+void pepo_macos_notifications_permission(bool request, void *context,
+                                         PepoNotificationPermissionCallback callback) {
     if (@available(macOS 10.14, *)) {
         @autoreleasepool {
             UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
             [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
                 PepoNotificationPermission permission = evaluateSettings(settings);
-                if (!request || permission != PepoNotificationsPermissionNeeded) {
-                    callback(context, permission);
+                BOOL needsInitialAuth = request && permission == PepoNotificationsPermissionNeeded;
+                BOOL needsSoundUpgrade =
+                    settings.authorizationStatus == UNAuthorizationStatusAuthorized &&
+                    settings.soundSetting == UNNotificationSettingNotSupported;
+                if (!needsInitialAuth && !needsSoundUpgrade) {
+                    callback(context, permission, isSoundDisabled(settings, permission));
                     return;
                 }
 
-                [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+                UNAuthorizationOptions options =
+                    UNAuthorizationOptionAlert | UNAuthorizationOptionSound;
+                [center requestAuthorizationWithOptions:options
                                        completionHandler:^(BOOL granted, NSError *error) {
                     if (error != nil) {
                         NSLog(@"Pepo notification authorization failed (%@, %ld).",
                               error.domain, (long)error.code);
-                        callback(context, PepoNotificationsFailed);
+                        if (needsInitialAuth) {
+                            callback(context, PepoNotificationsFailed, false);
+                        } else {
+                            callback(context, permission, isSoundDisabled(settings, permission));
+                        }
                     } else if (!granted) {
-                        callback(context, PepoNotificationsBlocked);
+                        if (needsInitialAuth) {
+                            callback(context, PepoNotificationsBlocked, false);
+                        } else {
+                            callback(context, permission, isSoundDisabled(settings, permission));
+                        }
                     } else {
                         [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *updated) {
-                            callback(context, evaluateSettings(updated));
+                            PepoNotificationPermission next = evaluateSettings(updated);
+                            callback(context, next, isSoundDisabled(updated, next));
                         }];
                     }
                 }];
             }];
         }
     } else {
-        callback(context, PepoNotificationsFailed);
+        callback(context, PepoNotificationsFailed, false);
     }
 }
 
 void pepo_macos_notifications_send(const uint8_t *title, size_t titleLength,
                                   const uint8_t *body, size_t bodyLength, bool showBanner,
-                                  void *context, PepoNotificationCallback callback) {
+                                  bool playSound, void *context, PepoNotificationCallback callback) {
     if (@available(macOS 10.14, *)) {
         @autoreleasepool {
             UNMutableNotificationContent *content = [UNMutableNotificationContent new];
             content.title = [[NSString alloc] initWithBytes:title length:titleLength encoding:NSUTF8StringEncoding];
             content.body = [[NSString alloc] initWithBytes:body length:bodyLength encoding:NSUTF8StringEncoding];
+            if (playSound) {
+                content.sound = [UNNotificationSound defaultSound];
+            }
             content.userInfo = @{@"showBanner": @(showBanner)};
             UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
                                                                                  content:content

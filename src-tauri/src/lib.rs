@@ -74,9 +74,10 @@ fn update_state(
     state_syncer.update_from_frontend(state)?;
     if is_app_settings {
         let settings = app_settings(&state_syncer);
-        app_handle
-            .state::<DesktopNotifications>()
-            .update(settings.chat.desktop_mention_notifications);
+        app_handle.state::<DesktopNotifications>().update(
+            settings.chat.desktop_mention_notifications,
+            settings.chat.desktop_mention_notification_sound,
+        );
         if let Some(chat_runtime) = app_handle.try_state::<ChatRuntime>() {
             if let Ok(engine) = chat_runtime.current() {
                 engine.configure_translation(settings.translation);
@@ -2030,6 +2031,7 @@ pub fn run() {
             let settings = settings.normalized();
             app.manage(DesktopNotifications::new(
                 settings.chat.desktop_mention_notifications,
+                settings.chat.desktop_mention_notification_sound,
             ));
             state_syncer.set(APP_SETTINGS_KEY, settings.clone());
             app.manage(NetworkRuntime::default());

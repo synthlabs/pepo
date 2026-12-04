@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext, untrack } from 'svelte';
-	import { commands, type MentionNotificationPermission } from '$lib/bindings';
+	import { commands, type MentionNotificationStatus } from '$lib/bindings';
 	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
 	import { Switch } from 'bits-ui';
 	import ChatEngineStatus from './chat-engine-status.svelte';
@@ -38,19 +38,45 @@
 	let editing = $state(false);
 	let error = $state('');
 	const mentionPreference = $derived(control.id === 'chat.desktop_mention_notifications');
-	let mentionPermission = $state<MentionNotificationPermission>();
+	const mentionSoundPreference = $derived(control.id === 'chat.desktop_mention_notification_sound');
+	const mentionStatusActive = $derived(
+		(mentionPreference && value === true) ||
+			(mentionSoundPreference && value === true && settings.chat.desktop_mention_notifications)
+	);
+	let mentionStatus = $state<MentionNotificationStatus>();
 	let mentionError = $state('');
 	let mentionUpdate = 0;
 	let permissionCheck = 0;
 	let enablingMentions = false;
+	const mentionPermission = $derived(mentionStatus?.permission);
+	const mentionSoundBlocked = $derived(
+		Boolean(
+			mentionStatus?.sound_disabled &&
+			settings.chat.desktop_mention_notification_sound &&
+			(mentionPermission === 'available' || mentionPermission === 'quiet')
+		)
+	);
 	const mentionPermissionNote = $derived(
-		mentionPermission === 'blocked'
-			? 'Allow notifications for Pepo in macOS Notifications settings.'
-			: mentionPermission === 'quiet'
-				? 'Pepo can send to Notification Center. Enable banners in macOS Notifications settings for desktop alerts.'
-				: mentionPermission === 'permission_needed' && !mentionError
-					? 'Turn desktop mention notifications off and back on to request permission.'
-					: ''
+		mentionPreference
+			? mentionPermission === 'blocked'
+				? 'Allow notifications for Pepo in macOS Notifications settings.'
+				: mentionPermission === 'quiet' && mentionSoundBlocked
+					? 'Pepo can send to Notification Center. Enable banners and notification sounds in macOS Notifications settings.'
+					: mentionPermission === 'quiet'
+						? 'Pepo can send to Notification Center. Enable banners in macOS Notifications settings for desktop alerts.'
+						: mentionPermission === 'available' && mentionSoundBlocked
+							? 'Allow notification sounds for Pepo in macOS Notifications settings.'
+							: mentionPermission === 'permission_needed' && !mentionError
+								? 'Turn desktop mention notifications off and back on to request permission.'
+								: ''
+			: mentionSoundBlocked
+				? 'Allow notification sounds for Pepo in macOS Notifications settings.'
+				: ''
+	);
+	const mentionShowSettingsLink = $derived(
+		mentionPreference
+			? mentionPermission === 'blocked' || mentionPermission === 'quiet' || mentionSoundBlocked
+			: mentionSoundBlocked
 	);
 	const translationPreference = $derived(
 		control.id === 'translation.enabled' || control.id === 'translation.target_language'
@@ -80,7 +106,11 @@
 	});
 
 	$effect(() => {
-		if (!mentionPreference || !settingsState.ready || value !== true) return;
+		if (!settingsState.ready || !mentionStatusActive) {
+			mentionStatus = undefined;
+			if (!enablingMentions) mentionError = '';
+			return;
+		}
 		const refreshPermission = () => {
 			if (!enablingMentions) void checkMentionPermission(false);
 		};
@@ -96,14 +126,14 @@
 		const check = ++permissionCheck;
 		try {
 			const result = await commands.mentionNotificationPermission(sendConfirmation);
-			if (check !== permissionCheck || value !== true) return;
+			if (check !== permissionCheck || !mentionStatusActive) return;
 			if (result.status === 'ok') {
-				if (result.data !== 'skipped') mentionPermission = result.data;
+				if (result.data.permission !== 'skipped') mentionStatus = result.data;
 			} else if (sendConfirmation) {
 				mentionError = result.error;
 			}
 		} catch {
-			if (sendConfirmation && check === permissionCheck && value === true) {
+			if (sendConfirmation && check === permissionCheck && mentionStatusActive) {
 				mentionError = 'Could not send the test notification.';
 			}
 		}
@@ -125,7 +155,7 @@
 			permissionCheck++;
 			enablingMentions = next === true;
 			mentionError = '';
-			mentionPermission = undefined;
+			mentionStatus = undefined;
 			const saved = await updateAppSettings(controlUpdate(control, next));
 			if (revision !== mentionUpdate) return;
 			if (saved && next === true) await checkMentionPermission(true);
@@ -196,7 +226,7 @@
 			{control.description}
 		</p>
 		{#if control.id === 'chat.join_mode'}<ChatEngineStatus />{/if}
-		{#if mentionPreference && value === true}
+		{#if mentionStatusActive}
 			<div aria-live="polite">
 				{#if mentionPermissionNote}
 					<p class="text-muted-foreground mt-2 text-[13px] leading-relaxed">
@@ -205,7 +235,7 @@
 				{/if}
 				{#if mentionError}<p class="text-destructive mt-2 text-[13px]">{mentionError}</p>{/if}
 			</div>
-			{#if mentionPermission === 'blocked' || mentionPermission === 'quiet'}
+			{#if mentionShowSettingsLink}
 				<Button
 					variant="link"
 					size="sm"

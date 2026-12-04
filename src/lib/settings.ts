@@ -33,6 +33,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		use_display_names_in_mentions: false,
 		bold_mentions: true,
 		desktop_mention_notifications: false,
+		desktop_mention_notification_sound: true,
 		mention_alert_mode: 'every_joined_chat',
 		mention_match_case: false,
 		mention_match_whole_username: true,
@@ -175,6 +176,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					: false,
 			bold_mentions: typeof chat.bold_mentions === 'boolean' ? chat.bold_mentions : true,
 			desktop_mention_notifications: chat.desktop_mention_notifications === true,
+			desktop_mention_notification_sound: chat.desktop_mention_notification_sound !== false,
 			mention_alert_mode:
 				chat.mention_alert_mode === 'open_chats_only' ||
 				chat.mention_alert_mode === 'only_when_unfocused'

@@ -1,6 +1,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, MentionNotificationPermission } from '$lib/bindings';
+import type { AppSettings, MentionNotificationStatus } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 
 type SyncSnapshot = { kind: 'snapshot'; value: AppSettings };
@@ -11,7 +11,7 @@ const native = vi.hoisted(() => ({
 	channels: new Map<string, Map<string, MockChannelSink>>(),
 	writes: [] as AppSettings[],
 	save: undefined as ((value: AppSettings, subscriberId?: string) => Promise<boolean>) | undefined,
-	mentionPermission: vi.fn<(confirm: boolean) => Promise<MentionNotificationPermission>>(),
+	mentionPermission: vi.fn<(confirm: boolean) => Promise<MentionNotificationStatus>>(),
 	openNotificationSettings: vi.fn(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		for (const [id, channel] of this.channels.get('app_settings') ?? []) {
@@ -129,7 +129,10 @@ beforeEach(async () => {
 		throw new Error(args.map(String).join(' '));
 	});
 	await flushUi();
-	native.mentionPermission.mockReset().mockResolvedValue('available');
+	native.mentionPermission.mockReset().mockResolvedValue({
+		permission: 'available',
+		sound_disabled: false
+	});
 	native.openNotificationSettings.mockReset();
 	native.writes = [];
 	native.save = async (value, subscriberId) => {
@@ -197,7 +200,10 @@ describe('settings page', () => {
 
 	it('keeps the preference on and shows Notification Settings when macOS blocks alerts', async () => {
 		const selector = '#setting-chat-desktop_mention_notifications';
-		native.mentionPermission.mockResolvedValueOnce('blocked');
+		native.mentionPermission.mockResolvedValueOnce({
+			permission: 'blocked',
+			sound_disabled: false
+		});
 		await click(selector);
 		expect(element(selector).ariaChecked).toBe('true');
 		const row = element('[data-setting-row="chat.desktop_mention_notifications"]');
@@ -208,18 +214,83 @@ describe('settings page', () => {
 		await flushUi();
 		expect(native.openNotificationSettings).toHaveBeenCalledOnce();
 
-		native.mentionPermission.mockResolvedValueOnce('quiet');
+		native.mentionPermission.mockResolvedValueOnce({
+			permission: 'quiet',
+			sound_disabled: false
+		});
 		window.dispatchEvent(new Event('focus'));
 		await flushUi();
 		expect(row.textContent).toContain('Pepo can send to Notification Center');
 		expect(native.mentionPermission.mock.calls).toEqual([[true], [false]]);
 	});
 
+	it('shows a macOS sound hint when sound is disabled in OS settings and saves sound toggles quietly', async () => {
+		expect(document.querySelector('#setting-chat-desktop_mention_notification_sound')).toBeNull();
+		await click('[aria-controls="settings-more-chat"]');
+		const soundSelector = '#setting-chat-desktop_mention_notification_sound';
+		expect(element(soundSelector).ariaChecked).toBe('true');
+		expect(element(soundSelector).hasAttribute('disabled')).toBe(false);
+
+		// Editable while desktop notifications are off, without sending a confirmation notification.
+		await click(soundSelector);
+		expect(getNormalizedAppSettings().chat.desktop_mention_notification_sound).toBe(false);
+		await click(soundSelector);
+		expect(getNormalizedAppSettings().chat.desktop_mention_notification_sound).toBe(true);
+		expect(native.mentionPermission).not.toHaveBeenCalled();
+
+		native.mentionPermission.mockResolvedValue({
+			permission: 'available',
+			sound_disabled: true
+		});
+		await click('#setting-chat-desktop_mention_notifications');
+		const desktopRow = element('[data-setting-row="chat.desktop_mention_notifications"]');
+		const soundRow = element('[data-setting-row="chat.desktop_mention_notification_sound"]');
+		expect(desktopRow.textContent).toContain('Allow notification sounds for Pepo');
+		expect(soundRow.textContent).toContain('Allow notification sounds for Pepo');
+		const openFromSound = soundRow.querySelector<HTMLButtonElement>('button:not([role="switch"])')!;
+		expect(openFromSound.textContent).toContain('Open Notification Settings');
+		openFromSound.click();
+		await flushUi();
+		expect(native.openNotificationSettings).toHaveBeenCalledOnce();
+
+		// Toggling sound off clears the sound hint immediately; toggling back on does not send a confirmation.
+		const callsBeforeToggle = native.mentionPermission.mock.calls.length;
+		await click(soundSelector);
+		expect(desktopRow.textContent).not.toContain('Allow notification sounds for Pepo');
+		expect(soundRow.textContent).not.toContain('Allow notification sounds for Pepo');
+		await click(soundSelector);
+		const newCalls = native.mentionPermission.mock.calls.slice(callsBeforeToggle);
+		expect(newCalls.every(([confirm]) => confirm === false)).toBe(true);
+		expect(soundRow.textContent).toContain('Allow notification sounds for Pepo');
+
+		// Quiet alerts + disabled sound combines both instructions on the desktop alerts row.
+		native.mentionPermission.mockResolvedValue({
+			permission: 'quiet',
+			sound_disabled: true
+		});
+		window.dispatchEvent(new Event('focus'));
+		await flushUi();
+		expect(desktopRow.textContent).toContain('Enable banners and notification sounds');
+
+		// Re-enabling sound in macOS clears the hint on focus.
+		native.mentionPermission.mockResolvedValue({
+			permission: 'available',
+			sound_disabled: false
+		});
+		window.dispatchEvent(new Event('focus'));
+		await flushUi();
+		expect(desktopRow.textContent).not.toContain('Open Notification Settings');
+		expect(soundRow.textContent).not.toContain('Open Notification Settings');
+	});
+
 	it('shows a request error without instructions to repeat a failed permission request', async () => {
 		native.mentionPermission.mockRejectedValueOnce(
 			'Could not request macOS notification permission.'
 		);
-		native.mentionPermission.mockResolvedValue('permission_needed');
+		native.mentionPermission.mockResolvedValue({
+			permission: 'permission_needed',
+			sound_disabled: false
+		});
 		await click('#setting-chat-desktop_mention_notifications');
 		window.dispatchEvent(new Event('focus'));
 		await flushUi();
@@ -240,13 +311,13 @@ describe('settings page', () => {
 
 	it('discards a late authorization result after switch-off', async () => {
 		const selector = '#setting-chat-desktop_mention_notifications';
-		let finishPermission!: (permission: MentionNotificationPermission) => void;
+		let finishPermission!: (permission: MentionNotificationStatus) => void;
 		native.mentionPermission.mockImplementationOnce(
 			() => new Promise((resolve) => (finishPermission = resolve))
 		);
 		await click(selector);
 		await click(selector);
-		finishPermission('blocked');
+		finishPermission({ permission: 'blocked', sound_disabled: false });
 		await flushUi();
 		expect(element(selector).ariaChecked).toBe('false');
 		expect(document.body.textContent).not.toContain('Open Notification Settings');

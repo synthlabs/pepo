@@ -20,7 +20,7 @@ export const commands = {
 	subscribeState: (name: string, channel: Channel<SyncMessage>, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel }, options)),
 	unsubscribeState: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_state", { name, subscriberId }, options)),
 	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
-	mentionNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<MentionNotificationPermission, string>(__TAURI_INVOKE("mention_notification_permission", { sendConfirmation }, options)),
+	mentionNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<MentionNotificationStatus, string>(__TAURI_INVOKE("mention_notification_permission", { sendConfirmation }, options)),
 	openMentionNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_mention_notification_settings", undefined, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
 	getNetworkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NetworkHealthSnapshot>("get_network_status", undefined, options),
@@ -276,6 +276,7 @@ export type ChatSettings = {
 	use_display_names_in_mentions: boolean,
 	bold_mentions: boolean,
 	desktop_mention_notifications: boolean,
+	desktop_mention_notification_sound: boolean,
 	mention_alert_mode: MentionAlertMode,
 	mention_match_case: boolean,
 	mention_match_whole_username: boolean,
@@ -424,6 +425,11 @@ export type MentionFragment = {
 };
 
 export type MentionNotificationPermission = "blocked" | "permission_needed" | "available" | "quiet" | "skipped";
+
+export type MentionNotificationStatus = {
+	permission: MentionNotificationPermission,
+	sound_disabled: boolean,
+};
 
 export type ModerationAction = { type: "message_deleted"; target: ModerationUser; message_id: string } | { type: "user_messages_cleared"; target: ModerationUser } | { type: "chat_cleared" };
 

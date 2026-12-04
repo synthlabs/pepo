@@ -18,6 +18,7 @@ describe('settings controls', () => {
 	it('defaults and autosaves mention matching and desktop notification settings', async () => {
 		const defaults = {
 			desktop_mention_notifications: false,
+			desktop_mention_notification_sound: true,
 			mention_alert_mode: 'every_joined_chat',
 			mention_match_case: false,
 			mention_match_whole_username: true,
@@ -40,6 +41,7 @@ describe('settings controls', () => {
 
 		const changes = {
 			desktop_mention_notifications: true,
+			desktop_mention_notification_sound: false,
 			mention_alert_mode: 'only_when_unfocused',
 			mention_match_case: true,
 			mention_match_whole_username: false,
