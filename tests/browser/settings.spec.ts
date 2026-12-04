@@ -87,7 +87,7 @@ for (const scenario of cases) {
 				rows: document.querySelectorAll('[data-setting-row]').length };
 		})()`);
 		assert.equal(layout.overflow, false, scenario.name + ' page overflow');
-		assert.equal(layout.rows, 7, scenario.name + ' Chat essentials');
+		assert.equal(layout.rows, 8, scenario.name + ' Chat essentials');
 		assert.equal(
 			layout.direction,
 			layout.shellWidth < 640 ? 'row' : 'column',

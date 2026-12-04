@@ -96,6 +96,51 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 	{
+		id: 'chat.desktop_mention_notifications',
+		path: 'chat.desktop_mention_notifications',
+		category: 'chat',
+		label: 'Desktop mention notifications',
+		description: 'Show a desktop alert when someone mentions your Twitch username.',
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
+		id: 'chat.mention_alert_mode',
+		path: 'chat.mention_alert_mode',
+		label: 'Show desktop alerts for',
+		description: 'Choose when mentions trigger desktop alerts.',
+		kind: 'select',
+		options: [
+			{ value: 'every_joined_chat', label: 'Every joined chat' },
+			{ value: 'open_chats_only', label: 'Open chats only' },
+			{ value: 'only_when_unfocused', label: 'Only when Pepo is unfocused' }
+		]
+	},
+	{
+		...chatMore,
+		id: 'chat.mention_match_case',
+		path: 'chat.mention_match_case',
+		label: 'Match case',
+		description: 'Require the same capitalization as your Twitch login.',
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
+		id: 'chat.mention_match_whole_username',
+		path: 'chat.mention_match_whole_username',
+		label: 'Match whole username',
+		description: 'Skip matches within longer words or usernames.',
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
+		id: 'chat.mention_match_bare_username',
+		path: 'chat.mention_match_bare_username',
+		label: 'Match usernames without @',
+		description: 'Detect mentions when someone types your username without @.',
+		kind: 'toggle'
+	},
+	{
 		...chatMore,
 		id: 'chat.moderation_notices_enabled',
 		path: 'chat.moderation_notices_enabled',

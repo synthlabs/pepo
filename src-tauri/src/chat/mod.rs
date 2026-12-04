@@ -2,6 +2,7 @@ pub mod admission;
 pub mod membership;
 pub mod moderation;
 pub mod notices;
+pub mod notifications;
 pub mod runtime;
 pub mod store;
 pub mod timeline;
@@ -11,6 +12,7 @@ pub mod users;
 use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate, ChatRoomInfo, ChatSettings};
 use admission::{retry_delay, RoomFailure};
 use membership::Membership;
+use notifications::{DesktopMention, MentionNotification, SessionNotifications};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,6 +128,7 @@ pub struct EngineState {
     notice_ids: notices::RecentIds,
     moderation_ids: notices::RecentIds,
     users: users::UserDirectory,
+    notifications: SessionNotifications,
 }
 
 pub struct ChatEngine {
@@ -184,6 +187,7 @@ impl ChatEngine {
                 notice_ids: notices::RecentIds::default(),
                 moderation_ids: notices::RecentIds::default(),
                 users: users::UserDirectory::default(),
+                notifications: SessionNotifications::default(),
             }),
             changed,
         })
@@ -197,6 +201,34 @@ impl ChatEngine {
     }
     pub fn insert(&self, message: ChannelMessage) -> bool {
         self.insert_entry(ChatTimelineEntry::Chat(message))
+    }
+
+    pub fn mention_notifications(&self) -> Vec<Arc<MentionNotification>> {
+        self.state.lock().unwrap().notifications.mentions()
+    }
+
+    fn record_mention(&self, mention: MentionNotification) -> Option<DesktopMention> {
+        use crate::types::MentionAlertMode;
+
+        let mut state = self.state.lock().unwrap();
+        if !state.active {
+            return None;
+        }
+        let mention = state.notifications.record_mention(mention)?;
+        let mode = state.settings.mention_alert_mode;
+        if !state.settings.desktop_mention_notifications
+            || (mode == MentionAlertMode::OpenChatsOnly
+                && !state
+                    .leases
+                    .values()
+                    .any(|lease| lease.login == mention.channel_login))
+        {
+            return None;
+        }
+        Some(DesktopMention {
+            mention,
+            only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
+        })
     }
 
     pub fn notice_roster(&self) -> watch::Receiver<notices::Roster> {
@@ -447,6 +479,7 @@ impl ChatEngine {
         s.translations.shutdown();
         s.repository.clear();
         s.users = users::UserDirectory::default();
+        s.notifications = SessionNotifications::default();
         s.subscribers.clear();
         s.leases.clear();
         s.directory.clear();

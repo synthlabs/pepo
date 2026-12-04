@@ -31,6 +31,8 @@ use chat::runtime::{
 #[cfg(test)]
 mod channel_cache_poll_tests;
 mod chat_send;
+mod desktop_notifications;
+use desktop_notifications::DesktopNotifications;
 mod emote;
 mod emotemanager;
 mod eventsub;
@@ -71,9 +73,12 @@ fn update_state(
     let is_app_settings = state.name == APP_SETTINGS_KEY;
     state_syncer.update_from_frontend(state)?;
     if is_app_settings {
+        let settings = app_settings(&state_syncer);
+        app_handle
+            .state::<DesktopNotifications>()
+            .update(settings.chat.desktop_mention_notifications);
         if let Some(chat_runtime) = app_handle.try_state::<ChatRuntime>() {
             if let Ok(engine) = chat_runtime.current() {
-                let settings = app_settings(&state_syncer);
                 engine.configure_translation(settings.translation);
                 engine.configure(settings.chat);
             }
@@ -389,6 +394,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tauri_svelte_synced_store::commands::subscribe_state,
             tauri_svelte_synced_store::commands::unsubscribe_state,
             update_state,
+            desktop_notifications::mention_notification_permission,
+            desktop_notifications::open_mention_notification_settings,
             search_emotes,
             get_network_status,
             begin_background_request,
@@ -1467,6 +1474,10 @@ async fn login(
         let app_ref = app_handle.clone();
         let badge_manager_ref = badge_manager.clone();
         let chat_engine_ref = chat_engine.clone();
+        let mention_recipient = chat::notifications::MentionRecipient {
+            user_id: user_token.user_id.clone(),
+            login: user_token.login.clone(),
+        };
         let emote_manager_ref = emote_manager.clone();
         let state_syncer_ref = state_syncer.inner().clone();
         let eventsub_settings_reader = make_eventsub_settings_reader(state_syncer.inner().clone());
@@ -1480,7 +1491,10 @@ async fn login(
         }
 
         let eventsub_runtime =
-            match eventsub_manager.start(client, token_manager, eventsub_settings_reader) {
+            match eventsub_manager
+                .clone()
+                .start(client, token_manager, eventsub_settings_reader)
+            {
                 Ok(runtime) => runtime,
                 Err(e) => {
                     error!("failed to start eventsub: {}", e);
@@ -1523,17 +1537,31 @@ async fn login(
                                 ..
                             }) => {
                                 let settings = app_settings(&state_syncer_ref);
-                                let mut channel_msg = types::ChannelMessage::new(
-                                    chat_message.clone(),
-                                    notification.ts.to_string(),
-                                    badge_manager_ref.clone(),
-                                    emote_manager_ref.clone(),
-                                    settings.emotes,
-                                );
+                                let (mut channel_msg, non_prose_ranges) =
+                                    types::ChannelMessage::from_eventsub(
+                                        chat_message.clone(),
+                                        notification.ts.to_string(),
+                                        badge_manager_ref.clone(),
+                                        emote_manager_ref.clone(),
+                                        settings.emotes,
+                                    );
                                 if let Some(message_type) = notification.message_type_override {
                                     channel_msg.message_type = message_type;
                                 }
-                                internal::ingest_chat_message(&chat_engine_ref, channel_msg);
+                                let alert = chat::notifications::ingest_live_message(
+                                    &chat_engine_ref,
+                                    channel_msg,
+                                    &non_prose_ranges,
+                                    &mention_recipient,
+                                    &settings.chat,
+                                    |login| eventsub_manager.is_joined(login),
+                                );
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if let Some(alert) = alert.filter(|_| chat_engine_ref.active()) {
+                                    alert.show(&app_ref, &chat_engine_ref);
+                                }
+                                #[cfg(any(target_os = "android", target_os = "ios"))]
+                                drop(alert);
                             }
                             _ => debug!("event notification: {:?}", notification.event),
                         }
@@ -1937,6 +1965,7 @@ pub fn run() {
             app.emit("single-instance", argv).unwrap();
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_filter(|label| label == "main")
@@ -1997,6 +2026,9 @@ pub fn run() {
             );
             let settings: AppSettings = state_syncer.load(APP_SETTINGS_KEY);
             let settings = settings.normalized();
+            app.manage(DesktopNotifications::new(
+                settings.chat.desktop_mention_notifications,
+            ));
             state_syncer.set(APP_SETTINGS_KEY, settings.clone());
             app.manage(NetworkRuntime::default());
             app.manage(UserCardRuntime::default());
