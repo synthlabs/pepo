@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
-use tracing::{debug, error, trace};
+use tracing::{debug, trace};
 
 use crate::{
     badgepersist::{SharedBadgeMetadataStore, TauriBadgeMetadataStore},
@@ -200,26 +200,6 @@ impl BadgeManager {
         Ok(())
     }
 
-    pub async fn load_global(
-        &self,
-        client: twitch_api::HelixClient<'static, reqwest::Client>,
-        settings: &ProviderSettings,
-    ) -> Result<(), String> {
-        self.refresh(GLOBAL_SCOPE_KEY, &client, settings)
-            .await
-            .map_err(|error| error.message)
-    }
-    pub async fn load_channel(
-        self,
-        scope: String,
-        client: twitch_api::HelixClient<'static, reqwest::Client>,
-        settings: &ProviderSettings,
-    ) {
-        if let Err(error) = self.refresh(&scope, &client, settings).await {
-            error!("failed to load channel badges: {}", error.message);
-        }
-    }
-
     pub async fn schedule(
         &self,
         app: &tauri::AppHandle,
@@ -401,13 +381,13 @@ mod tests {
         let manager = BadgeManager::with_persistence_for_test(persistence);
         let client = twitch_api::HelixClient::with_client(reqwest::Client::new());
 
-        manager
-            .clone()
-            .load_channel("1234".to_string(), client, &ProviderSettings::default())
-            .await;
+        let error = manager
+            .refresh("1234", &client, &ProviderSettings::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.category, "authentication");
 
         let badge_set = manager
-            .clone()
             .get("subscriber".to_string(), "1234".to_string())
             .await
             .unwrap();

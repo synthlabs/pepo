@@ -675,12 +675,19 @@ describe('settings page', () => {
 		await flushUi();
 		expect(getNormalizedAppSettings().appearance.theme).toBe('dark');
 		expect(getNormalizedAppSettings().channel_cache.poll_interval_secs).toBe(hidden);
+		expect(element('[data-settings-status]').getAttribute('aria-label')).toBe('Defaults restored');
+		expect(element('[data-settings-status-label]').textContent?.trim()).toBe('Defaults restored');
 	});
 
-	it('restores failed changes, exposes status tooltips, and clears failure after a later success', async () => {
+	it('restores failed changes, exposes status tooltips, clears failure on later success, and auto-collapses', async () => {
+		expect(element('[data-settings-status-slot]').getAttribute('data-open')).toBe('false');
+		expect(element('[data-settings-status]').getAttribute('tabindex')).toBe('-1');
+
 		native.save = async () => false;
 		await click('#setting-chat-show_badges');
+		expect(element('[data-settings-status-slot]').getAttribute('data-open')).toBe('true');
 		expect(element('[data-settings-status]').getAttribute('aria-label')).toContain('Save failed');
+		expect(element('[data-settings-status-label]').textContent?.trim()).toBe('Save failed');
 		expect(element('#setting-chat-show_badges').getAttribute('aria-checked')).toBe('true');
 		element('[data-settings-status]').focus();
 		await flushUi();
@@ -693,20 +700,40 @@ describe('settings page', () => {
 		};
 		await click('#setting-chat-show_badges');
 		expect(element('[data-settings-status]').getAttribute('aria-label')).toBe('Settings saved');
+		expect(element('[data-settings-status-label]').textContent?.trim()).toBe('Saved');
+
+		await vi.advanceTimersByTimeAsync(2180);
+		await flushUi();
+		expect(element('[data-settings-status-slot]').getAttribute('data-open')).toBe('false');
+		expect(element('[data-settings-status]').getAttribute('tabindex')).toBe('-1');
 	});
 
-	it('finishes a save after the page unmounts and exposes the saved value on return', async () => {
+	it('defers Saving indicator by 300ms, holds working beat, and exposes saved value on return', async () => {
 		let finish!: (saved: boolean) => void;
 		native.save = () =>
 			new Promise<boolean>((resolve) => {
 				finish = resolve;
 			});
 		await click('#setting-chat-show_timestamps');
+		// Fast saves stay quiet until 300ms spinner delay passes.
+		expect(element('[data-settings-status-slot]').getAttribute('data-open')).toBe('false');
+
+		await vi.advanceTimersByTimeAsync(300);
+		await flushUi();
+		expect(element('[data-settings-status-slot]').getAttribute('data-open')).toBe('true');
 		expect(element('[data-settings-status]').getAttribute('aria-label')).toContain('Saving');
+		expect(element('[data-settings-status-label]').textContent?.trim()).toBe('Saving…');
+
 		await unmount(component!);
 		component = undefined;
 		finish(true);
 		await flushUi();
+
+		// Working beat (850ms) keeps Saving visible briefly before morphing to Saved.
+		expect(element('[data-settings-status]').getAttribute('aria-label')).toContain('Saving');
+		await vi.advanceTimersByTimeAsync(850);
+		await flushUi();
+
 		const target = document.createElement('div');
 		document.body.append(target);
 		component = mount(SettingsPage, { target });

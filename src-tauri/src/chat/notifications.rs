@@ -5,6 +5,7 @@ use std::sync::Arc;
 use linkify::LinkFinder;
 
 use super::ChatEngine;
+use crate::desktop_notifications::DesktopNotification;
 use crate::types::{ChannelMessage, ChatSettings};
 
 /// A snapshot of the message that triggered a mention in the current session.
@@ -74,17 +75,18 @@ impl DesktopMention {
     fn deliver<E>(
         &self,
         any_window_focused: impl FnOnce() -> bool,
-        show: impl FnOnce(String, &str) -> Result<(), E>,
+        show: impl FnOnce(DesktopNotification) -> Result<(), E>,
     ) -> Result<(), E> {
         if self.only_when_unfocused && any_window_focused() {
             return Ok(());
         }
         let mention = &self.mention;
-        let title = format!(
-            "{} mentioned you in #{}",
-            mention.sender_name, mention.channel_login
+        let notification = DesktopNotification::mention(
+            &mention.sender_name,
+            &mention.channel_login,
+            &mention.text,
         );
-        show(title, &mention.text)
+        show(notification)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -97,12 +99,11 @@ impl DesktopMention {
                     .values()
                     .any(|window| window.is_focused().unwrap_or(true))
             },
-            |title, text| {
+            |notification| {
                 crate::desktop_notifications::send_mention(
                     app,
                     Arc::downgrade(engine),
-                    title,
-                    text.to_owned(),
+                    notification,
                 );
                 Ok(())
             },
@@ -211,6 +212,7 @@ fn is_word_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
     use crate::chat::{ChatFeedRequest, FeedScope};
     use crate::types::MentionAlertMode;
     use serde_json::json;
@@ -355,9 +357,9 @@ mod tests {
         assert_eq!(
             alert.deliver(
                 || true,
-                |title, body| {
-                    assert_eq!(title, "Viewer mentioned you in #other");
-                    assert_eq!(body, "hi maya");
+                |notification| {
+                    assert_eq!(notification.title, "Viewer mentioned you in #other");
+                    assert_eq!(notification.body, "hi maya");
                     Err("native service unavailable")
                 }
             ),
@@ -401,16 +403,34 @@ mod tests {
         assert!(engine.begin_request("window", &request));
         assert!(engine.attach("window", &request, room.into(), feed.id));
         let alert = ingest(&engine, message(room, "1", "sender", "@maya"), true).unwrap();
-        assert_eq!(alert.deliver(|| true, |_, _| Err("called")), Err("called"));
+        assert_eq!(alert.deliver(|| true, |_| Err("called")), Err("called"));
         assert!(ingest(&engine, message("other", "2", "sender", "@maya"), true).is_none());
+
+        let user_feed = engine.subscribe(FeedScope::User {
+            scope: UserHistoryScope::Channel {
+                channel_id: room.into(),
+                channel_login: room.into(),
+            },
+            target: UserHistoryTarget {
+                user_id: Some("sender".into()),
+                login: "viewer".into(),
+            },
+        });
+        let user_request = ChatFeedRequest {
+            epoch: engine.feed_context("user-card").epoch,
+            revision: 1,
+        };
+        assert!(engine.begin_request("user-card", &user_request));
+        assert!(engine.attach_user_feed("user-card", &user_request, user_feed.id));
         engine.detach("window", &request);
         assert!(ingest(&engine, message(room, "3", "sender", "@maya"), true).is_none());
+        assert_eq!(engine.mention_notifications()[2].message_id, "3");
 
         settings.mention_alert_mode = MentionAlertMode::OnlyWhenUnfocused;
         engine.configure(settings);
         let alert = ingest(&engine, message("other", "4", "sender", "@maya"), true).unwrap();
-        assert_eq!(alert.deliver(|| true, |_, _| Err("called")), Ok(()));
-        assert_eq!(alert.deliver(|| false, |_, _| Err("called")), Err("called"));
+        assert_eq!(alert.deliver(|| true, |_| Err("called")), Ok(()));
+        assert_eq!(alert.deliver(|| false, |_| Err("called")), Err("called"));
         assert_eq!(engine.mention_notifications().len(), 4);
     }
 }

@@ -13,7 +13,7 @@
 		<Tooltip.Root>
 			<Tooltip.Trigger
 				aria-label={network.summary.text}
-				class="focus-visible:ring-ring inline-flex size-7 shrink-0 cursor-default items-center justify-center rounded-md outline-none focus-visible:ring-2"
+				class="focus-visible:ring-ring ml-2 inline-flex size-7 shrink-0 cursor-default items-center justify-center rounded-md outline-none focus-visible:ring-2"
 				data-network-header-status
 			>
 				{#if network.summary.urgent}<TriangleAlert

@@ -231,10 +231,9 @@ impl ChatEngine {
         let mode = state.settings.mention_alert_mode;
         if !state.settings.desktop_mention_notifications
             || (mode == MentionAlertMode::OpenChatsOnly
-                && !state
-                    .leases
-                    .values()
-                    .any(|lease| lease.login == mention.channel_login))
+                && !state.leases.values().any(|lease| {
+                    matches!(&lease.kind, LeaseKind::Room(login) if login == &mention.channel_login)
+                }))
         {
             return None;
         }

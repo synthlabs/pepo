@@ -6,8 +6,42 @@ use tauri::{AppHandle, Manager, State};
 #[cfg(target_os = "macos")]
 mod macos;
 
-const TEST_TITLE: &str = "Notifications Enabled!";
-const TEST_BODY: &str = "This is a test of Pepo’s desktop mention alerts.";
+const EXAMPLE_SENDER: &str = "Pepo";
+const EXAMPLE_CHANNEL: &str = "chat";
+const EXAMPLE_FALLBACK_LOGIN: &str = "you";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DesktopNotification {
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+impl DesktopNotification {
+    pub(crate) fn mention(sender_name: &str, channel_login: &str, body: impl Into<String>) -> Self {
+        Self {
+            title: format!("{sender_name} mentioned you in #{channel_login}"),
+            body: body.into(),
+        }
+    }
+}
+
+fn example_notification(login: Option<&str>) -> DesktopNotification {
+    let target = login
+        .map(|login| login.trim().trim_start_matches('@'))
+        .filter(|login| !login.is_empty())
+        .unwrap_or(EXAMPLE_FALLBACK_LOGIN);
+    DesktopNotification::mention(
+        EXAMPLE_SENDER,
+        EXAMPLE_CHANNEL,
+        format!("@{target} This is an example notification."),
+    )
+}
+
+fn signed_in_login(app: &AppHandle) -> Option<String> {
+    let syncer = app.try_state::<tauri_svelte_synced_store::StateSyncer>()?;
+    let auth = syncer.snapshot::<crate::types::AuthState>("auth_state");
+    auth.token.map(|token| token.login)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -97,7 +131,11 @@ pub(crate) async fn mention_notification_permission(
         }
         permission
             .can_deliver()
-            .then(|| submit(&app, TEST_TITLE, TEST_BODY, permission))
+            .then(|| {
+                let login = signed_in_login(&app);
+                let notification = example_notification(login.as_deref());
+                submit(&app, &notification, permission)
+            })
             .transpose()?
     };
     if let Some(submission) = submission {
@@ -144,16 +182,15 @@ impl Submission {
 
 fn submit(
     _app: &AppHandle,
-    _title: &str,
-    _body: &str,
+    _notification: &DesktopNotification,
     _permission: MentionNotificationPermission,
 ) -> Result<Submission, String> {
     #[cfg(target_os = "macos")]
     if macos::available() {
         return Ok(Submission {
             native_result: Some(macos::send(
-                _title,
-                _body,
+                &_notification.title,
+                &_notification.body,
                 _permission == MentionNotificationPermission::Available,
             )),
         });
@@ -165,8 +202,8 @@ fn submit(
 
         _app.notification()
             .builder()
-            .title(_title)
-            .body(_body)
+            .title(&_notification.title)
+            .body(&_notification.body)
             .show()
             .map_err(|_| "Could not submit the notification.".to_owned())?;
         Ok(Submission {
@@ -182,8 +219,7 @@ fn submit(
 pub(crate) fn send_mention(
     app: &AppHandle,
     engine: std::sync::Weak<crate::chat::ChatEngine>,
-    title: String,
-    body: String,
+    notification: DesktopNotification,
 ) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -196,7 +232,7 @@ pub(crate) fn send_mention(
                     if !state.enabled {
                         return Ok(());
                     }
-                    submit(&app, &title, &body, permission)?
+                    submit(&app, &notification, permission)?
                 };
                 submission.finish().await?;
             }
@@ -243,5 +279,24 @@ mod tests {
         assert!(!MentionNotificationPermission::PermissionNeeded.can_deliver());
         assert!(!MentionNotificationPermission::Blocked.can_deliver());
         assert!(!MentionNotificationPermission::Skipped.can_deliver());
+    }
+
+    #[test]
+    fn example_notification_matches_mention_shape_with_signed_in_login() {
+        let expected =
+            DesktopNotification::mention("Pepo", "chat", "@maya This is an example notification.");
+        assert_eq!(example_notification(Some("maya")), expected);
+        assert_eq!(example_notification(Some("  @maya  ")), expected);
+        assert_eq!(expected.title, "Pepo mentioned you in #chat");
+        assert_eq!(expected.body, "@maya This is an example notification.");
+    }
+
+    #[test]
+    fn example_notification_falls_back_to_you_when_login_missing() {
+        let expected =
+            DesktopNotification::mention("Pepo", "chat", "@you This is an example notification.");
+        for login in [None, Some(""), Some("   "), Some("@"), Some("  @@@  ")] {
+            assert_eq!(example_notification(login), expected);
+        }
     }
 }

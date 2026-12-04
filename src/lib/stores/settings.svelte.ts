@@ -6,6 +6,7 @@ import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '$lib/settings';
 import {
 	SettingsAutosave,
 	type SettingsUpdate,
+	type SettingsUpdateOptions,
 	type SettingsSnapshot
 } from '$lib/settings/autosave';
 
@@ -23,7 +24,9 @@ export const settingsState = $state<SettingsSnapshot>({
 	value: structuredClone(DEFAULT_APP_SETTINGS),
 	ready: false,
 	saving: false,
-	result: 'idle'
+	result: 'idle',
+	saveKind: 'edit',
+	saveSequence: 0
 });
 let outgoing: AppSettings | undefined;
 const autosave = new SettingsAutosave(
@@ -62,8 +65,11 @@ import.meta.hot?.dispose(() => {
 	void appSettings.close();
 });
 
-export function updateAppSettings(update: SettingsUpdate): Promise<boolean> {
-	return autosave.update(typeof update === 'function' ? update : $state.snapshot(update));
+export function updateAppSettings(
+	update: SettingsUpdate,
+	options?: SettingsUpdateOptions
+): Promise<boolean> {
+	return autosave.update(typeof update === 'function' ? update : $state.snapshot(update), options);
 }
 
 export function getNormalizedAppSettings(): AppSettings {

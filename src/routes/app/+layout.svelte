@@ -159,8 +159,8 @@
 							</Tooltip.Root>
 						</Tooltip.Provider>
 					</div>
-					<div class="flex items-center gap-2 px-4">
-						<h1 class="text-base font-semibold">Settings</h1>
+					<div class="flex min-w-0 items-center px-4">
+						<h1 class="shrink-0 text-base font-semibold">Settings</h1>
 						<SettingsStatus />
 						<NetworkStatusIcon />
 					</div>

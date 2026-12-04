@@ -8,11 +8,17 @@ export type SettingsPatch = {
 };
 export type SettingsUpdate = SettingsPatch | ((settings: AppSettings) => SettingsPatch);
 export type SettingsSaveResult = 'idle' | 'saved' | 'error';
+export type SettingsSaveKind = 'edit' | 'reset';
+export interface SettingsUpdateOptions {
+	kind?: SettingsSaveKind;
+}
 export interface SettingsSnapshot {
 	value: AppSettings;
 	ready: boolean;
 	saving: boolean;
 	result: SettingsSaveResult;
+	saveKind: SettingsSaveKind;
+	saveSequence: number;
 }
 
 export function applySettingsPatch(settings: AppSettings, patch: SettingsPatch): AppSettings {
@@ -34,6 +40,7 @@ export function applySettingsUpdate(settings: AppSettings, update: SettingsUpdat
 
 interface PendingSave {
 	update: SettingsUpdate;
+	kind: SettingsSaveKind;
 	resolve: (saved: boolean) => void;
 }
 
@@ -42,6 +49,8 @@ export class SettingsAutosave {
 	private pending: PendingSave[] = [];
 	private processing = false;
 	private result: SettingsSaveResult = 'idle';
+	private saveKind: SettingsSaveKind = 'edit';
+	private saveSequence = 0;
 	// Echoes have no revision; remember our snapshots even after their requests settle.
 	private sentSnapshots = new Set<string>();
 
@@ -57,11 +66,13 @@ export class SettingsAutosave {
 		this.emit();
 	}
 
-	update(update: SettingsUpdate): Promise<boolean> {
+	update(update: SettingsUpdate, options?: SettingsUpdateOptions): Promise<boolean> {
 		if (!this.confirmed) return Promise.resolve(false);
+		const kind = options?.kind ?? 'edit';
 		const completion = new Promise<boolean>((resolve) => {
 			this.pending.push({
 				update: typeof update === 'function' ? update : structuredClone(update),
+				kind,
 				resolve
 			});
 		});
@@ -80,7 +91,9 @@ export class SettingsAutosave {
 			value: structuredClone(value),
 			ready: true,
 			saving: this.pending.length > 0,
-			result: this.result
+			result: this.result,
+			saveKind: this.saveKind,
+			saveSequence: this.saveSequence
 		});
 	}
 
@@ -99,6 +112,8 @@ export class SettingsAutosave {
 			}
 			if (saved) this.confirmed = applySettingsUpdate(this.confirmed, save.update);
 			this.result = saved ? 'saved' : 'error';
+			this.saveKind = save.kind;
+			this.saveSequence += 1;
 			this.pending.shift();
 			this.emit();
 			save.resolve(saved);

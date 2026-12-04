@@ -96,7 +96,7 @@
 	}
 	function reset() {
 		if (resetTarget === 'translation' || resetTarget === 'all') translationSession?.abandonSetup();
-		void updateAppSettings(resetSettingsPatch(resetTarget));
+		void updateAppSettings(resetSettingsPatch(resetTarget), { kind: 'reset' });
 		resetVersion += 1;
 	}
 </script>

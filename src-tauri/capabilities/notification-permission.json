@@ -1,0 +1,8 @@
+{
+	"$schema": "../gen/schemas/desktop-schema.json",
+	"identifier": "notification-permission",
+	"description": "Allows the notification plugin to check permission when a webview starts",
+	"platforms": ["macOS", "linux"],
+	"windows": ["main", "user-card-*"],
+	"permissions": ["notification:allow-is-permission-granted"]
+}

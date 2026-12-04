@@ -838,7 +838,7 @@ test('settings persistence, save status, provider order, and sidebar local state
 			`Array.from(document.querySelectorAll('[role="alertdialog"] button')).find(button => button.textContent === 'Reset to defaults').click()`
 		);
 		await waitFor(
-			`document.querySelector('[data-settings-status]').ariaLabel === 'Settings saved'`
+			`document.querySelector('[data-settings-status]').ariaLabel === 'Defaults restored'`
 		);
 		await click('[data-alert-dialog-cancel]');
 		assert.equal(
@@ -895,4 +895,228 @@ test('settings persistence, save status, provider order, and sidebar local state
 	);
 	await app.page.goto('/app/settings', { waitUntil: 'domcontentloaded' });
 	await waitFor(`document.querySelector('[data-collapsible]')?.dataset.state === 'collapsed'`);
+});
+
+for (const theme of ['dark', 'light'] as const) {
+	test(`settings status pill choreography, repeat saves, error abort, and contrast (${theme})`, async ({
+		app
+	}) => {
+		const { evaluate, page, waitFor, waitForAnimations } = app;
+		await app.viewport(1200, 800);
+		await app.page.goto(`/app/settings?harness=settings&open=true&theme=${theme}`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
+		await evaluate(`window.settingsNative.delay = 0`);
+
+		// Quiet idle header at mount: collapsed to 0px and unfocusable.
+		const idle = await evaluate<{
+			open: string | null;
+			phase: string | null;
+			slotWidth: number;
+			tabIndex: number;
+			disabled: boolean;
+		}>(`(() => {
+			const slot = document.querySelector('[data-settings-status-slot]');
+			const trigger = document.querySelector('[data-settings-status]');
+			return {
+				open: slot.getAttribute('data-open'),
+				phase: slot.getAttribute('data-phase'),
+				slotWidth: Math.round(slot.getBoundingClientRect().width),
+				tabIndex: trigger.tabIndex,
+				disabled: trigger.disabled
+			};
+		})()`);
+		assert.deepEqual(idle, {
+			open: 'false',
+			phase: 'idle',
+			slotWidth: 0,
+			tabIndex: -1,
+			disabled: true
+		});
+
+		await evaluate(`window.__initialStatusNode = document.querySelector('[data-settings-status]')`);
+
+		const contrastOfPill = () =>
+			evaluate<number>(`(() => {
+				const pill = document.querySelector('[data-settings-status]');
+				const label = document.querySelector('[data-settings-status-label]');
+				const canvas = document.createElement('canvas');
+				canvas.width = 1;
+				canvas.height = 1;
+				const ctx = canvas.getContext('2d');
+				const sample = (...layers) => {
+					ctx.clearRect(0, 0, 1, 1);
+					for (const layer of layers) {
+						if (!layer) continue;
+						ctx.fillStyle = layer;
+						ctx.fillRect(0, 0, 1, 1);
+					}
+					const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+					const lin = (c) => {
+						const s = c / 255;
+						return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+					};
+					return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+				};
+				const rootBg = getComputedStyle(document.body).backgroundColor;
+				const pillBg = getComputedStyle(pill).backgroundColor;
+				const fg = getComputedStyle(label).color;
+				const lBg = sample(rootBg, pillBg);
+				const lFg = sample(rootBg, pillBg, fg);
+				const [hi, lo] = lBg > lFg ? [lBg, lFg] : [lFg, lBg];
+				return (hi + 0.05) / (lo + 0.05);
+			})()`);
+
+		// Fast save skips spinner, expands pill in place, and draws checkmark.
+		await page.locator('#setting-chat-show_badges').click();
+		await waitFor(
+			`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-phase') === 'saved'`
+		);
+		await waitForAnimations('[data-settings-status-slot], [data-settings-status-slot] *');
+
+		const saved = await evaluate<{
+			sameNode: boolean;
+			open: string | null;
+			label: string;
+			cycle: string | null;
+			hasCheckPath: boolean;
+			pillWidth: number;
+		}>(`(() => {
+			const slot = document.querySelector('[data-settings-status-slot]');
+			const trigger = document.querySelector('[data-settings-status]');
+			return {
+				sameNode: trigger === window.__initialStatusNode,
+				open: slot.getAttribute('data-open'),
+				label: document.querySelector('[data-settings-status-label]').textContent.trim(),
+				cycle: trigger.getAttribute('data-confirm-cycle'),
+				hasCheckPath: !!trigger.querySelector('.settings-check-trace'),
+				pillWidth: Math.round(trigger.getBoundingClientRect().width)
+			};
+		})()`);
+		assert.equal(saved.sameNode, true);
+		assert.equal(saved.open, 'true');
+		assert.equal(saved.label, 'Saved');
+		assert.equal(saved.cycle, '1');
+		assert.equal(saved.hasCheckPath, true);
+		assert.ok(saved.pillWidth > 40, `Expected visible Saved pill, got ${saved.pillWidth}px`);
+		assert.ok(
+			(await contrastOfPill()) >= 4.5,
+			`Expected >= 4.5:1 contrast for Saved pill (${theme})`
+		);
+
+		// Repeat fast save while pill is open re-triggers confirmCycle in place.
+		await page.locator('#setting-chat-show_badges').click();
+		await waitFor(
+			`document.querySelector('[data-settings-status]')?.getAttribute('data-confirm-cycle') === '2'`
+		);
+		assert.equal(
+			await evaluate(
+				`document.querySelector('[data-settings-status]') === window.__initialStatusNode`
+			),
+			true
+		);
+
+		// Auto-collapses cleanly back to quiet idle after dwell.
+		await waitFor(
+			`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-open') === 'false'`,
+			5000
+		);
+		await waitForAnimations('[data-settings-status-slot]');
+		assert.equal(
+			await evaluate(
+				`Math.round(document.querySelector('[data-settings-status-slot]').getBoundingClientRect().width)`
+			),
+			0
+		);
+
+		// Slow held save opens Saving after 300ms delay, then morphs in place to Saved.
+		await evaluate(`window.settingsNative.hold = true`);
+		await page.locator('#setting-chat-show_badges').click();
+		await waitFor(
+			`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-phase') === 'saving'`
+		);
+		assert.equal(
+			await evaluate(`document.querySelector('[data-settings-status-label]').textContent.trim()`),
+			'Saving…'
+		);
+		await evaluate(`window.settingsNative.release()`);
+		await waitFor(
+			`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-phase') === 'saved'`
+		);
+
+		// Failed save aborts immediately to Save failed with tooltip detail and >= 4.5:1 contrast.
+		await evaluate(`window.settingsNative.fail = true`);
+		await page.locator('#setting-chat-show_badges').click();
+		await waitFor(
+			`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-phase') === 'error'`
+		);
+		await waitForAnimations('[data-settings-status-slot], [data-settings-status-slot] *');
+		assert.equal(
+			await evaluate(`document.querySelector('[data-settings-status-label]').textContent.trim()`),
+			'Save failed'
+		);
+		assert.ok(
+			(await contrastOfPill()) >= 4.5,
+			`Expected >= 4.5:1 contrast for Error pill (${theme})`
+		);
+
+		// Narrow header check: pill fits without horizontal overflow.
+		await app.viewport(480, 800);
+		const narrowHeader = await evaluate<{ overflow: boolean }>(`(() => {
+			const header = document.querySelector('header');
+			const pill = document.querySelector('[data-settings-status]');
+			return {
+				overflow: pill.getBoundingClientRect().right > header.getBoundingClientRect().right
+			};
+		})()`);
+		assert.equal(
+			narrowHeader.overflow,
+			false,
+			`Status pill must not overflow narrow header (${theme})`
+		);
+
+		await evaluate(`window.settingsNative.fail = false`);
+	});
+}
+
+test('settings status pill respects prefers-reduced-motion while keeping dwell beats', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await app.viewport(960, 720);
+	await page.goto('/app/settings?harness=settings&open=true&theme=dark', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
+	await evaluate(`window.settingsNative.delay = 0`);
+
+	await page.locator('#setting-chat-show_badges').click();
+	await waitFor(
+		`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-phase') === 'saved'`
+	);
+
+	const motion = await evaluate<{
+		slotTransition: string;
+		checkAnimation: string;
+		checkOffset: string;
+	}>(`(() => {
+		const slot = document.querySelector('[data-settings-status-slot]');
+		const check = document.querySelector('.settings-check-trace');
+		return {
+			slotTransition: getComputedStyle(slot).transitionDuration,
+			checkAnimation: getComputedStyle(check).animationName,
+			checkOffset: getComputedStyle(check).strokeDashoffset
+		};
+	})()`);
+	assert.equal(motion.slotTransition, '0s');
+	assert.equal(motion.checkAnimation, 'none');
+	assert.equal(motion.checkOffset, '0px');
+
+	// Dwell beat still runs under reduced motion and collapses back to idle.
+	await waitFor(
+		`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-open') === 'false'`,
+		5000
+	);
 });

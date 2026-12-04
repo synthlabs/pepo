@@ -157,4 +157,34 @@ describe('settings autosave', () => {
 		expect(test.state.value.channel_cache.poll_interval_secs).toBe(120);
 		expect(DEFAULT_APP_SETTINGS.chat.show_badges).toBe(true);
 	});
+
+	it('increments saveSequence monotonically and propagates edit vs reset kind across queued saves', async () => {
+		const test = fixture();
+		test.initialize();
+		expect(test.state.saveSequence).toBe(0);
+		expect(test.state.saveKind).toBe('edit');
+
+		const edit = test.writer.update({ appearance: { theme: 'light' } });
+		const reset = test.writer.update({ appearance: { theme: 'dark' } }, { kind: 'reset' });
+		expect(test.state.saveSequence).toBe(0);
+
+		test.requests[0].resolve(true);
+		await edit;
+		expect(test.state.saveSequence).toBe(1);
+		expect(test.state.saveKind).toBe('edit');
+		expect(test.state.result).toBe('saved');
+
+		test.requests[1].resolve(true);
+		await reset;
+		expect(test.state.saveSequence).toBe(2);
+		expect(test.state.saveKind).toBe('reset');
+		expect(test.state.result).toBe('saved');
+
+		const failing = test.writer.update({ chat: { show_badges: false } });
+		test.requests[2].resolve(false);
+		await failing;
+		expect(test.state.saveSequence).toBe(3);
+		expect(test.state.saveKind).toBe('edit');
+		expect(test.state.result).toBe('error');
+	});
 });

@@ -61,49 +61,6 @@ impl EmoteManager {
         }
     }
 
-    pub fn load_global(
-        &self,
-        emote_settings: &EmoteSettings,
-        provider_settings: &ProviderSettings,
-    ) {
-        let http_client = provider_client(provider_settings);
-
-        let providers = self.ensure_providers(emote_settings);
-
-        for p in &providers {
-            debug!(provider = %p.get_name(), "loading global emotes");
-            p.load_global_emotes(&http_client, provider_settings);
-        }
-    }
-
-    pub async fn load_channel(
-        self,
-        broadcaster_id: String,
-        emote_settings: &EmoteSettings,
-        provider_settings: &ProviderSettings,
-    ) {
-        let http_client = provider_client(provider_settings);
-        let providers = self.ensure_providers(emote_settings);
-
-        debug!(
-            broadcaster_id,
-            provider_count = providers.len(),
-            "loading channel emotes"
-        );
-
-        let _: Vec<_> = providers
-            .iter()
-            .map(|p| {
-                debug!(
-                    broadcaster_id,
-                    provider = %p.get_name(),
-                    "loading channel emotes for provider"
-                );
-                p.load_channel_emotes(broadcaster_id.clone(), &http_client, provider_settings)
-            })
-            .collect();
-    }
-
     pub fn preload(
         &self,
         scope: &str,
@@ -124,13 +81,6 @@ impl EmoteManager {
                     "preloaded persisted emote metadata"
                 );
             }
-        }
-    }
-
-    pub fn load_user_emotes(&self) {
-        let providers = self.providers.lock().unwrap().clone();
-        for p in providers.iter() {
-            p.load_user_emotes();
         }
     }
 
