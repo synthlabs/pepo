@@ -114,6 +114,8 @@ fn native_usercard_focus_and_initial_sizing() {
             wait_for(|| native_foreground(&parent));
             assert_caption_color(&parent, 0x00271A14);
 
+            let runtime = handle.state::<UserCardRuntime>();
+            let mut cards = Vec::new();
             for chrome in [UserCardChrome::Compact, UserCardChrome::Native] {
                 let label = format!("user-card-check-{chrome:?}");
                 let builder = WebviewWindowBuilder::new(
@@ -137,7 +139,6 @@ fn native_usercard_focus_and_initial_sizing() {
                 if chrome == UserCardChrome::Native {
                     crate::window_chrome::apply(&card);
                 }
-                let runtime = handle.state::<UserCardRuntime>();
                 {
                     let mut registry = runtime.registry.lock().unwrap();
                     insert(&mut registry, &label, target(Some("1"), "maya", "room"), 1);
@@ -150,6 +151,29 @@ fn native_usercard_focus_and_initial_sizing() {
                         mode: UserCardPlacement::Os,
                     });
                 }
+
+                runtime.publish(&handle, &label);
+                assert_eq!(card.title().unwrap(), "maya #room");
+                {
+                    let mut registry = runtime.registry.lock().unwrap();
+                    let state = &mut registry.cards.get_mut(&label).unwrap().state;
+                    state.user.display_name = "마야".into();
+                }
+                runtime.publish(&handle, &label);
+                assert_eq!(card.title().unwrap(), "마야 #room");
+                {
+                    let mut registry = runtime.registry.lock().unwrap();
+                    let state = &mut registry.cards.get_mut(&label).unwrap().state;
+                    state.channel_id = "art".into();
+                    state.channel_login = "art".into();
+                }
+                runtime.publish(&handle, &label);
+                assert_eq!(card.title().unwrap(), "마야 #art");
+                cards.push((chrome, label, card));
+            }
+            eprintln!("Native title checks passed for compact and native user cards");
+
+            for (chrome, label, card) in cards {
                 let events = Arc::new(Mutex::new(Vec::new()));
                 let observed = events.clone();
                 let event_card = card.clone();

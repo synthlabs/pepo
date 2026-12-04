@@ -51,6 +51,16 @@ fn insert(registry: &mut Registry, label: &str, target: UserCardTarget, activati
 }
 
 #[test]
+fn native_title_preserves_display_name_and_falls_back_to_login() {
+    assert_eq!(
+        user_card_title("MayaPlays", "maya", "speedruns"),
+        "MayaPlays #speedruns"
+    );
+    assert_eq!(user_card_title("마야", "maya", "art"), "마야 #art");
+    assert_eq!(user_card_title("", "maya", "speedruns"), "maya #speedruns");
+}
+
+#[test]
 fn deduplicates_known_and_unresolved_references_without_conflating_login_owners() {
     let mut registry = Registry::default();
     insert(&mut registry, "one", target(None, "maya", "a"), 1);

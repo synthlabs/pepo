@@ -213,10 +213,22 @@ impl UserCardRuntime {
         if let Some(state) = state {
             let _ = app.emit_to(label, STATE_EVENT, &state);
             if let Some(window) = app.get_webview_window(label) {
-                let _ = window.set_title(&format!(
-                    "{} (@{}) — Pepo",
-                    state.user.display_name, state.user.login
-                ));
+                let card_window = window.clone();
+                let _ = window.run_on_main_thread(move || {
+                    let runtime = card_window.app_handle().state::<UserCardRuntime>();
+                    let title = {
+                        let registry = runtime.registry.lock().unwrap();
+                        let Some(card) = registry.cards.get(card_window.label()) else {
+                            return;
+                        };
+                        user_card_title(
+                            &card.state.user.display_name,
+                            &card.state.user.login,
+                            &card.state.channel_login,
+                        )
+                    };
+                    let _ = card_window.set_title(&title);
+                });
             }
         }
     }
@@ -432,6 +444,15 @@ async fn fetch_profile(app: &AppHandle, target: &UserCardTarget) -> LookupResult
             tracing::warn!(category = failure.category, "user profile lookup failed");
             "Could not load this profile from Twitch. Try again.".into()
         })
+}
+
+fn user_card_title(display_name: &str, login: &str, channel_login: &str) -> String {
+    let name = if display_name.is_empty() {
+        login
+    } else {
+        display_name
+    };
+    format!("{name} #{channel_login}")
 }
 
 fn valid_login(login: &str) -> bool {
@@ -724,7 +745,11 @@ pub async fn open_user_card(
         return Ok(());
     }
     let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("user-card".into()))
-        .title(format!("{} — Pepo", target.display_name))
+        .title(user_card_title(
+            &target.display_name,
+            &target.login,
+            &target.channel_login,
+        ))
         .inner_size(360.0, 240.0)
         .min_inner_size(320.0, MIN_CARD_HEIGHT)
         .prevent_overflow()
