@@ -48,7 +48,7 @@ function runStep(label, command, args) {
 const steps = [
 	['SvelteKit sync', localBin('svelte-kit'), ['sync']],
 	['svelte-check', localBin('svelte-check'), ['--tsconfig', './tsconfig.json']],
-	['ESLint', localBin('eslint'), ['.']],
+	['ESLint', localBin('eslint'), ['--config', 'eslint.config.js', '.']],
 	['Tailwind class conflicts', process.execPath, ['scripts/lint-tailwind-classes.mjs']],
 	['Prettier format check', process.execPath, ['scripts/format.mjs', '--check']]
 ];

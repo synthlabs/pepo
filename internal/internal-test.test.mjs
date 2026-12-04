@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -187,26 +188,43 @@ test(
   },
   async (t) => {
     const hook = pathToFileURL(join(internal, "internal-test.mjs")).href;
+    const childProgram = [
+      "console.log('hangup fixture started');",
+      "console.log('hangup-child-pid=' + process.pid);",
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
     const harness = spawn(
       process.execPath,
       [
         "--input-type=module",
         "-e",
         `import { runCommand } from ${JSON.stringify(hook)};
-await runCommand(process.execPath, ["-e", "console.log(process.pid); setInterval(() => {}, 1000)"], {})
+await runCommand(process.execPath, ["-e", ${JSON.stringify(childProgram)}], {})
   .catch(() => { process.exitCode = 1; });`,
       ],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
-    const [output] = await once(harness.stdout.setEncoding("utf8"), "data");
-    const child = Number(output.trim());
+    const exited = once(harness, "exit");
+    const lines = createInterface({ input: harness.stdout });
+    let child;
+    for await (const line of lines) {
+      const match = /^hangup-child-pid=([1-9]\d*)$/.exec(line);
+      if (match) {
+        child = Number(match[1]);
+        break;
+      }
+    }
+    assert.ok(
+      Number.isSafeInteger(child),
+      "Hangup fixture did not report its child PID",
+    );
     t.after(() => {
       try {
         process.kill(child, "SIGKILL");
       } catch {}
     });
     harness.kill("SIGHUP");
-    await once(harness, "exit");
+    await exited;
     assert.throws(() => process.kill(child, 0), { code: "ESRCH" });
   },
 );

@@ -34,6 +34,7 @@ export default ts.config(
 	...svelte.configs['flat/prettier'],
 	{
 		languageOptions: {
+			parserOptions: { tsconfigRootDir: import.meta.dirname },
 			globals: {
 				...globals.browser,
 				...globals.node

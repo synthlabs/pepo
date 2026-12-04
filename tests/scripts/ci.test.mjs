@@ -98,7 +98,7 @@ for (let index = 0; index < ciSteps.length; index++) {
 	});
 }
 
-const eslint = new ESLint({ cwd: root });
+const eslint = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.js') });
 
 test('ESLint includes app source, shared frontend utilities, scripts, and root configs', async () => {
 	for (const file of [
