@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
+	import { getContext, untrack } from 'svelte';
+	import { commands, type MentionNotificationPermission } from '$lib/bindings';
 	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
 	import { Switch } from 'bits-ui';
 	import ChatEngineStatus from './chat-engine-status.svelte';
@@ -36,6 +37,21 @@
 	let input = $state('');
 	let editing = $state(false);
 	let error = $state('');
+	const mentionPreference = $derived(control.id === 'chat.desktop_mention_notifications');
+	let mentionPermission = $state<MentionNotificationPermission>();
+	let mentionError = $state('');
+	let mentionUpdate = 0;
+	let permissionCheck = 0;
+	let enablingMentions = false;
+	const mentionPermissionNote = $derived(
+		mentionPermission === 'blocked'
+			? 'Allow notifications for Pepo in macOS Notifications settings.'
+			: mentionPermission === 'quiet'
+				? 'Pepo can send to Notification Center. Enable banners in macOS Notifications settings for desktop alerts.'
+				: mentionPermission === 'permission_needed' && !mentionError
+					? 'Turn desktop mention notifications off and back on to request permission.'
+					: ''
+	);
 	const translationPreference = $derived(
 		control.id === 'translation.enabled' || control.id === 'translation.target_language'
 	);
@@ -63,7 +79,59 @@
 		}
 	});
 
+	$effect(() => {
+		if (!mentionPreference || !settingsState.ready || value !== true) return;
+		const refreshPermission = () => {
+			if (!enablingMentions) void checkMentionPermission(false);
+		};
+		untrack(refreshPermission);
+		window.addEventListener('focus', refreshPermission);
+		return () => {
+			permissionCheck++;
+			window.removeEventListener('focus', refreshPermission);
+		};
+	});
+
+	async function checkMentionPermission(sendConfirmation: boolean) {
+		const check = ++permissionCheck;
+		try {
+			const result = await commands.mentionNotificationPermission(sendConfirmation);
+			if (check !== permissionCheck || value !== true) return;
+			if (result.status === 'ok') {
+				if (result.data !== 'skipped') mentionPermission = result.data;
+			} else if (sendConfirmation) {
+				mentionError = result.error;
+			}
+		} catch {
+			if (sendConfirmation && check === permissionCheck && value === true) {
+				mentionError = 'Could not send the test notification.';
+			}
+		}
+	}
+
+	async function openMentionNotificationSettings() {
+		try {
+			const result = await commands.openMentionNotificationSettings();
+			mentionError = result.status === 'error' ? result.error : '';
+		} catch {
+			mentionError = 'Open System Settings and select Notifications.';
+		}
+	}
+
 	async function update(next: string | number | boolean) {
+		if (mentionPreference) {
+			if (next === value) return;
+			const revision = ++mentionUpdate;
+			permissionCheck++;
+			enablingMentions = next === true;
+			mentionError = '';
+			mentionPermission = undefined;
+			const saved = await updateAppSettings(controlUpdate(control, next));
+			if (revision !== mentionUpdate) return;
+			if (saved && next === true) await checkMentionPermission(true);
+			if (revision === mentionUpdate) enablingMentions = false;
+			return;
+		}
 		if (translationPreference) {
 			if (!translationSession) return;
 			if (control.id === 'translation.enabled' && next === false) translationSession.abandonSetup();
@@ -128,6 +196,26 @@
 			{control.description}
 		</p>
 		{#if control.id === 'chat.join_mode'}<ChatEngineStatus />{/if}
+		{#if mentionPreference && value === true}
+			<div aria-live="polite">
+				{#if mentionPermissionNote}
+					<p class="text-muted-foreground mt-2 text-[13px] leading-relaxed">
+						{mentionPermissionNote}
+					</p>
+				{/if}
+				{#if mentionError}<p class="text-destructive mt-2 text-[13px]">{mentionError}</p>{/if}
+			</div>
+			{#if mentionPermission === 'blocked' || mentionPermission === 'quiet'}
+				<Button
+					variant="link"
+					size="sm"
+					class="h-auto px-0 py-2"
+					onclick={openMentionNotificationSettings}
+				>
+					Open Notification Settings
+				</Button>
+			{/if}
+		{/if}
 	</div>
 	<div class="shrink-0 @min-[480px]/settings:max-w-[55%]">
 		{#if control.kind === 'toggle' || control.kind === 'provider'}

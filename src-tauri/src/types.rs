@@ -436,6 +436,11 @@ pub struct ChatSettings {
     pub show_login_for_different_display_name: bool,
     pub use_display_names_in_mentions: bool,
     pub bold_mentions: bool,
+    pub desktop_mention_notifications: bool,
+    pub mention_alert_mode: MentionAlertMode,
+    pub mention_match_case: bool,
+    pub mention_match_whole_username: bool,
+    pub mention_match_bare_username: bool,
     pub user_card_close_on_unfocus: bool,
     pub user_card_chrome: UserCardChrome,
     pub user_card_placement: UserCardPlacement,
@@ -464,11 +469,25 @@ impl Default for ChatSettings {
             show_login_for_different_display_name: true,
             use_display_names_in_mentions: false,
             bold_mentions: true,
+            desktop_mention_notifications: false,
+            mention_alert_mode: MentionAlertMode::EveryJoinedChat,
+            mention_match_case: false,
+            mention_match_whole_username: true,
+            mention_match_bare_username: true,
             user_card_close_on_unfocus: true,
             user_card_chrome: UserCardChrome::Compact,
             user_card_placement: UserCardPlacement::NearUsername,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionAlertMode {
+    #[default]
+    EveryJoinedChat,
+    OpenChatsOnly,
+    OnlyWhenUnfocused,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1046,13 +1065,13 @@ pub struct ChannelMessage {
 }
 
 impl ChannelMessage {
-    pub fn new(
+    pub(crate) fn from_eventsub(
         value: twitch_api::eventsub::channel::ChannelChatMessageV1Payload,
         ts: String,
         bm: BadgeManager,
         em: EmoteManager,
         emote_settings: EmoteSettings,
-    ) -> Self {
+    ) -> (Self, Vec<std::ops::Range<usize>>) {
         let bm_ref = bm.clone();
         let emote_settings = emote_settings.normalized();
         let broadcaster_id = value.broadcaster_user_id.to_string();
@@ -1085,10 +1104,10 @@ impl ChannelMessage {
                 .collect();
         }
 
-        let fragments =
+        let parsed =
             message::Parser::parse_message(&message_text, &value.message.fragments, &emote_cache);
 
-        ChannelMessage {
+        let message = ChannelMessage {
             ts,
             broadcaster_user_id: value.broadcaster_user_id.to_string(),
             broadcaster_user_name: value.broadcaster_user_name.to_string(),
@@ -1097,7 +1116,7 @@ impl ChannelMessage {
             chatter_user_name: value.chatter_user_name.to_string(),
             chatter_user_login: value.chatter_user_login.to_string(),
             message_id,
-            text: message_text.clone(),
+            text: message_text,
             message_type: value.message_type.into(),
             color: value.color.to_string(),
             translation: None,
@@ -1123,8 +1142,9 @@ impl ChannelMessage {
                     )
                 })
                 .collect(),
-            fragments,
-        }
+            fragments: parsed.fragments,
+        };
+        (message, parsed.non_prose_ranges)
     }
 }
 

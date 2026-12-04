@@ -19,6 +19,8 @@ export const commands = {
 	subscribeState: (name: string, channel: Channel<SyncMessage>, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel }, options)),
 	unsubscribeState: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_state", { name, subscriberId }, options)),
 	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
+	mentionNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<MentionNotificationPermission, string>(__TAURI_INVOKE("mention_notification_permission", { sendConfirmation }, options)),
+	openMentionNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_mention_notification_settings", undefined, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
 	getNetworkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NetworkHealthSnapshot>("get_network_status", undefined, options),
 	beginBackgroundRequest: (provider: string, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("begin_background_request", { provider }, options)),
@@ -271,6 +273,11 @@ export type ChatSettings = {
 	show_login_for_different_display_name: boolean,
 	use_display_names_in_mentions: boolean,
 	bold_mentions: boolean,
+	desktop_mention_notifications: boolean,
+	mention_alert_mode: MentionAlertMode,
+	mention_match_case: boolean,
+	mention_match_whole_username: boolean,
+	mention_match_bare_username: boolean,
 	user_card_close_on_unfocus: boolean,
 	user_card_chrome: UserCardChrome,
 	user_card_placement: UserCardPlacement,
@@ -404,6 +411,8 @@ export type JsonValue = null | boolean | number | null | string | JsonValue[] | 
 
 export type LoginOutcome = { kind: "authorized"; token: UserToken } | { kind: "cancelled" };
 
+export type MentionAlertMode = "every_joined_chat" | "open_chats_only" | "only_when_unfocused";
+
 export type MentionFragment = {
 	index: number,
 	text: string,
@@ -411,6 +420,8 @@ export type MentionFragment = {
 	user_id: string | null,
 	display_name: string | null,
 };
+
+export type MentionNotificationPermission = "blocked" | "permission_needed" | "available" | "quiet" | "skipped";
 
 export type ModerationAction = { type: "message_deleted"; target: ModerationUser; message_id: string } | { type: "user_messages_cleared"; target: ModerationUser } | { type: "chat_cleared" };
 

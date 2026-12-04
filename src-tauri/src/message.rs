@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 use tracing::trace;
 
@@ -38,22 +40,28 @@ pub struct CheerFragment {
     pub text: String,
 }
 
+#[derive(Default)]
+pub(crate) struct ParsedMessage {
+    pub(crate) fragments: Vec<Fragment>,
+    pub(crate) non_prose_ranges: Vec<Range<usize>>,
+}
+
 pub struct Parser {}
 
 impl Parser {
     #[cfg(test)]
     pub fn parse(message: String, cache: &dyn EmoteCacheTrait) -> Vec<Fragment> {
-        Self::parse_message(&message, &[], cache)
+        Self::parse_message(&message, &[], cache).fragments
     }
 
-    pub fn parse_message(
+    pub(crate) fn parse_message(
         message: &str,
         upstream: &[twitch_api::eventsub::channel::chat::Fragment],
         cache: &dyn EmoteCacheTrait,
-    ) -> Vec<Fragment> {
+    ) -> ParsedMessage {
         let start_time = std::time::Instant::now();
         use twitch_api::eventsub::channel::chat::Fragment as TwitchFragment;
-        let mut result = Vec::new();
+        let mut parsed = ParsedMessage::default();
         let reconstructed: String = upstream.iter().map(TwitchFragment::text).collect();
         let mut start = 0;
         if reconstructed == message {
@@ -61,8 +69,8 @@ impl Parser {
             for fragment in upstream {
                 let end = offset + fragment.text().len();
                 if let TwitchFragment::Mention { text, mention } = fragment {
-                    Self::parse_mentions(&message[start..offset], cache, &mut result);
-                    result.push(Fragment::Mention(MentionFragment {
+                    Self::parse_mentions(&message[start..offset], start, cache, &mut parsed);
+                    parsed.fragments.push(Fragment::Mention(MentionFragment {
                         index: 0,
                         text: text.clone(),
                         login: mention.user_login.to_string().to_ascii_lowercase(),
@@ -70,12 +78,17 @@ impl Parser {
                         display_name: Some(mention.user_name.to_string()),
                     }));
                     start = end;
+                } else if matches!(
+                    fragment,
+                    TwitchFragment::Emote { .. } | TwitchFragment::Cheermote { .. }
+                ) {
+                    parsed.non_prose_ranges.push(offset..end);
                 }
                 offset = end;
             }
         }
-        Self::parse_mentions(&message[start..], cache, &mut result);
-        for (index, fragment) in result.iter_mut().enumerate() {
+        Self::parse_mentions(&message[start..], start, cache, &mut parsed);
+        for (index, fragment) in parsed.fragments.iter_mut().enumerate() {
             let position = match fragment {
                 Fragment::Text(f) => &mut f.index,
                 Fragment::Emote(f) => &mut f.index,
@@ -84,7 +97,8 @@ impl Parser {
             };
             *position = index as u64;
         }
-        let emote_hits = result
+        let emote_hits = parsed
+            .fragments
             .iter()
             .filter(|fragment| matches!(fragment, Fragment::Emote(_)))
             .count();
@@ -94,7 +108,7 @@ impl Parser {
             msg = %message,
             msg_len = message.len(),
             providers = ?providers,
-            fragments = result.len(),
+            fragments = parsed.fragments.len(),
             emote_hits,
             duration_ms = crate::logging::duration_ms(duration),
             "parsed message into fragments",
@@ -102,14 +116,19 @@ impl Parser {
         crate::logging::record_chat_parse(
             message.len(),
             providers,
-            result.len(),
+            parsed.fragments.len(),
             duration,
             emote_hits,
         );
-        result
+        parsed
     }
 
-    fn parse_mentions(message: &str, cache: &dyn EmoteCacheTrait, result: &mut Vec<Fragment>) {
+    fn parse_mentions(
+        message: &str,
+        message_offset: usize,
+        cache: &dyn EmoteCacheTrait,
+        parsed: &mut ParsedMessage,
+    ) {
         let mut start = 0;
         for (offset, ch) in message.char_indices() {
             if ch != '@' || offset < start {
@@ -140,8 +159,13 @@ impl Parser {
             {
                 continue;
             }
-            result.extend(Self::parse_emotes(message[start..offset].to_owned(), cache));
-            result.push(Fragment::Mention(MentionFragment {
+            Self::parse_emotes(
+                &message[start..offset],
+                message_offset + start,
+                cache,
+                parsed,
+            );
+            parsed.fragments.push(Fragment::Mention(MentionFragment {
                 index: 0,
                 text: message[offset..end].to_owned(),
                 login: message[offset + 1..end].to_ascii_lowercase(),
@@ -150,62 +174,57 @@ impl Parser {
             }));
             start = end;
         }
-        result.extend(Self::parse_emotes(message[start..].to_owned(), cache));
+        Self::parse_emotes(&message[start..], message_offset + start, cache, parsed);
     }
 
-    fn parse_emotes(message: String, cache: &dyn EmoteCacheTrait) -> Vec<Fragment> {
-        let mut result: Vec<Fragment> = Vec::new();
+    fn parse_emotes(
+        message: &str,
+        message_offset: usize,
+        cache: &dyn EmoteCacheTrait,
+        parsed: &mut ParsedMessage,
+    ) {
         let mut current = String::new();
         let mut word = String::new();
-        let mut index: u64 = 0;
 
-        let resolve_word = |word: &mut String,
-                            current: &mut String,
-                            result: &mut Vec<Fragment>,
-                            index: &mut u64| {
+        let mut resolve_word = |end: usize, word: &mut String, current: &mut String| {
             if word.is_empty() {
                 return;
             }
             if let Some(emote) = cache.get_emote(word.clone()) {
                 trace!("found emote: {}", word);
                 if !current.is_empty() {
-                    result.push(Fragment::Text(TextFragment {
-                        index: *index,
+                    parsed.fragments.push(Fragment::Text(TextFragment {
+                        index: 0,
                         text: std::mem::take(current),
                     }));
-                    *index += 1;
                 }
-                result.push(Fragment::Emote(EmoteFragment {
-                    index: *index,
-                    emote,
-                }));
-                *index += 1;
+                parsed
+                    .fragments
+                    .push(Fragment::Emote(EmoteFragment { index: 0, emote }));
+                let end = message_offset + end;
+                parsed.non_prose_ranges.push(end - word.len()..end);
             } else {
                 current.push_str(word);
             }
             word.clear();
         };
 
-        for c in message.chars() {
-            if c.is_alphanumeric() {
-                word.push(c);
-                continue;
+        for (offset, ch) in message.char_indices() {
+            if ch.is_alphanumeric() {
+                word.push(ch);
+            } else {
+                resolve_word(offset, &mut word, &mut current);
+                current.push(ch);
             }
-            // word boundary
-            resolve_word(&mut word, &mut current, &mut result, &mut index);
-            current.push(c);
         }
-        // trailing word at end-of-input
-        resolve_word(&mut word, &mut current, &mut result, &mut index);
+        resolve_word(message.len(), &mut word, &mut current);
 
         if !current.is_empty() {
-            result.push(Fragment::Text(TextFragment {
-                index,
+            parsed.fragments.push(Fragment::Text(TextFragment {
+                index: 0,
                 text: current,
             }));
         }
-
-        result
     }
 }
 
@@ -463,6 +482,53 @@ mod tests {
     }
 
     #[test]
+    fn non_prose_ranges_follow_original_byte_offsets_across_mentions() {
+        use twitch_api::eventsub::channel::chat::Message;
+
+        let cache = EmoteCache::new("test".into(), "chat".into());
+        cache.set_emote(
+            "Maya".into(),
+            Emote {
+                name: "Maya".into(),
+                ..Default::default()
+            },
+        );
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "text": "é Cheers100 @MaYa Maya",
+            "fragments": [
+                { "type": "text", "text": "é " },
+                { "type": "cheermote", "text": "Cheers100", "cheermote": {
+                    "prefix": "Cheers", "bits": 100, "tier": 100
+                }},
+                { "type": "text", "text": " " },
+                { "type": "mention", "text": "@MaYa", "mention": {
+                    "user_id": "123", "user_login": "maya", "user_name": "Maya"
+                }},
+                { "type": "text", "text": " Maya" }
+            ]
+        }))
+        .unwrap();
+
+        let parsed = Parser::parse_message(&message.text, &message.fragments, &cache);
+        assert_eq!(
+            parsed
+                .non_prose_ranges
+                .iter()
+                .map(|range| &message.text[range.clone()])
+                .collect::<Vec<_>>(),
+            ["Cheers100", "Maya"]
+        );
+        assert_eq!(
+            parsed
+                .fragments
+                .iter()
+                .map(fragment_text)
+                .collect::<String>(),
+            message.text
+        );
+    }
+
+    #[test]
     fn twitch_mentions_keep_identity_and_invalid_fragment_spans_fall_back_to_text() {
         use twitch_api::eventsub::channel::chat::Message;
         let cache = NoneCache::new("mentions".into());
@@ -476,7 +542,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let fragments = Parser::parse_message(&message.text, &message.fragments, &cache);
+        let fragments = Parser::parse_message(&message.text, &message.fragments, &cache).fragments;
         let Fragment::Mention(mention) = &fragments[1] else {
             panic!("expected mention")
         };
@@ -484,7 +550,7 @@ mod tests {
         assert_eq!(mention.display_name.as_deref(), Some("마야"));
         assert_eq!(mention.text, "@MaYa");
         assert_eq!(mention.index, 1);
-        let fallback = Parser::parse_message("Other @MaYa", &message.fragments, &cache);
+        let fallback = Parser::parse_message("Other @MaYa", &message.fragments, &cache).fragments;
         assert_eq!(
             fallback.iter().map(fragment_text).collect::<String>(),
             "Other @MaYa"

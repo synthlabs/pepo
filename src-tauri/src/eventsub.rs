@@ -370,6 +370,10 @@ impl EventSubManager {
             .iter()
             .all(|kind| subs.iter().any(|sub| &sub.sub_type == kind))
     }
+    pub(crate) fn is_joined(&self, login: &str) -> bool {
+        let desired = self.desired_channels.lock().unwrap().contains_key(login);
+        desired && self.channel_complete(login)
+    }
     pub fn joined_channels(&self) -> Vec<String> {
         self.desired_channels_snapshot()
             .into_iter()

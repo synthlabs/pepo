@@ -9,6 +9,15 @@ fn main() {
         println!("cargo:rustc-cfg=internal_enabled");
     }
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/desktop_notifications/macos.m");
+        cc::Build::new()
+            .file("src/desktop_notifications/macos.m")
+            .flag("-fobjc-arc")
+            .compile("pepo_desktop_notifications");
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,UserNotifications");
+    }
+
     inbound_build::stamp();
     let attrs = Attributes::new()
         .plugin(

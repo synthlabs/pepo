@@ -1,6 +1,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings } from '$lib/bindings';
+import type { AppSettings, MentionNotificationPermission } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 
 type SyncSnapshot = { kind: 'snapshot'; value: AppSettings };
@@ -11,6 +11,8 @@ const native = vi.hoisted(() => ({
 	channels: new Map<string, Map<string, MockChannelSink>>(),
 	writes: [] as AppSettings[],
 	save: undefined as ((value: AppSettings, subscriberId?: string) => Promise<boolean>) | undefined,
+	mentionPermission: vi.fn<(confirm: boolean) => Promise<MentionNotificationPermission>>(),
+	openNotificationSettings: vi.fn(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		for (const [id, channel] of this.channels.get('app_settings') ?? []) {
 			if (excludeSubscriberId && id === excludeSubscriberId) continue;
@@ -32,6 +34,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 			name?: string;
 			subscriberId?: string;
 			channel?: MockChannelSink;
+			sendConfirmation?: boolean;
 			state?: { value: AppSettings; subscriberId?: string };
 		}
 	) => {
@@ -45,6 +48,10 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'unsubscribe_state' && args.name && args.subscriberId) {
 			return native.channels.get(args.name)?.delete(args.subscriberId) ?? false;
 		}
+		if (command === 'mention_notification_permission') {
+			return native.mentionPermission(args.sendConfirmation === true);
+		}
+		if (command === 'open_mention_notification_settings') return native.openNotificationSettings();
 		if (command !== 'update_state' || !args.state) throw new Error(`Unexpected command ${command}`);
 		const value = structuredClone(args.state.value);
 		native.writes.push(value);
@@ -122,6 +129,8 @@ beforeEach(async () => {
 		throw new Error(args.map(String).join(' '));
 	});
 	await flushUi();
+	native.mentionPermission.mockReset().mockResolvedValue('available');
+	native.openNotificationSettings.mockReset();
 	native.writes = [];
 	native.save = async (value, subscriberId) => {
 		native.emit(value, subscriberId);
@@ -160,6 +169,88 @@ describe('settings page', () => {
 		await search('sidebar');
 		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(0);
 		expect(native.writes).toHaveLength(0);
+	});
+
+	it('sends a confirmation only after each successful explicit enable', async () => {
+		const selector = '#setting-chat-desktop_mention_notifications';
+		await click('#setting-chat-show_badges');
+		expect(native.mentionPermission).not.toHaveBeenCalled();
+
+		native.save = async () => false;
+		await click(selector);
+		expect(native.mentionPermission).not.toHaveBeenCalled();
+		expect(element(selector).ariaChecked).toBe('false');
+
+		let finishSave!: (saved: boolean) => void;
+		native.save = () => new Promise((resolve) => (finishSave = resolve));
+		await click(selector);
+		expect(native.mentionPermission).not.toHaveBeenCalled();
+		finishSave(true);
+		await flushUi();
+		expect(native.mentionPermission.mock.calls).toEqual([[true]]);
+
+		native.save = async () => true;
+		await click(selector);
+		await click(selector);
+		expect(native.mentionPermission.mock.calls).toEqual([[true], [true]]);
+	});
+
+	it('keeps the preference on and shows Notification Settings when macOS blocks alerts', async () => {
+		const selector = '#setting-chat-desktop_mention_notifications';
+		native.mentionPermission.mockResolvedValueOnce('blocked');
+		await click(selector);
+		expect(element(selector).ariaChecked).toBe('true');
+		const row = element('[data-setting-row="chat.desktop_mention_notifications"]');
+		expect(row.textContent).toContain('Allow notifications for Pepo');
+		const openSettings = row.querySelector<HTMLButtonElement>('button:not([role="switch"])')!;
+		expect(openSettings.textContent).toContain('Open Notification Settings');
+		openSettings.click();
+		await flushUi();
+		expect(native.openNotificationSettings).toHaveBeenCalledOnce();
+
+		native.mentionPermission.mockResolvedValueOnce('quiet');
+		window.dispatchEvent(new Event('focus'));
+		await flushUi();
+		expect(row.textContent).toContain('Pepo can send to Notification Center');
+		expect(native.mentionPermission.mock.calls).toEqual([[true], [false]]);
+	});
+
+	it('shows a request error without instructions to repeat a failed permission request', async () => {
+		native.mentionPermission.mockRejectedValueOnce(
+			'Could not request macOS notification permission.'
+		);
+		native.mentionPermission.mockResolvedValue('permission_needed');
+		await click('#setting-chat-desktop_mention_notifications');
+		window.dispatchEvent(new Event('focus'));
+		await flushUi();
+		const row = element('[data-setting-row="chat.desktop_mention_notifications"]');
+		expect(row.textContent).toContain('Could not request macOS notification permission.');
+		expect(row.textContent).not.toContain('off and back on');
+	});
+
+	it('only reads permission for an existing enabled preference', async () => {
+		const incoming = structuredClone(DEFAULT_APP_SETTINGS);
+		incoming.chat.desktop_mention_notifications = true;
+		incoming.channel_cache.poll_interval_secs = 1000 + sequence++;
+		native.emit(incoming);
+		await flushUi();
+		expect(native.mentionPermission.mock.calls).toEqual([[false]]);
+		expect(native.writes).toHaveLength(0);
+	});
+
+	it('discards a late authorization result after switch-off', async () => {
+		const selector = '#setting-chat-desktop_mention_notifications';
+		let finishPermission!: (permission: MentionNotificationPermission) => void;
+		native.mentionPermission.mockImplementationOnce(
+			() => new Promise((resolve) => (finishPermission = resolve))
+		);
+		await click(selector);
+		await click(selector);
+		finishPermission('blocked');
+		await flushUi();
+		expect(element(selector).ariaChecked).toBe('false');
+		expect(document.body.textContent).not.toContain('Open Notification Settings');
+		expect(native.mentionPermission.mock.calls).toEqual([[true]]);
 	});
 
 	it('exposes the notice toggle in advanced Chat settings, saves opt-out, and finds it by search', async () => {
@@ -484,7 +575,16 @@ describe('settings page', () => {
 		await session.dispose();
 	});
 	it('starts with Chat essentials and searches editable collapsed controls and choice labels', async () => {
-		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(7);
+		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(8);
+		expect(element('#setting-chat-desktop_mention_notifications').ariaChecked).toBe('false');
+		expect(document.querySelector('#setting-chat-mention_alert_mode')).toBeNull();
+		await search('only when pepo is unfocused');
+		const alertMode = element<HTMLSelectElement>('#setting-chat-mention_alert_mode');
+		expect(alertMode.value).toBe('every_joined_chat');
+		alertMode.value = 'only_when_unfocused';
+		alertMode.dispatchEvent(new Event('change', { bubbles: true }));
+		await flushUi();
+		expect(getNormalizedAppSettings().chat.mention_alert_mode).toBe('only_when_unfocused');
 		expect(document.querySelector('[data-setting-row="translation.layout"]')).toBeNull();
 		await search('connector');
 		const select = element<HTMLSelectElement>('#setting-translation-layout');

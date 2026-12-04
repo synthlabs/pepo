@@ -32,6 +32,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		show_login_for_different_display_name: true,
 		use_display_names_in_mentions: false,
 		bold_mentions: true,
+		desktop_mention_notifications: false,
+		mention_alert_mode: 'every_joined_chat',
+		mention_match_case: false,
+		mention_match_whole_username: true,
+		mention_match_bare_username: true,
 		user_card_close_on_unfocus: true,
 		user_card_chrome: 'compact',
 		user_card_placement: 'near_username'
@@ -169,6 +174,15 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					? chat.use_display_names_in_mentions
 					: false,
 			bold_mentions: typeof chat.bold_mentions === 'boolean' ? chat.bold_mentions : true,
+			desktop_mention_notifications: chat.desktop_mention_notifications === true,
+			mention_alert_mode:
+				chat.mention_alert_mode === 'open_chats_only' ||
+				chat.mention_alert_mode === 'only_when_unfocused'
+					? chat.mention_alert_mode
+					: 'every_joined_chat',
+			mention_match_case: chat.mention_match_case === true,
+			mention_match_whole_username: chat.mention_match_whole_username !== false,
+			mention_match_bare_username: chat.mention_match_bare_username !== false,
 			user_card_close_on_unfocus:
 				typeof chat.user_card_close_on_unfocus === 'boolean'
 					? chat.user_card_close_on_unfocus

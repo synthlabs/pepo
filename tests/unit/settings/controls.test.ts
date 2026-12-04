@@ -15,6 +15,46 @@ import {
 } from '$lib/settings/controls';
 
 describe('settings controls', () => {
+	it('defaults and autosaves mention matching and desktop notification settings', async () => {
+		const defaults = {
+			desktop_mention_notifications: false,
+			mention_alert_mode: 'every_joined_chat',
+			mention_match_case: false,
+			mention_match_whole_username: true,
+			mention_match_bare_username: true
+		} as const;
+		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
+		for (const field of Object.keys(defaults))
+			delete (legacy.chat as unknown as Record<string, unknown>)[field];
+		expect(normalizeAppSettings(legacy).chat).toMatchObject(defaults);
+
+		let saved = normalizeAppSettings(legacy);
+		const writer = new SettingsAutosave(
+			async (settings) => {
+				saved = structuredClone(settings);
+				return true;
+			},
+			() => {}
+		);
+		writer.receive(saved);
+
+		const changes = {
+			desktop_mention_notifications: true,
+			mention_alert_mode: 'only_when_unfocused',
+			mention_match_case: true,
+			mention_match_whole_username: false,
+			mention_match_bare_username: false
+		} as const;
+		for (const [field, value] of Object.entries(changes)) {
+			const control = SETTINGS_CONTROLS.find((control) => control.id === `chat.${field}`)!;
+			expect(matchingControls(control.label)).toContain(control);
+			expect(control.more ?? false).toBe(field !== 'desktop_mention_notifications');
+			expect(await writer.update(controlUpdate(control, value))).toBe(true);
+		}
+		expect(saved.chat).toMatchObject(changes);
+		expect(resetSettingsPatch('chat').chat).toMatchObject(defaults);
+	});
+
 	it('defaults, searches, resets, and persists user-card behavior settings', async () => {
 		const defaults = {
 			user_card_close_on_unfocus: true,
