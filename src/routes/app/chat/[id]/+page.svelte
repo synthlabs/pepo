@@ -259,6 +259,7 @@
 				bind:this={timeline}
 				{chatSettings}
 				{emoteSettings}
+				stageInitialHistory
 				translationLayout={normalizedAppSettings.translation.layout}
 				onactivate={openUserCard}
 			/>

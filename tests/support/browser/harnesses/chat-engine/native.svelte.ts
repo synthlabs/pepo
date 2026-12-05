@@ -41,6 +41,7 @@ const message = (channel: string, text: string) => {
 	channelSequences.set(channel, channel_sequence + 1);
 	return {
 		ts: '2026-10-25T00:00:00Z',
+		formatted_time: '5:00 PM',
 		broadcaster_user_id: channel,
 		broadcaster_user_login: channel,
 		broadcaster_user_name: channel,
@@ -109,6 +110,7 @@ const system = (channel: string, input: any) => ({
 	kind: 'system',
 	index: ++sequence,
 	ts: input.ts ?? '2026-11-14T19:00:00Z',
+	formatted_time: '11:00 AM',
 	message_id: input.message_id ?? 'system-' + sequence,
 	broadcaster_user_id: channel,
 	broadcaster_user_login: channel,

@@ -86,6 +86,10 @@ impl SystemMessageInput {
 pub struct SystemMessage {
     pub index: u64,
     pub ts: String,
+    #[serde(default)]
+    pub formatted_time: String,
+    #[serde(skip)]
+    pub(crate) timestamp_generation: u64,
     pub message_id: String,
     pub broadcaster_user_id: String,
     pub broadcaster_user_login: String,
@@ -103,6 +107,8 @@ impl SystemMessage {
         Ok(Self {
             index: 0,
             ts: input.ts,
+            formatted_time: String::new(),
+            timestamp_generation: 0,
             message_id: input.message_id,
             broadcaster_user_id: room.broadcaster_id,
             broadcaster_user_login: room.broadcaster_login.to_lowercase(),
@@ -122,6 +128,33 @@ pub enum ChatTimelineEntry {
 }
 
 impl ChatTimelineEntry {
+    pub fn timestamp(&self) -> &str {
+        match self {
+            Self::Chat(message) => &message.ts,
+            Self::System(message) => &message.ts,
+        }
+    }
+
+    pub fn timestamp_generation(&self) -> u64 {
+        match self {
+            Self::Chat(message) => message.timestamp_generation,
+            Self::System(message) => message.timestamp_generation,
+        }
+    }
+
+    pub fn set_timestamp_label(&mut self, label: String, generation: u64) {
+        match self {
+            Self::Chat(message) => {
+                message.formatted_time = label;
+                message.timestamp_generation = generation;
+            }
+            Self::System(message) => {
+                message.formatted_time = label;
+                message.timestamp_generation = generation;
+            }
+        }
+    }
+
     pub fn index(&self) -> u64 {
         match self {
             Self::Chat(m) => m.index,

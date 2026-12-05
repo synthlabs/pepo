@@ -6,10 +6,13 @@ pub mod notifications;
 pub mod runtime;
 pub mod store;
 pub mod timeline;
+mod timestamps;
 pub mod translation;
 pub mod users;
 
-use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate, ChatRoomInfo, ChatSettings};
+use crate::types::{
+    ChannelMessage, ChannelMessageTranslationUpdate, ChatRoomInfo, ChatSettings, TimestampStyle,
+};
 use admission::{retry_delay, RoomFailure};
 use membership::Membership;
 use notifications::{DesktopMention, MentionNotification, SessionNotifications};
@@ -23,6 +26,7 @@ use store::{
     UserHistoryTarget,
 };
 use timeline::{ChatTimelineEntry, SystemMessage, SystemMessageInput};
+use timestamps::{ChatTimestampBatch, ChatTimestampFormat, TimestampFormatter, TimestampLabels};
 use tokio::sync::watch;
 
 pub const FEED_CAPACITY: usize = 1024;
@@ -80,6 +84,8 @@ pub struct FeedFrame {
     pub event: FeedEvent,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub users: Option<users::UserDirectoryUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp_format: Option<ChatTimestampFormat>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, specta::Type, PartialEq, Eq)]
@@ -147,6 +153,7 @@ pub struct EngineState {
 pub struct ChatEngine {
     pub state: Mutex<EngineState>,
     changed: watch::Sender<u64>,
+    timestamps: TimestampLabels,
 }
 
 impl ChatEngine {
@@ -182,6 +189,7 @@ impl ChatEngine {
     pub fn new(settings: ChatSettings) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         Arc::new(Self {
+            timestamps: TimestampLabels::new(&settings),
             state: Mutex::new(EngineState {
                 active: true,
                 repository: Box::new(MemoryRepository::new(settings.message_limit)),
@@ -248,6 +256,8 @@ impl ChatEngine {
     }
 
     pub fn insert_notice(&self, event: notices::NoticeEvent) -> bool {
+        let formatter = self.timestamps.current();
+        let label = formatter.label(&event.timestamp);
         let mut s = self.state.lock().unwrap();
         if !s.active {
             return false;
@@ -256,12 +266,14 @@ impl ChatEngine {
             return false;
         };
         let id = event.id.clone();
-        let Ok(message) = SystemMessage::new(room, notices::format_notice(event)) else {
+        let Ok(mut message) = SystemMessage::new(room, notices::format_notice(event)) else {
             return false;
         };
         if !s.notice_ids.admit(&id) {
             return false;
         }
+        message.formatted_time = label;
+        message.timestamp_generation = formatter.generation;
         let inserted = s.insert_entry(ChatTimelineEntry::System(message));
         drop(s);
         if inserted {
@@ -295,7 +307,8 @@ impl ChatEngine {
         Ok(self.insert_entry(ChatTimelineEntry::System(message)))
     }
 
-    fn insert_entry(&self, message: ChatTimelineEntry) -> bool {
+    fn insert_entry(&self, mut message: ChatTimelineEntry) -> bool {
+        self.timestamps.current().label_entry(&mut message);
         let mut s = self.state.lock().unwrap();
         let inserted = s.insert_entry(message);
         drop(s);
@@ -323,6 +336,7 @@ impl ChatEngine {
             FeedScope::Channel(login) => {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
+                    timestamp_format: None,
                     users: Some(s.users.snapshot()),
                     event: FeedEvent::Snapshot {
                         messages: s.repository.history(login),
@@ -331,6 +345,7 @@ impl ChatEngine {
                 if let Some(failure) = s.failures.get(login) {
                     queue.push_back(Arc::new(FeedFrame {
                         cursor: s.cursor,
+                        timestamp_format: None,
                         users: None,
                         event: FeedEvent::Unavailable {
                             error: failure.reason.clone(),
@@ -341,6 +356,7 @@ impl ChatEngine {
             FeedScope::User { scope, target } => {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
+                    timestamp_format: None,
                     users: Some(s.users.snapshot()),
                     event: FeedEvent::Snapshot {
                         messages: s.repository.user_history(scope, target),
@@ -507,13 +523,78 @@ impl ChatEngine {
         drop(s);
         self.wake();
     }
-    pub fn configure(&self, settings: ChatSettings) {
+    pub fn configure(self: &Arc<Self>, settings: ChatSettings) {
+        let formatter = self.timestamps.configure(&settings);
         let mut s = self.state.lock().unwrap();
         s.repository.set_limit(settings.message_limit);
         s.settings = settings;
         s.refresh_notice_roster();
         drop(s);
+        if let Some(formatter) = formatter {
+            self.refresh_timestamp_labels(formatter);
+        }
         self.wake();
+    }
+
+    pub fn prepare_frame(&self, mut frame: FeedFrame) -> FeedFrame {
+        let messages = match &mut frame.event {
+            FeedEvent::Message { message } => std::slice::from_mut(message),
+            FeedEvent::Snapshot { messages } | FeedEvent::Reset { messages } => {
+                messages.as_mut_slice()
+            }
+            _ => return frame,
+        };
+        let formatter = self.timestamps.current();
+        for message in messages {
+            formatter.label_entry(message);
+        }
+        frame.timestamp_format = Some(formatter.format.clone());
+        frame
+    }
+
+    pub fn format_timestamp_batch(
+        self: &Arc<Self>,
+        locale: String,
+        style: TimestampStyle,
+        timestamps: Vec<String>,
+    ) -> ChatTimestampBatch {
+        if let Some(formatter) = self.timestamps.refresh_time_zone() {
+            self.refresh_timestamp_labels(formatter);
+        }
+        self.timestamps
+            .batch(locale.trim().to_owned(), style, timestamps)
+    }
+
+    fn refresh_timestamp_labels(self: &Arc<Self>, formatter: Arc<TimestampFormatter>) {
+        let engine = Arc::downgrade(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            let generation = formatter.generation;
+            if engine.timestamps.current().generation != generation {
+                return;
+            }
+            let timestamps = engine
+                .state
+                .lock()
+                .unwrap()
+                .repository
+                .stale_timestamps(generation);
+            let labels = timestamps
+                .into_iter()
+                .map(|timestamp| {
+                    let label = formatter.label(&timestamp);
+                    (timestamp, label)
+                })
+                .collect();
+            let mut state = engine.state.lock().unwrap();
+            if state.active && engine.timestamps.current().generation == generation {
+                state
+                    .repository
+                    .refresh_timestamp_labels(generation, &labels);
+            }
+        });
     }
     pub fn history(&self, login: &str) -> Vec<ChatTimelineEntry> {
         self.state.lock().unwrap().repository.history(login)
@@ -653,12 +734,14 @@ impl EngineState {
         let metadata = users.as_ref().map(|users| {
             Arc::new(FeedFrame {
                 cursor: self.cursor,
+                timestamp_format: None,
                 event: FeedEvent::Users,
                 users: Some(users.clone()),
             })
         });
         let frame = Arc::new(FeedFrame {
             cursor: self.cursor,
+            timestamp_format: None,
             event,
             users,
         });
@@ -762,6 +845,7 @@ impl FeedSubscription {
                 sub.lagged = false;
                 sub.queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
+                    timestamp_format: None,
                     event,
                     users: Some(s.users.snapshot()),
                 }));

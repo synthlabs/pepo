@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { getHistoryOriginSpacer, measureHistoryOriginSpacer } from '$lib/chat/history-origin';
+import {
+	getHistoryOriginSpacer,
+	getPrependHistoryOriginSpacer,
+	measureHistoryOriginSpacer
+} from '$lib/chat/history-origin';
 
 describe('history origin spacer', () => {
 	it('preserves the fractional origin after removing a natural inline row', () => {
@@ -51,5 +55,40 @@ describe('history origin spacer', () => {
 		row.dataset.chatMessageIndex = 'removed';
 		expect(measureHistoryOriginSpacer(undefined, [row], new Set(['removed']), 1)).toBe(0);
 		expect(measureHistoryOriginSpacer(undefined, [], new Set(['not-rendered']), 1)).toBe(0);
+	});
+
+	it('preserves the fractional origin after prepending fractional rows', () => {
+		const first = getPrependHistoryOriginSpacer(0, 30.25, 1);
+		expect(first).toBeCloseTo(0.7501, 6);
+		expect(first + 30.25).toBeCloseTo(31.0001, 6);
+
+		// Blink stores spacer height quantized to LayoutUnit (0.75); three more 30.25px rows realign to 0.
+		const second = getPrependHistoryOriginSpacer(0.75, 90.75, 1);
+		expect(second).toBe(0);
+	});
+
+	it.each([
+		[1, 1],
+		[1.1, 10],
+		[1.25, 4],
+		[1.5, 2],
+		[1.75, 4],
+		[2, 1]
+	])('preserves whole CSS and device pixels on prepend at DPR %s', (ratio, period) => {
+		const currentHeight = 0.25;
+		const added = 30.25;
+		const next = getPrependHistoryOriginSpacer(currentHeight, added, ratio);
+		const netShift = next + added - currentHeight;
+		expect(next).toBeGreaterThanOrEqual(0);
+		expect(next).toBeLessThanOrEqual(period);
+		expect(netShift / period).toBeCloseTo(Math.round(netShift / period), 3);
+		expect(netShift * ratio).toBeCloseTo(Math.round(netShift * ratio), 3);
+	});
+
+	it('normalizes floating point error and non-positive additions on prepend', () => {
+		expect(getPrependHistoryOriginSpacer(0, 28.000001, 1.25)).toBe(0);
+		expect(getPrependHistoryOriginSpacer(0, 27.999999, 1)).toBe(0);
+		expect(getPrependHistoryOriginSpacer(0.75, 0, 1)).toBe(0.75);
+		expect(getPrependHistoryOriginSpacer(0.25, 30.25, 1.234567)).toBe(0);
 	});
 });

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::eventsub::{subscription_error_status, JoinOutcome};
 use crate::token::{AuthFailure, RecoveryError, TokenIdentity};
-use crate::types::{ChatRoomInfo, ChatSettings};
+use crate::types::{ChatRoomInfo, ChatSettings, TimestampStyle};
 use crate::{app_settings, SharedBadgeManager, SharedEmoteManager, SharedEventSubManager};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -137,6 +137,22 @@ pub fn get_chat_feed_context(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn format_chat_timestamps(
+    locale: String,
+    style: TimestampStyle,
+    timestamps: Vec<String>,
+    app: AppHandle,
+) -> Result<super::timestamps::ChatTimestampBatch, String> {
+    let engine = app.state::<ChatRuntime>().current()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.format_timestamp_batch(locale, style, timestamps)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn post_system_message(
     room: ChatRoomInfo,
     input: SystemMessageInput,
@@ -201,7 +217,10 @@ pub async fn subscribe_chat(
                 break;
             }
             for frame in feed.poll() {
-                if on_event.send(frame.as_ref().clone()).is_err() {
+                if on_event
+                    .send(engine.prepare_frame(frame.as_ref().clone()))
+                    .is_err()
+                {
                     engine.detach(&owner, &request);
                     return;
                 }
@@ -260,7 +279,10 @@ pub async fn subscribe_user_history(
                 break;
             }
             for frame in feed.poll() {
-                if on_event.send(frame.as_ref().clone()).is_err() {
+                if on_event
+                    .send(engine.prepare_frame(frame.as_ref().clone()))
+                    .is_err()
+                {
                     engine.detach(&owner, &request);
                     return;
                 }

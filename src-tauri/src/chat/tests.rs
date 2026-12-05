@@ -34,6 +34,37 @@ fn engine(limit: usize) -> Arc<ChatEngine> {
 }
 
 #[test]
+fn room_and_user_feeds_deliver_prepared_timestamp_labels() {
+    let e = engine(10);
+    let first = message("a", 1);
+    let raw = first.ts.clone();
+    e.insert(first);
+    let room = e.subscribe(FeedScope::Channel("a".into()));
+    let user = e.subscribe(FeedScope::User {
+        scope: UserHistoryScope::All,
+        target: UserHistoryTarget {
+            user_id: Some("user".into()),
+            login: "user".into(),
+        },
+    });
+    for feed in [room, user] {
+        let frame = e.prepare_frame(feed.poll()[0].as_ref().clone());
+        let FeedEvent::Snapshot { messages } = frame.event else {
+            panic!("expected snapshot")
+        };
+        let clock = frame.timestamp_format.unwrap();
+        assert_eq!(clock.style, TimestampStyle::Short);
+        let message = messages[0].as_chat().unwrap();
+        assert_eq!(message.ts, raw);
+        assert_eq!(message.formatted_time, e.timestamps.current().label(&raw));
+        assert_eq!(
+            message.timestamp_generation,
+            e.timestamps.current().generation
+        );
+    }
+}
+
+#[test]
 fn global_gap_excludes_delivered_frames_waiting_for_acknowledgement() {
     let e = engine(10);
     let feed = e.subscribe(FeedScope::All);

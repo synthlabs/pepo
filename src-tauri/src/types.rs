@@ -419,6 +419,7 @@ pub struct ChatSettings {
     pub join_mode: ChatJoinMode,
     pub show_history_divider: bool,
     pub message_limit: usize,
+    pub initial_history_rows: u32,
     pub pause_message_gc_while_paused: bool,
     pub batch_live_messages: bool,
     pub message_batch_interval_ms: u32,
@@ -453,6 +454,7 @@ impl Default for ChatSettings {
             join_mode: ChatJoinMode::All,
             show_history_divider: true,
             message_limit: 500,
+            initial_history_rows: 40,
             pause_message_gc_while_paused: true,
             batch_live_messages: false,
             message_batch_interval_ms: 250,
@@ -514,6 +516,9 @@ impl ChatSettings {
         let defaults = Self::default();
         if self.message_limit == 0 {
             self.message_limit = defaults.message_limit;
+        }
+        if !(1..=200).contains(&self.initial_history_rows) {
+            self.initial_history_rows = defaults.initial_history_rows;
         }
         if self.message_batch_interval_ms == 0 {
             self.message_batch_interval_ms = defaults.message_batch_interval_ms;
@@ -596,7 +601,7 @@ pub enum ChatTranslationLayout {
     Connector,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum TimestampStyle {
     #[default]
@@ -1028,6 +1033,10 @@ pub struct ChannelMessageTranslationUpdate {
 #[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
 pub struct ChannelMessage {
     pub ts: String,
+    #[serde(default)]
+    pub formatted_time: String,
+    #[serde(skip)]
+    pub(crate) timestamp_generation: u64,
     // pub payload: String,
     /// The broadcaster user ID.
     pub broadcaster_user_id: String,
@@ -1111,6 +1120,8 @@ impl ChannelMessage {
 
         let message = ChannelMessage {
             ts,
+            formatted_time: String::new(),
+            timestamp_generation: 0,
             broadcaster_user_id: value.broadcaster_user_id.to_string(),
             broadcaster_user_name: value.broadcaster_user_name.to_string(),
             broadcaster_user_login: broadcaster_login,

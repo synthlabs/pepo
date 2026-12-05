@@ -2,6 +2,7 @@ import type { AppearanceTheme, AppSettings, EmoteProviderId } from '$lib/binding
 
 const DEFAULT_LOGIN_ACTIVATION_DELAY_MS = 2200;
 const LEGACY_LOGIN_ACTIVATION_DELAY_MS = new Set([500, 1400]);
+export const MAX_INITIAL_HISTORY_ROWS = 200;
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
 	schema_version: 1,
@@ -15,6 +16,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		join_mode: 'all',
 		show_history_divider: true,
 		message_limit: 500,
+		initial_history_rows: 40,
 		pause_message_gc_while_paused: true,
 		batch_live_messages: false,
 		message_batch_interval_ms: 250,
@@ -156,6 +158,12 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			...DEFAULT_APP_SETTINGS.chat,
 			...chat,
 			message_limit: positive(chat.message_limit, DEFAULT_APP_SETTINGS.chat.message_limit),
+			initial_history_rows:
+				Number.isInteger(chat.initial_history_rows) &&
+				chat.initial_history_rows >= 1 &&
+				chat.initial_history_rows <= MAX_INITIAL_HISTORY_ROWS
+					? chat.initial_history_rows
+					: DEFAULT_APP_SETTINGS.chat.initial_history_rows,
 			join_mode:
 				String(chat.join_mode) === 'live' || chat.join_mode === 'recent'
 					? 'recent'
@@ -375,14 +383,6 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			)
 		}
 	};
-}
-
-export function formatTimestamp(
-	ts: string,
-	locale: string,
-	style: AppSettings['chat']['timestamp_style']
-): string {
-	return new Date(ts).toLocaleTimeString(locale, { timeStyle: style });
 }
 
 export function applyThemePreference(theme: AppearanceTheme): () => void {

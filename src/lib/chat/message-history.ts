@@ -72,6 +72,10 @@ export class MessageHistoryScheduler<T> {
 		this.pending = [];
 	}
 
+	pendingMessages(): readonly T[] {
+		return this.pending;
+	}
+
 	dispose(): void {
 		this.disposed = true;
 		this.cancelMessageTimer();

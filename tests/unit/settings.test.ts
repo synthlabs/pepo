@@ -3,6 +3,18 @@ import type { AppSettings } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS, gridTemplateColumns, normalizeAppSettings, px } from '$lib/settings';
 
 describe('settings helpers', () => {
+	it('defaults and bounds the initial history row setting', () => {
+		const settings = structuredClone(DEFAULT_APP_SETTINGS);
+		expect(settings.chat.initial_history_rows).toBe(40);
+		for (const invalid of [0, 201, 2.5, NaN]) {
+			settings.chat.initial_history_rows = invalid;
+			expect(normalizeAppSettings(settings).chat.initial_history_rows).toBe(40);
+		}
+		for (const valid of [1, 40, 200]) {
+			settings.chat.initial_history_rows = valid;
+			expect(normalizeAppSettings(settings).chat.initial_history_rows).toBe(valid);
+		}
+	});
 	it('defaults desktop notification sound on for legacy settings and preserves opt-out', () => {
 		expect(DEFAULT_APP_SETTINGS.chat.desktop_mention_notification_sound).toBe(true);
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));

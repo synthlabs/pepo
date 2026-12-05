@@ -11,6 +11,7 @@ export const commands = {
 	postSystemMessage: (room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
 	acknowledgeChat: (request: ChatFeedRequest, cursor: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("acknowledge_chat", { request, cursor }, options),
+	formatChatTimestamps: (locale: string, style: TimestampStyle, timestamps: string[], options?: InvokeOptions) => typedError<ChatTimestampBatch, string>(__TAURI_INVOKE("format_chat_timestamps", { locale, style, timestamps }, options)),
 	getChatEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<EngineStatus>("get_chat_engine_status", undefined, options),
 	getChatFeedContext: (options?: InvokeOptions) => typedError<ChatFeedContext, string>(__TAURI_INVOKE("get_chat_feed_context", undefined, options)),
 	login: (quick: boolean, options?: InvokeOptions) => typedError<LoginOutcome, string>(__TAURI_INVOKE("login", { quick }, options)),
@@ -135,6 +136,7 @@ export type ChannelCacheSettings = {
 
 export type ChannelMessage = {
 	ts: string,
+	formatted_time?: string,
 	/**  The broadcaster user ID. */
 	broadcaster_user_id: string,
 	/**  The broadcaster display name. */
@@ -258,6 +260,7 @@ export type ChatSettings = {
 	join_mode: ChatJoinMode,
 	show_history_divider: boolean,
 	message_limit: number,
+	initial_history_rows: number,
 	pause_message_gc_while_paused: boolean,
 	batch_live_messages: boolean,
 	message_batch_interval_ms: number,
@@ -291,6 +294,17 @@ export type ChatTimelineEntry = {
 } & ChannelMessage | {
 	kind: "system",
 } & SystemMessage;
+
+export type ChatTimestampBatch = {
+	format: ChatTimestampFormat,
+	labels: string[],
+};
+
+export type ChatTimestampFormat = {
+	locale: string,
+	style: TimestampStyle,
+	time_zone_revision: number,
+};
 
 export type ChatTranslationLayout = "language_tag" | "message_text" | "timestamp_end" | "connector";
 
@@ -400,6 +414,7 @@ export type FeedFrame = {
 	cursor: number,
 	event: FeedEvent,
 	users?: UserDirectoryUpdate | null,
+	timestamp_format?: ChatTimestampFormat | null,
 };
 
 export type Fragment = ({ Text: TextFragment }) & { Cheer?: never; Emote?: never; Mention?: never } | ({ Emote: EmoteFragment }) & { Cheer?: never; Mention?: never; Text?: never } | ({ Cheer: CheerFragment }) & { Emote?: never; Mention?: never; Text?: never } | ({ Mention: MentionFragment }) & { Cheer?: never; Emote?: never; Text?: never };
@@ -537,6 +552,7 @@ export type SyncMessage = { kind: "snapshot"; value: JsonValue };
 export type SystemMessage = {
 	index: number,
 	ts: string,
+	formatted_time?: string,
 	message_id: string,
 	broadcaster_user_id: string,
 	broadcaster_user_login: string,

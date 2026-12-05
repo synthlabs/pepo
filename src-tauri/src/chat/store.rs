@@ -1,6 +1,6 @@
 use super::timeline::{ChatTimelineEntry, SystemMessageSegment};
 use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, specta::Type)]
 pub struct UserHistoryTarget {
@@ -86,6 +86,8 @@ pub trait MessageRepository: Send {
     ) -> Vec<ChannelMessage>;
     fn update(&mut self, login: &str, update: &ChannelMessageTranslationUpdate) -> bool;
     fn set_limit(&mut self, limit: usize);
+    fn stale_timestamps(&self, generation: u64) -> HashSet<String>;
+    fn refresh_timestamp_labels(&mut self, generation: u64, labels: &HashMap<String, String>);
     fn metrics(&self) -> StoreMetrics;
     fn clear(&mut self);
 }
@@ -278,6 +280,29 @@ impl MessageRepository for MemoryRepository {
         self.metrics.estimated_history_bytes += entry.bytes;
         true
     }
+    fn stale_timestamps(&self, generation: u64) -> HashSet<String> {
+        self.rooms
+            .values()
+            .flatten()
+            .filter(|entry| entry.message.timestamp_generation() != generation)
+            .map(|entry| entry.message.timestamp().to_owned())
+            .collect()
+    }
+
+    fn refresh_timestamp_labels(&mut self, generation: u64, labels: &HashMap<String, String>) {
+        for entry in self.rooms.values_mut().flatten() {
+            if entry.message.timestamp_generation() == generation {
+                continue;
+            }
+            if let Some(label) = labels.get(entry.message.timestamp()) {
+                entry.message.set_timestamp_label(label.clone(), generation);
+                self.metrics.estimated_history_bytes -= entry.bytes;
+                entry.bytes = estimated_entry_bytes(&entry.message);
+                self.metrics.estimated_history_bytes += entry.bytes;
+            }
+        }
+    }
+
     fn set_limit(&mut self, limit: usize) {
         self.metrics.history_limit_per_channel = limit.max(1);
         self.trim();
@@ -305,6 +330,7 @@ pub fn estimated_entry_bytes(entry: &ChatTimelineEntry) -> usize {
     std::mem::size_of::<ChatTimelineEntry>()
         + strings(&[
             &m.ts,
+            &m.formatted_time,
             &m.message_id,
             &m.broadcaster_user_id,
             &m.broadcaster_user_login,
@@ -339,6 +365,7 @@ pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
     let mut bytes = std::mem::size_of::<ChannelMessage>()
         + strings(&[
             &m.ts,
+            &m.formatted_time,
             &m.broadcaster_user_id,
             &m.broadcaster_user_name,
             &m.broadcaster_user_login,

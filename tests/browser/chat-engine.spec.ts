@@ -423,7 +423,7 @@ const checkUsernamesSource = `async function checkUsernames() {
 	const authors = () => [...viewport.querySelectorAll('[data-chat-username="author"]')];
 	const rows = () => [...viewport.querySelectorAll('[data-chat-message-index]')];
 	const gap = () => Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
-	require(mentions().length === 100, 'Mention buttons missing from retained history');
+	require(await waitFor(() => mentions().length === 100), 'Mention buttons missing from retained history');
 	require(authors().every((button) => button.textContent === '작성자 (writer)'), 'Author name formatting failed');
 	require(mentions().every((button) => button.textContent === '@MaYa'), 'Typed mention text changed');
 	require(getComputedStyle(mentions()[0]).fontWeight === '400', 'Mentions should start at body weight');
@@ -492,7 +492,7 @@ const checkUsernamesSource = `async function checkUsernames() {
 	await native.go('usernames');
 	await flush();
 	viewport = document.querySelector('[aria-label="Chat messages"]');
-	require(mentions().length === 100, 'Channel return lost mentions');
+	require(await waitFor(() => mentions().length === 100), 'Channel return lost mentions');
 	const lastMention = mentions().at(-1);
 	const selection = window.getSelection();
 	const range = document.createRange();
@@ -542,6 +542,177 @@ function assertStable(before: RowSnapshot[], after: RowSnapshot[]) {
 	}
 	assert(shared > 0, 'Expected retained messages for stability comparison');
 }
+
+test('channel switches prepend growing history batches between frames without jitter', async ({
+	app
+}) => {
+	await app.viewport(973, 641);
+	await app.page.goto('/app/chat/rooma?harness=chat-engine', { waitUntil: 'domcontentloaded' });
+	await app.waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
+	await app.evaluate(`(() => {
+		chatNative.settings.obj.chat.initial_history_rows = 64;
+		chatNative.settings.obj.chat.message_limit = 2501;
+		chatNative.settings.sync();
+		chatNative.seed('backlog', 2500);
+		const observer = new MutationObserver(() => {
+			const rows = [...document.querySelectorAll('[data-chat-message-index]')];
+			if (!rows.at(-1)?.textContent.includes('backlog-original-2499') || rows.length < 184)
+				return;
+			observer.disconnect();
+			requestAnimationFrame(() => {
+				chatNative.push('backlog', 'live-during-history-render');
+				chatNative.go('roomb');
+			});
+		});
+		observer.observe(document.querySelector('main'), { childList: true, subtree: true });
+		chatNative.go('backlog');
+	})()`);
+	await app.waitFor("document.body.textContent.includes('roomb-history-3')");
+	assert.equal(
+		await app.evaluate("document.body.textContent.includes('backlog-original-2499')"),
+		false
+	);
+
+	await app.evaluate(`(() => {
+		const counts = [];
+		let anchor;
+		let anchorTop;
+		let paused;
+		let first;
+		let sampling = true;
+		let pinnedSampling = true;
+		let pinnedRows;
+		let pinnedBaseline;
+		let pinnedSamples = 0;
+		let maxPinnedMovement = 0;
+		let maxPinnedGap = 0;
+		let pausedSamples = 0;
+		let maxPausedMovement = 0;
+		const sample = () => {
+			const viewport = document.querySelector('[aria-label="Chat messages"]');
+			if (!viewport) return;
+			const box = viewport.getBoundingClientRect();
+			const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+			if (pinnedSampling && counts.length > 0) {
+				const gap = Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
+				if (!pinnedRows) {
+					if (gap < 1) {
+						pinnedRows = rows.filter((row) => {
+							const rect = row.getBoundingClientRect();
+							return rect.bottom > box.top && rect.top < box.bottom;
+						});
+						pinnedBaseline = pinnedRows.map((row) => row.firstElementChild.getBoundingClientRect().top);
+					}
+				} else {
+					maxPinnedMovement = Math.max(
+						maxPinnedMovement,
+						...pinnedRows.map((row, i) =>
+							Math.abs(row.firstElementChild.getBoundingClientRect().top - pinnedBaseline[i])
+						)
+					);
+					maxPinnedGap = Math.max(maxPinnedGap, gap);
+					pinnedSamples++;
+				}
+			}
+			if (anchor) {
+				maxPausedMovement = Math.max(
+					maxPausedMovement,
+					Math.abs(anchor.getBoundingClientRect().top - anchorTop)
+				);
+				pausedSamples++;
+			}
+		};
+		const sampleFrame = () =>
+			requestAnimationFrame(() => {
+				setTimeout(() => {
+					if (sampling) sample();
+				}, 0);
+				if (sampling) sampleFrame();
+			});
+		sampleFrame();
+		const observer = new MutationObserver(() => {
+			const viewport = document.querySelector('[aria-label="Chat messages"]');
+			const rows = [...(viewport?.querySelectorAll('[data-chat-message-index]') ?? [])];
+			if (!rows.at(-1)?.textContent.includes('live-during-history-render')) return;
+			if (counts.at(-1) === rows.length) return;
+			first ??= rows[0].textContent;
+			counts.push(rows.length);
+			if (rows.length === 136) {
+				pinnedSampling = false;
+				viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -500, bubbles: true }));
+				viewport.scrollTop = viewport.scrollHeight / 2;
+				const viewportTop = viewport.getBoundingClientRect().top;
+				anchor = rows.find(row => row.getBoundingClientRect().bottom > viewportTop);
+				anchorTop = anchor.getBoundingClientRect().top;
+				requestAnimationFrame(() => {
+					paused = viewport.querySelectorAll('[data-chat-message-index]').length === 136;
+				});
+			}
+			if (rows.length === 2501) {
+				observer.disconnect();
+				requestAnimationFrame(() => requestAnimationFrame(() => {
+					sample();
+					sampling = false;
+					window.historyRamp = {
+						counts, first, paused, pinnedSamples, maxPinnedMovement, maxPinnedGap,
+						pausedSamples, maxPausedMovement,
+						anchorMovement: Math.abs(anchor.getBoundingClientRect().top - anchorTop)
+					};
+				}));
+			}
+		});
+		observer.observe(document.querySelector('main'), { childList: true, subtree: true });
+		chatNative.go('backlog');
+	})()`);
+	const ramp = await app.waitFor<{
+		counts: number[];
+		first: string;
+		paused: boolean;
+		pinnedSamples: number;
+		maxPinnedMovement: number;
+		maxPinnedGap: number;
+		pausedSamples: number;
+		maxPausedMovement: number;
+		anchorMovement: number;
+	}>('window.historyRamp');
+	assert.deepEqual(ramp.counts, [64, 88, 112, 136, 184, 280, 472, 856, 1624, 2392, 2501]);
+	assert(ramp.first.includes('backlog-original-2437'));
+	assert(ramp.paused, 'Backlog prepends must pause during manual scroll');
+	assert(ramp.pinnedSamples > 0, 'Expected per-frame samples while pinned during history prepends');
+	assert(
+		ramp.maxPinnedMovement < 1 && ramp.maxPinnedGap < 1,
+		'Pinned history prepends moved visible rows: ' +
+			JSON.stringify({ maxPinnedMovement: ramp.maxPinnedMovement, maxPinnedGap: ramp.maxPinnedGap })
+	);
+	assert(ramp.pausedSamples > 0, 'Expected per-frame samples while paused during history prepends');
+	assert(
+		ramp.maxPausedMovement < 1,
+		'Paused history prepends shifted anchor during transition: ' + ramp.maxPausedMovement
+	);
+	assert(ramp.anchorMovement <= 1, 'Backlog prepends must preserve the paused scroll anchor');
+
+	await app.page.getByRole('button', { name: 'Jump to more messages below' }).click();
+	const complete = await app.evaluate<{
+		first: string;
+		last: string;
+		inOrder: boolean;
+		bottom: number;
+	}>(`(() => {
+		const viewport = document.querySelector('[aria-label="Chat messages"]');
+		const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+		return {
+			first: rows[0].textContent,
+			last: rows.at(-1).textContent,
+			inOrder: rows.every((row, i) => i === 0 ||
+				Number(row.dataset.chatMessageIndex) === Number(rows[i - 1].dataset.chatMessageIndex) + 1),
+			bottom: viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
+		};
+	})()`);
+	assert(complete.first.includes('backlog-original-0'));
+	assert(complete.last.includes('live-during-history-render'));
+	assert(complete.inOrder, 'All retained rows must appear once, in order');
+	assert(complete.bottom <= 1);
+});
 
 for (const width of [1200, 375] as const) {
 	for (const theme of ['dark', 'light'] as const) {
@@ -843,4 +1014,204 @@ for (const width of [1200, 375] as const) {
 			});
 		}
 	}
+}
+
+for (const scale of [1, 1.25] as const) {
+	test(`staged history prepends preserve subpixel row alignment with badges (DPR ${scale})`, async ({
+		browser
+	}) => {
+		const context = await browser.newContext({
+			viewport: { width: 996, height: 665 },
+			deviceScaleFactor: scale
+		});
+		const page = await context.newPage();
+		const errors: string[] = [];
+		page.on('pageerror', (error) => errors.push(error.message));
+		const evaluate = <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>;
+		const waitFor = <T = unknown>(expression: string) =>
+			waitForExpression<T>(page, expression, 15000);
+
+		try {
+			await page.goto(`${capturedBaseURL()}/app/chat/rooma?harness=chat-engine`, {
+				waitUntil: 'domcontentloaded'
+			});
+			await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
+			await evaluate(`(() => {
+				chatNative.settings.obj.chat.initial_history_rows = 40;
+				chatNative.settings.obj.chat.message_limit = 500;
+				chatNative.settings.sync();
+				const badgeSvg =
+					'data:image/svg+xml;utf8,' +
+					encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#9146ff"/></svg>');
+				const badge = {
+					set_id: 'subscriber',
+					id: '0',
+					info: '',
+					badge: {
+						set_id: 'subscriber',
+						id: '0',
+						image_url_1x: badgeSvg,
+						image_url_2x: badgeSvg,
+						image_url_4x: badgeSvg,
+						title: 'Subscriber',
+						description: 'Subscriber'
+					}
+				};
+				chatNative.seed('badged', 0);
+				for (let i = 0; i < 350; i++) {
+					chatNative.custom('badged', {
+						text: 'badged-message-' + i,
+						fragments: [{ Text: { index: 0, text: 'badged-message-' + i } }],
+						badges: i % 5 === 0 ? [] : [badge]
+					});
+				}
+			})()`);
+
+			await evaluate(`(() => {
+				const dpr = window.devicePixelRatio;
+				const counts = [];
+				let sampling = true;
+				let pinnedRows;
+				let pinnedBaselineTop;
+				let pinnedBaselineHeight;
+				let pinnedSamples = 0;
+				let maxPinnedMovement = 0;
+				let maxPinnedDeviceTopShift = 0;
+				let maxPinnedDeviceHeightFlip = 0;
+				let maxGap = 0;
+				let maxSpacerHeight = 0;
+				let hasFractionalRows = false;
+
+				const sample = () => {
+					const viewport = document.querySelector('[aria-label="Chat messages"]');
+					if (!viewport || counts.length === 0) return;
+					const spacer = viewport.querySelector('[data-chat-history-spacer]');
+					if (spacer) {
+						maxSpacerHeight = Math.max(maxSpacerHeight, spacer.getBoundingClientRect().height);
+					}
+					const box = viewport.getBoundingClientRect();
+					const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+					const gap = Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
+					if (!pinnedRows) {
+						if (gap < 1) {
+							pinnedRows = rows.filter((row) => {
+								const rect = row.getBoundingClientRect();
+								return rect.bottom > box.top && rect.top < box.bottom;
+							});
+							pinnedBaselineTop = pinnedRows.map((row) => row.getBoundingClientRect().top);
+							pinnedBaselineHeight = pinnedRows.map((row) => row.getBoundingClientRect().height);
+							hasFractionalRows = pinnedBaselineHeight.some(
+								(height) => Math.abs(height - Math.round(height)) > 0.01
+							);
+						}
+						return;
+					}
+					for (let i = 0; i < pinnedRows.length; i++) {
+						const rect = pinnedRows[i].getBoundingClientRect();
+						maxPinnedMovement = Math.max(
+							maxPinnedMovement,
+							Math.abs(rect.top - pinnedBaselineTop[i])
+						);
+						maxPinnedDeviceTopShift = Math.max(
+							maxPinnedDeviceTopShift,
+							Math.abs(Math.round(rect.top * dpr) - Math.round(pinnedBaselineTop[i] * dpr))
+						);
+						maxPinnedDeviceHeightFlip = Math.max(
+							maxPinnedDeviceHeightFlip,
+							Math.abs(Math.round(rect.height * dpr) - Math.round(pinnedBaselineHeight[i] * dpr))
+						);
+					}
+					maxGap = Math.max(maxGap, gap);
+					pinnedSamples++;
+				};
+
+				const sampleFrame = () =>
+					requestAnimationFrame(() => {
+						setTimeout(() => {
+							if (sampling) sample();
+						}, 0);
+						if (sampling) sampleFrame();
+					});
+				sampleFrame();
+
+				const observer = new MutationObserver(() => {
+					const viewport = document.querySelector('[aria-label="Chat messages"]');
+					const rows = [...(viewport?.querySelectorAll('[data-chat-message-index]') ?? [])];
+					if (!rows.at(-1)?.textContent.includes('badged-message-349')) return;
+					if (counts.at(-1) === rows.length) return;
+					counts.push(rows.length);
+					if (rows.length === 350) {
+						observer.disconnect();
+						requestAnimationFrame(() =>
+							requestAnimationFrame(() => {
+								sample();
+								sampling = false;
+								window.badgedRamp = {
+									counts,
+									pinnedSamples,
+									maxPinnedMovement,
+									maxPinnedDeviceTopShift,
+									maxPinnedDeviceHeightFlip,
+									maxGap,
+									maxSpacerHeight,
+									hasFractionalRows,
+									badgeMinWidths: [
+										...viewport.querySelectorAll('img[alt="Subscriber"]')
+									]
+										.slice(0, 5)
+										.map((img) => img.style.minWidth)
+								};
+							})
+						);
+					}
+				});
+				observer.observe(document.querySelector('main'), { childList: true, subtree: true });
+				chatNative.go('badged');
+			})()`);
+
+			const result = await waitFor<{
+				counts: number[];
+				pinnedSamples: number;
+				maxPinnedMovement: number;
+				maxPinnedDeviceTopShift: number;
+				maxPinnedDeviceHeightFlip: number;
+				maxGap: number;
+				maxSpacerHeight: number;
+				hasFractionalRows: boolean;
+				badgeMinWidths: string[];
+			}>('window.badgedRamp');
+
+			assert(result.counts.length > 2, 'Expected multiple staged prepend batches');
+			assert.equal(result.counts.at(-1), 350);
+			assert(result.pinnedSamples > 0, 'Expected per-frame samples during badged prepends');
+			if (scale === 1.25 || result.hasFractionalRows) {
+				assert(
+					result.maxSpacerHeight > 0,
+					`Expected non-zero spacer compensation across fractional prepends: ${JSON.stringify(result)}`
+				);
+			}
+			assert(
+				result.maxPinnedMovement < 0.05,
+				`Badged history prepends drifted visible rows: ${JSON.stringify(result)}`
+			);
+			assert.equal(
+				result.maxPinnedDeviceTopShift,
+				0,
+				`Badged history prepends shifted device-pixel row tops: ${JSON.stringify(result)}`
+			);
+			assert.equal(
+				result.maxPinnedDeviceHeightFlip,
+				0,
+				`Badged history prepends flipped quantized row heights: ${JSON.stringify(result)}`
+			);
+			assert(result.maxGap < 1, `Badged history prepends lost bottom pin: ${result.maxGap}`);
+			assert(
+				result.badgeMinWidths.every((width) => width === '20px'),
+				`Expected badge min-width reservation: ${JSON.stringify(result.badgeMinWidths)}`
+			);
+			assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+		} finally {
+			await context.close();
+		}
+	});
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import type { ChatTimelineEntry, FeedFrame } from '$lib/bindings';
 import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
@@ -191,5 +191,201 @@ describe('shared ChatTimeline component', () => {
 		flushSync(() => instance.clear());
 		expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(0);
 		expect(onContentChange).toHaveBeenLastCalledWith(0);
+	});
+
+	it('schedules staged history prepends between frames and cancels cleanly across resets', async () => {
+		vi.useFakeTimers();
+		const frames = new Map<number, FrameRequestCallback>();
+		let nextFrame = 0;
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+			frames.set(++nextFrame, callback);
+			return nextFrame;
+		});
+		vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+			frames.delete(id);
+		});
+		const flushFrame = () => {
+			const pending = [...frames];
+			for (const [id, callback] of pending) {
+				if (!frames.delete(id)) continue;
+				callback(performance.now());
+			}
+		};
+
+		try {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+			const instance = mount(ChatTimeline, {
+				target,
+				props: {
+					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, initial_history_rows: 10 },
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'language_tag',
+					showBadges: false,
+					stageInitialHistory: true
+				}
+			});
+			mounted = instance;
+
+			const history = Array.from({ length: 60 }, (_, index) =>
+				chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
+			);
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 60,
+					event: { type: 'snapshot', messages: history }
+				})
+			);
+			const rows = () => target.querySelectorAll('[data-chat-message-index]');
+
+			expect(rows()).toHaveLength(10);
+			await tick();
+			expect(frames.size).toBeGreaterThan(0);
+
+			// rAF only arms the between-frame task; rows stay unchanged during the frame itself.
+			flushFrame();
+			flushSync();
+			expect(rows()).toHaveLength(10);
+
+			// The between-frame macrotask commits the first 24-row prepend without any 50ms delay.
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(rows()).toHaveLength(34);
+			await tick();
+			expect(frames.size).toBeGreaterThan(0);
+
+			// Clearing while a frame is queued invalidates pending callbacks and prevents stale prepends.
+			flushSync(() => instance.clear());
+			expect(rows()).toHaveLength(0);
+			flushFrame();
+			await vi.advanceTimersByTimeAsync(100);
+			flushSync();
+			expect(rows()).toHaveLength(0);
+
+			// Replacing with a smaller snapshot while tick() is still queued does not leak prior state.
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 60,
+					event: { type: 'snapshot', messages: history }
+				})
+			);
+			expect(rows()).toHaveLength(10);
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 5,
+					event: { type: 'reset', messages: history.slice(-5) }
+				})
+			);
+			await tick();
+			flushFrame();
+			await vi.advanceTimersByTimeAsync(100);
+			flushSync();
+			expect(rows()).toHaveLength(5);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it('compensates history spacer height across fractional-height staged prepends', async () => {
+		vi.useFakeTimers();
+		const frames = new Map<number, FrameRequestCallback>();
+		let nextFrame = 0;
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+			frames.set(++nextFrame, callback);
+			return nextFrame;
+		});
+		vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+			frames.delete(id);
+		});
+		const flushFrame = () => {
+			const pending = [...frames];
+			for (const [id, callback] of pending) {
+				if (!frames.delete(id)) continue;
+				callback(performance.now());
+			}
+		};
+
+		try {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+			const instance = mount(ChatTimeline, {
+				target,
+				props: {
+					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, initial_history_rows: 10 },
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'language_tag',
+					showBadges: false,
+					stageInitialHistory: true
+				}
+			});
+			mounted = instance;
+
+			const history = Array.from({ length: 58 }, (_, index) =>
+				chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
+			);
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 58,
+					event: { type: 'snapshot', messages: history }
+				})
+			);
+
+			const spacer = target.querySelector<HTMLElement>('[data-chat-history-spacer]')!;
+			const list = spacer.parentElement!;
+			// Simulate fractional 30.25px rows where spacer height is quantized to Blink LayoutUnit (1/64px).
+			const quantize = (px: number) => Math.round(px * 64) / 64;
+			const spacerHeight = () => quantize(parseFloat(spacer.style.height) || 0);
+			list.getBoundingClientRect = () => ({ top: 0, bottom: 1000, height: 1000 }) as DOMRect;
+			spacer.getBoundingClientRect = () =>
+				({ top: 0, bottom: spacerHeight(), height: spacerHeight() }) as DOMRect;
+
+			const unevenRowHeight = (index: number) => (index % 5 === 0 ? 28 : 30.25);
+			const wireUnevenGeometry = () => {
+				const allRows = [...list.querySelectorAll<HTMLElement>('[data-chat-message-index]')];
+				for (const row of allRows) {
+					row.getBoundingClientRect = () => {
+						const currentRows = [
+							...list.querySelectorAll<HTMLElement>('[data-chat-message-index]')
+						];
+						let top = spacerHeight();
+						for (const item of currentRows) {
+							const h = unevenRowHeight(Number(item.dataset.chatMessageIndex));
+							if (item === row) return { top, bottom: top + h, height: h } as DOMRect;
+							top += h;
+						}
+						return { top: 0, bottom: 0, height: 0 } as DOMRect;
+					};
+				}
+			};
+			wireUnevenGeometry();
+			const originalFirstRow = list.querySelector<HTMLElement>('[data-chat-message-index="49"]')!;
+			const initialOrigin = originalFirstRow.getBoundingClientRect().top % 1;
+
+			// Keep newly prepended rows wired when flushSync mounts them.
+			const observer = new MutationObserver(() => wireUnevenGeometry());
+			observer.observe(list, { childList: true });
+			try {
+				await tick();
+				flushFrame();
+				await vi.advanceTimersByTimeAsync(0);
+				flushSync();
+				expect(list.querySelectorAll('[data-chat-message-index]')).toHaveLength(34);
+				expect(spacerHeight()).toBeGreaterThan(0);
+				expect(originalFirstRow.getBoundingClientRect().top % 1).toBeCloseTo(initialOrigin, 6);
+
+				await tick();
+				flushFrame();
+				await vi.advanceTimersByTimeAsync(0);
+				flushSync();
+				expect(list.querySelectorAll('[data-chat-message-index]')).toHaveLength(58);
+				expect(originalFirstRow.getBoundingClientRect().top % 1).toBeCloseTo(initialOrigin, 6);
+			} finally {
+				observer.disconnect();
+			}
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
 	});
 });

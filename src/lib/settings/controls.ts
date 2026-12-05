@@ -1,5 +1,5 @@
 import type { AppSettings, EmoteProviderId } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import { DEFAULT_APP_SETTINGS, MAX_INITIAL_HISTORY_ROWS } from '$lib/settings';
 import type { EditableSettingsSection, SettingsPatch, SettingsUpdate } from './autosave';
 
 export const SETTINGS_CATEGORIES = [
@@ -222,6 +222,16 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 			'Number of messages to retain per channel and the normal cleanup target for the current chat.',
 		kind: 'number',
 		unit: 'messages'
+	},
+	{
+		...chatMore,
+		id: 'chat.initial_history_rows',
+		path: 'chat.initial_history_rows',
+		label: 'Initial history rows',
+		description: 'Minimum number of recent messages shown first when opening a channel.',
+		kind: 'number',
+		unit: 'messages',
+		max: MAX_INITIAL_HISTORY_ROWS
 	},
 	{
 		...chatMore,
@@ -702,7 +712,7 @@ export function validateControlInput(
 	if (control.kind === 'locale') {
 		try {
 			if (!text) throw new RangeError();
-			new Intl.DateTimeFormat(text).format(0);
+			Intl.getCanonicalLocales(text);
 			return { value: text };
 		} catch {
 			return { error: 'Enter a valid locale, such as en or en-GB.' };

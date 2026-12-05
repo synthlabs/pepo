@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
+	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { fade, slide } from 'svelte/transition';
 	import { quadInOut } from 'svelte/easing';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -22,7 +22,10 @@
 	import Username from '$lib/components/chat/username.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { showDividerAfter, type HistoryBoundary } from '$lib/chat/history-boundary';
-	import { measureHistoryOriginSpacer } from '$lib/chat/history-origin';
+	import {
+		getPrependHistoryOriginSpacer,
+		measureHistoryOriginSpacer
+	} from '$lib/chat/history-origin';
 	import { MessageHistoryScheduler } from '$lib/chat/message-history';
 	import {
 		chatBadgePlaceholderWidth,
@@ -30,6 +33,7 @@
 		translationHasTimestampPlaceholder
 	} from '$lib/chat/message-layout';
 	import { ChatScrollController } from '$lib/chat/scroll-controller';
+	import { TimelineTimestamps } from '$lib/chat/timestamps.svelte';
 	import {
 		applyTranslationUpdate,
 		attachPendingTranslation,
@@ -39,10 +43,11 @@
 	} from '$lib/chat/translation';
 	import { formatUsername, type UsernameActivation } from '$lib/chat/username';
 	import { userDirectory } from '$lib/chat/users.svelte';
-	import { formatTimestamp } from '$lib/settings';
 	import { cn } from '$lib/utils';
 
 	const CHAT_MESSAGE_SELECTOR = '[data-chat-message-index]';
+	const MIN_HISTORY_ROW_HEIGHT_PX = 16;
+	const HISTORY_RENDER_BATCHES = [24, 24, 24, 48, 96, 192, 384, 768] as const;
 
 	let {
 		chatSettings,
@@ -52,6 +57,7 @@
 		showAuthor = true,
 		showBadges = true,
 		showHistoryDivider = true,
+		stageInitialHistory = false,
 		alternateByPosition = false,
 		centerSystemMessages,
 		ignoreUnknownTranslations = false,
@@ -68,6 +74,7 @@
 		showAuthor?: boolean;
 		showBadges?: boolean;
 		showHistoryDivider?: boolean;
+		stageInitialHistory?: boolean;
 		alternateByPosition?: boolean;
 		centerSystemMessages?: boolean;
 		ignoreUnknownTranslations?: boolean;
@@ -102,8 +109,13 @@
 	let historyBoundary: HistoryBoundary | null = $state(null);
 	let initialHistoryLoaded = false;
 	let msgs: ChatTimelineEntry[] = $state([]);
-	let timestampLocale = $derived(chatSettings.timestamp_locale);
-	let timestampStyle = $derived(chatSettings.timestamp_style);
+	let historyStart = $state(0);
+	let historyRenderQueued = false;
+	let historyScheduleGeneration = 0;
+	let historyFrame: number | undefined;
+	let historyBatchTimer: ReturnType<typeof setTimeout> | undefined;
+	let historyBatchIndex = 0;
+	let renderedMessages = $derived(historyStart === 0 ? msgs : msgs.slice(historyStart));
 	let effectiveSystemCentered = $derived(
 		centerSystemMessages ?? chatSettings.center_system_messages
 	);
@@ -144,11 +156,27 @@
 		onHistoryUpdate: () => {
 			messageHistory.update();
 			scheduleHistoryTranslations();
+			scheduleOlderHistory();
 		},
 		onResume: () => {
 			messageHistory.resume();
 			scheduleHistoryTranslations();
+			scheduleOlderHistory();
 		}
+	});
+
+	const timestamps = new TimelineTimestamps(
+		() => [...msgs, ...messageHistory.pendingMessages()].map((message) => message.ts),
+		(apply) => {
+			const restore = scrollController.beforeContentChange('timestamp');
+			apply();
+			if (restore) scrollController.afterContentChange();
+			onContentChange?.(msgs.length);
+		}
+	);
+	$effect(() => {
+		const { timestamp_locale, timestamp_style, show_timestamps } = chatSettings;
+		untrack(() => timestamps.configure(timestamp_locale, timestamp_style, show_timestamps));
 	});
 
 	const usernameLayout = $derived(
@@ -168,6 +196,7 @@
 
 	onMount(() => {
 		scrollController.attach(chatDIV, messageListDIV);
+		window.addEventListener('focus', timestamps.checkTimeZone);
 		if (typeof IntersectionObserver !== 'undefined') {
 			historyTranslationObserver = new IntersectionObserver(scheduleHistoryTranslations, {
 				root: chatDIV
@@ -177,6 +206,9 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		window.removeEventListener('focus', timestamps.checkTimeZone);
+		timestamps.dispose();
+		cancelOlderHistory();
 		if (historyTranslationFrame !== undefined) cancelAnimationFrame(historyTranslationFrame);
 		clearTimeout(historyTranslationTimer);
 		historyTranslationObserver?.disconnect();
@@ -190,24 +222,116 @@
 		messageHistory.update();
 	});
 
+	function cancelOlderHistory(): void {
+		historyScheduleGeneration += 1;
+		historyRenderQueued = false;
+		if (historyFrame !== undefined) cancelAnimationFrame(historyFrame);
+		clearTimeout(historyBatchTimer);
+		historyFrame = undefined;
+		historyBatchTimer = undefined;
+		historyStart = 0;
+		historyBatchIndex = 0;
+	}
+
+	function scheduleOlderHistory(): void {
+		if (
+			destroyed ||
+			historyStart === 0 ||
+			historyRenderQueued ||
+			historyFrame !== undefined ||
+			historyBatchTimer !== undefined ||
+			scrollController.interacting
+		)
+			return;
+		const generation = historyScheduleGeneration;
+		historyRenderQueued = true;
+		void tick().then(() => {
+			if (generation !== historyScheduleGeneration) return;
+			historyRenderQueued = false;
+			if (destroyed || historyStart === 0 || scrollController.interacting) return;
+			historyFrame = requestAnimationFrame(() => {
+				historyFrame = undefined;
+				if (
+					generation !== historyScheduleGeneration ||
+					destroyed ||
+					historyStart === 0 ||
+					scrollController.interacting
+				)
+					return;
+				// Apply prepends between frames so scroll restoration precedes the next paint.
+				historyBatchTimer = setTimeout(prependOlderHistory, 0);
+			});
+		});
+	}
+
+	function prependOlderHistory(): void {
+		historyBatchTimer = undefined;
+		if (destroyed || historyStart === 0 || scrollController.interacting) return;
+		const shouldRestore = scrollController.beforeContentChange('prepend');
+		const list = messageListDIV;
+		const anchorRow = list?.querySelector<HTMLElement>(CHAT_MESSAGE_SELECTOR) ?? null;
+		const beforeSpacer = historySpacerDIV?.getBoundingClientRect().height ?? 0;
+		const beforeAnchorOffset =
+			list && anchorRow
+				? anchorRow.getBoundingClientRect().top - list.getBoundingClientRect().top
+				: null;
+
+		flushSync(() => {
+			historyStart = Math.max(0, historyStart - HISTORY_RENDER_BATCHES[historyBatchIndex]);
+			historyBatchIndex = Math.min(historyBatchIndex + 1, HISTORY_RENDER_BATCHES.length - 1);
+		});
+
+		if (list && anchorRow && beforeAnchorOffset !== null && anchorRow.isConnected) {
+			const addedHeightPx =
+				anchorRow.getBoundingClientRect().top -
+				list.getBoundingClientRect().top -
+				beforeAnchorOffset;
+			if (addedHeightPx > 0) {
+				historySpacerHeight = getPrependHistoryOriginSpacer(
+					beforeSpacer,
+					addedHeightPx,
+					window.devicePixelRatio
+				);
+			}
+		}
+
+		if (shouldRestore) scrollController.afterContentChange();
+		scheduleHistoryTranslations();
+		if (historyStart > 0) scheduleOlderHistory();
+	}
+
 	export function applyFrame(frame: FeedFrame): void {
 		switch (frame.event.type) {
 			case 'snapshot':
 			case 'reset': {
 				messageHistory.reset();
 				pendingTranslations.clear();
+				cancelOlderHistory();
+				timestamps.reset();
+				timestamps.receive(frame.timestamp_format, frame.event.messages);
+				const stageHistory = stageInitialHistory && !initialHistoryLoaded;
 				if (!initialHistoryLoaded) {
 					historyBoundary = { cursor: frame.cursor, hasHistory: frame.event.messages.length > 0 };
 					initialHistoryLoaded = true;
 				}
 				const wasPinned = scrollController.beforeReset();
 				msgs = historyTranslations.reset(msgs, frame.event.messages, frame.cursor);
+				if (stageHistory) {
+					historySpacerHeight = 0;
+					const initialRows = Math.max(
+						chatSettings.initial_history_rows,
+						Math.ceil((chatDIV?.clientHeight ?? 0) / MIN_HISTORY_ROW_HEIGHT_PX)
+					);
+					historyStart = Math.max(0, msgs.length - initialRows);
+					scheduleOlderHistory();
+				}
 				scrollController.afterReset(wasPinned);
 				scheduleHistoryTranslations();
 				onContentChange?.(msgs.length);
 				break;
 			}
 			case 'message':
+				timestamps.receive(frame.timestamp_format, [frame.event.message]);
 				addMessage(frame.event.message);
 				break;
 			case 'translation':
@@ -217,6 +341,8 @@
 	}
 
 	export function clear(): void {
+		cancelOlderHistory();
+		timestamps.reset();
 		messageHistory.reset();
 		pendingTranslations.clear();
 		historyTranslations.clear();
@@ -257,6 +383,7 @@
 			window.devicePixelRatio
 		);
 		msgs.splice(0, count);
+		historyStart = Math.max(0, historyStart - count);
 		historyTranslations.retain(msgs);
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
@@ -367,13 +494,12 @@
 	};
 </script>
 
-{#snippet timestampCell(msg: Pick<ChannelMessage, 'ts'>, invisible = false, system = false)}
-	{@const timestamp = msg.ts}
+{#snippet timestampCell(
+	msg: Pick<ChannelMessage, 'ts' | 'formatted_time'>,
+	invisible = false,
+	system = false
+)}
 	{#if chatSettings.show_timestamps}
-		<!-- Keep distinct formatter inputs observable when their text matches. -->
-		{@const formattedTimestamp = {
-			text: formatTimestamp(timestamp, timestampLocale, timestampStyle)
-		}}
 		<span
 			aria-hidden={invisible ? 'true' : undefined}
 			class={cn(
@@ -382,7 +508,7 @@
 				invisible && 'pointer-events-none invisible'
 			)}
 		>
-			{formattedTimestamp.text}
+			{timestamps.label(msg)}
 		</span>
 	{/if}
 {/snippet}
@@ -442,7 +568,7 @@
 		{#if msgs.length === 0 && empty}
 			{@render empty()}
 		{:else}
-			{#each msgs as msg, messagePosition (msg.index)}
+			{#each renderedMessages as msg, messagePosition (msg.index)}
 				{#if msg.kind === 'system'}
 					<SystemMessageRow
 						message={msg}
@@ -458,7 +584,7 @@
 					</SystemMessageRow>
 				{:else}
 					{@const altEven = alternateByPosition
-						? messagePosition % 2 === 0
+						? (messagePosition + historyStart) % 2 === 0
 						: msg.channel_sequence % 2 === 0}
 					<div
 						data-chat-message-index={msg.index}
@@ -526,7 +652,7 @@
 						{/if}
 					</div>
 				{/if}
-				{#if showHistoryDivider && showDividerAfter(msgs, messagePosition, historyBoundary, chatSettings.show_history_divider)}
+				{#if showHistoryDivider && showDividerAfter(renderedMessages, messagePosition, historyBoundary, chatSettings.show_history_divider)}
 					<HistoryDivider />
 				{/if}
 			{/each}

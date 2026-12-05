@@ -75,11 +75,16 @@ export class ChatScrollController {
 		window.addEventListener('pointerup', this.handleScrollbarPointerEnd);
 	}
 
-	beforeContentChange(kind: 'append' | 'trim' | 'translation' | 'username'): boolean {
+	beforeContentChange(
+		kind: 'append' | 'prepend' | 'trim' | 'translation' | 'username' | 'timestamp'
+	): boolean {
 		const shouldRestore =
 			!this.disposed &&
 			!this.interacting &&
-			(kind === 'translation' || kind === 'username' || !this.resumingToBottom) &&
+			(kind === 'translation' ||
+				kind === 'username' ||
+				kind === 'timestamp' ||
+				!this.resumingToBottom) &&
 			(kind !== 'trim' || this.viewport !== undefined);
 		if (shouldRestore && this.viewport && !this.pinned) {
 			this.pendingScrollSnapshot = getPinnedBatchScrollSnapshot(

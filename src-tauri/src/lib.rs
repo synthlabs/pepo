@@ -25,8 +25,8 @@ mod badgemanager;
 mod badgepersist;
 pub mod chat;
 use chat::runtime::{
-    acknowledge_chat, get_chat_engine_status, get_chat_feed_context, post_system_message,
-    subscribe_chat, subscribe_user_history, unsubscribe_chat, ChatRuntime,
+    acknowledge_chat, format_chat_timestamps, get_chat_engine_status, get_chat_feed_context,
+    post_system_message, subscribe_chat, subscribe_user_history, unsubscribe_chat, ChatRuntime,
 };
 #[cfg(test)]
 mod channel_cache_poll_tests;
@@ -387,6 +387,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             post_system_message,
             unsubscribe_chat,
             acknowledge_chat,
+            format_chat_timestamps,
             get_chat_engine_status,
             get_chat_feed_context,
             login,

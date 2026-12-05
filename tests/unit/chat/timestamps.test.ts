@@ -1,6 +1,14 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, ChannelMessage, FeedFrame } from '$lib/bindings';
+import type {
+	AppSettings,
+	ChannelMessage,
+	ChatTimestampBatch,
+	FeedFrame,
+	TimestampStyle
+} from '$lib/bindings';
+
+const initialFormat = { locale: 'en-US', style: 'short', time_zone_revision: 0 } as const;
 
 type SyncSnapshot = { kind: 'snapshot'; value: AppSettings };
 type MockChannelSink = { onmessage: (message: SyncSnapshot) => void };
@@ -14,6 +22,18 @@ const native = vi.hoisted(() => ({
 		resolve: (saved: boolean) => void;
 		reject: (error: Error) => void;
 	}[],
+	formatTimestamps: vi.fn(
+		(
+			locale: string,
+			style: TimestampStyle,
+			timestamps: string[]
+		): ChatTimestampBatch | Promise<ChatTimestampBatch> => ({
+			format: { locale, style, time_zone_revision: 0 },
+			labels: timestamps.map((timestamp) =>
+				new Date(timestamp).toLocaleTimeString(locale, { timeStyle: style })
+			)
+		})
+	),
 	receive: undefined as ((frame: FeedFrame) => void) | undefined,
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		for (const [id, channel] of this.channels.get('app_settings') ?? []) {
@@ -37,6 +57,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 			subscriberId?: string;
 			channel?: MockChannelSink;
 			state?: { value: AppSettings; subscriberId?: string };
+			locale?: string;
+			style?: TimestampStyle;
+			timestamps?: string[];
 		}
 	) => {
 		if (command === 'subscribe_state' && args.name && args.channel) {
@@ -48,6 +71,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 		}
 		if (command === 'unsubscribe_state' && args.name && args.subscriberId) {
 			return native.channels.get(args.name)?.delete(args.subscriberId) ?? false;
+		}
+		if (command === 'format_chat_timestamps') {
+			return native.formatTimestamps(args.locale!, args.style!, args.timestamps!);
 		}
 		if (command !== 'update_state' || !args.state) throw new Error(`Unexpected command ${command}`);
 		const value = structuredClone(args.state.value);
@@ -79,13 +105,8 @@ vi.mock('$lib/chat/feed', () => ({
 		};
 	}
 }));
-vi.mock('$lib/settings', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/settings')>();
-	return { ...actual, formatTimestamp: vi.fn(actual.formatTimestamp) };
-});
-
 import ChatRoute from '../../../src/routes/app/chat/[id]/+page.svelte';
-import { DEFAULT_APP_SETTINGS, formatTimestamp } from '$lib/settings';
+import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 import { settingsState, updateAppSettings } from '$lib/stores/settings.svelte';
 
 let component: ReturnType<typeof mount> | undefined;
@@ -99,6 +120,9 @@ function message(index: number): ChatEntry {
 		index,
 		channel_sequence: index,
 		ts: '2026-10-25T16:15:00Z',
+		formatted_time: new Date('2026-10-25T16:15:00Z').toLocaleTimeString('en-US', {
+			timeStyle: 'short'
+		}),
 		broadcaster_user_id: '1',
 		broadcaster_user_name: 'Timestamps',
 		broadcaster_user_login: 'timestamps',
@@ -123,8 +147,8 @@ async function flushUi() {
 }
 
 function expectCalls(count: number) {
-	expect(formatTimestamp).toHaveBeenCalledTimes(count);
-	vi.mocked(formatTimestamp).mockClear();
+	expect(native.formatTimestamps).toHaveBeenCalledTimes(count);
+	native.formatTimestamps.mockClear();
 }
 
 function cells() {
@@ -139,7 +163,17 @@ function expectedText(ts = messages[0].ts) {
 }
 
 async function resetMessages() {
-	native.receive!({ cursor: 500, event: { type: 'reset', messages: structuredClone(messages) } });
+	native.receive!({
+		cursor: 500,
+		timestamp_format: initialFormat,
+		event: {
+			type: 'reset',
+			messages: messages.map((message) => ({
+				...message,
+				formatted_time: expectedText(message.ts)
+			}))
+		}
+	});
 	await flushUi();
 }
 
@@ -173,11 +207,15 @@ beforeEach(async () => {
 	messages = Array.from({ length: 500 }, (_, index) => message(index + 1));
 	native.receive!({
 		cursor: 500,
+		timestamp_format: initialFormat,
 		event: { type: 'snapshot', messages: structuredClone(messages) }
 	});
 	await flushUi();
-	expect(cells()).toHaveLength(500);
-	expectCalls(500);
+	for (let pass = 0; pass < 10 && cells().length < messages.length; pass++) {
+		await vi.advanceTimersByTimeAsync(100);
+	}
+	expect(cells()).toHaveLength(messages.length);
+	expectCalls(0);
 });
 
 afterEach(async () => {
@@ -188,18 +226,19 @@ afterEach(async () => {
 	if (component) await unmount(component);
 	component = undefined;
 	document.body.replaceChildren();
-	vi.mocked(formatTimestamp).mockClear();
+	native.formatTimestamps.mockClear();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
 
-describe('chat timestamp formatting volume', () => {
-	it('formats notice timestamps once and applies alignment without reformatting retained rows', async () => {
+describe('native chat timestamp labels', () => {
+	it('uses the native notice label and updates alignment without a formatting request', async () => {
 		const notice = {
 			kind: 'system' as const,
 			index: 501,
 			ts: messages[0].ts,
+			formatted_time: 'Native notice timestamp',
 			message_id: 'notice',
 			broadcaster_user_id: '1',
 			broadcaster_user_login: 'timestamps',
@@ -209,10 +248,10 @@ describe('chat timestamp formatting volume', () => {
 		};
 		native.receive!({ cursor: 501, event: { type: 'message', message: notice } });
 		await flushUi();
-		expectCalls(1);
+		expectCalls(0);
 		const row = document.querySelector('[data-chat-system-message]')!;
 		expect(row.classList.contains('text-center')).toBe(false);
-		expect(row.querySelector('span')?.textContent).toBe(expectedText());
+		expect(row.querySelector('span')?.textContent).toBe('Native notice timestamp');
 		const center = updateAppSettings({ chat: { center_system_messages: true } });
 		await flushUi();
 		expectCalls(0);
@@ -266,11 +305,11 @@ describe('chat timestamp formatting volume', () => {
 	});
 
 	it.each([{ timestamp_locale: 'en-GB' }, { timestamp_style: 'long' as const }])(
-		'reformats once per cell for %j and never again on acknowledgement',
+		'requests one native batch for %j and none on acknowledgement',
 		async (chat) => {
 			const edit = updateAppSettings({ chat });
 			await flushUi();
-			expectCalls(500);
+			expectCalls(1);
 			expect(cells().every((cell) => cell.textContent === expectedText())).toBe(true);
 			await acknowledge(0);
 			expect(await edit).toBe(true);
@@ -284,13 +323,13 @@ describe('chat timestamp formatting volume', () => {
 			const original = cells()[0].textContent;
 			const edit = updateAppSettings({ chat: { timestamp_style: 'long' } });
 			await flushUi();
-			expectCalls(500);
+			expectCalls(1);
 			expect(cells()[0].textContent).toBe(expectedText());
 			if (failure === 'false') native.requests[0].resolve(false);
 			else native.requests[0].reject(new Error('Native save failed'));
 			await flushUi();
 			expect(await edit).toBe(false);
-			expectCalls(500);
+			expectCalls(1);
 			expect(cells().every((cell) => cell.textContent === original)).toBe(true);
 			native.emit(native.requests[0].value);
 			await flushUi();
@@ -302,11 +341,11 @@ describe('chat timestamp formatting volume', () => {
 	it('retains a newer timestamp edit when an earlier save fails and ignores stale echoes', async () => {
 		const earlier = updateAppSettings({ chat: { timestamp_locale: 'en-GB' } });
 		await flushUi();
-		expectCalls(500);
+		expectCalls(1);
 		const previousText = cells()[0].textContent;
 		const later = updateAppSettings({ chat: { timestamp_locale: 'de-DE' } });
 		await flushUi();
-		expectCalls(500);
+		expectCalls(1);
 		expect(cells()[0].textContent).toBe(previousText);
 		expect(native.requests).toHaveLength(1);
 		const previousCells = cells();
@@ -331,7 +370,7 @@ describe('chat timestamp formatting volume', () => {
 		expectCalls(0);
 		const locale = updateAppSettings({ chat: { timestamp_locale: 'en-GB' } });
 		await flushUi();
-		expectCalls(500);
+		expectCalls(1);
 		await acknowledge(0);
 		expect(await theme).toBe(true);
 		expectCalls(0);
@@ -341,17 +380,40 @@ describe('chat timestamp formatting volume', () => {
 		expectCalls(0);
 	});
 
-	it('only reformats changed timestamps when retained messages are replaced', async () => {
+	it('ignores an older native timestamp reply after the effective preference changes', async () => {
+		const delayed = Promise.withResolvers<ChatTimestampBatch>();
+		native.formatTimestamps.mockReturnValueOnce(delayed.promise);
+		const older = updateAppSettings({ chat: { timestamp_locale: 'en-GB' } });
+		await flushUi();
+		expectCalls(1);
+		const newer = updateAppSettings({ chat: { timestamp_style: 'long' } });
+		await flushUi();
+
+		delayed.resolve({
+			format: { locale: 'en-GB', style: 'short', time_zone_revision: 0 },
+			labels: ['Stale label']
+		});
+		await flushUi();
+		expectCalls(1);
+		expect(cells().every((cell) => cell.textContent === expectedText())).toBe(true);
+		await acknowledge(0);
+		expect(await older).toBe(true);
+		await acknowledge(1);
+		expect(await newer).toBe(true);
+		expectCalls(0);
+	});
+
+	it('uses labels from replacement snapshots without a batch request', async () => {
 		await resetMessages();
 		expectCalls(0);
 		messages[0].ts = '2026-10-25T16:16:00Z';
 		await resetMessages();
-		expectCalls(1);
+		expectCalls(0);
 		expect(cells()[0].textContent).toBe(expectedText());
 		const previousText = cells()[0].textContent;
 		messages[0].ts = '2026-10-25T16:16:01Z';
 		await resetMessages();
-		expectCalls(1);
+		expectCalls(0);
 		expect(cells()[0].textContent).toBe(previousText);
 		const theme = updateAppSettings({ appearance: { theme: 'light' } });
 		await flushUi();
@@ -361,11 +423,11 @@ describe('chat timestamp formatting volume', () => {
 		expectCalls(0);
 	});
 
-	it('formats new messages once and does not reformat retained messages on removal', async () => {
+	it('uses labels for live messages and retains them after a reset', async () => {
 		const next = message(501);
 		native.receive!({ cursor: 501, event: { type: 'message', message: next } });
 		await flushUi();
-		expectCalls(1);
+		expectCalls(0);
 		expect(cells()).toHaveLength(501);
 		messages = [...messages.slice(1), next];
 		await resetMessages();
@@ -373,10 +435,10 @@ describe('chat timestamp formatting volume', () => {
 		expect(cells()).toHaveLength(500);
 	});
 
-	it('formats a new translation placeholder once and keeps existing cells stable', async () => {
+	it('reuses the native label for the translation placeholder', async () => {
 		native.receive!({ cursor: 501, event: { type: 'message', message: message(501) } });
 		await flushUi();
-		expectCalls(1);
+		expectCalls(0);
 		const visible = cells().at(-1)!;
 		const translation = { source_language: 'rus', target_language: 'eng', translated_text: 'Hi' };
 		const translate = async (translated_text: string) => {
@@ -390,7 +452,7 @@ describe('chat timestamp formatting volume', () => {
 			await flushUi();
 		};
 		await translate('Hi');
-		expectCalls(1);
+		expectCalls(0);
 		const placeholder = cells().at(-1)!;
 		expect(cells().at(-2)).toBe(visible);
 		expect(visible.hasAttribute('aria-hidden')).toBe(false);
@@ -401,7 +463,7 @@ describe('chat timestamp formatting volume', () => {
 		expectCalls(0);
 		const style = updateAppSettings({ chat: { timestamp_style: 'long' } });
 		await flushUi();
-		expectCalls(502);
+		expectCalls(1);
 		expect(visible.textContent).toBe(expectedText());
 		expect(placeholder.textContent).toBe(visible.textContent);
 		await acknowledge(0);
@@ -425,7 +487,7 @@ describe('chat timestamp formatting volume', () => {
 		expectCalls(0);
 		const show = updateAppSettings({ chat: { show_timestamps: true } });
 		await flushUi();
-		expectCalls(500);
+		expectCalls(1);
 		expect(cells().every((cell) => cell.textContent === expectedText())).toBe(true);
 		await acknowledge(2);
 		expect(await show).toBe(true);

@@ -38,7 +38,7 @@
 	{:else}
 		<img
 			class="inline max-w-none"
-			style="height: {renderSizePx}px;"
+			style="height: {renderSizePx}px; min-width: {renderSizePx}px;"
 			src={badge_ref.badge.image_url_4x}
 			alt={badge_ref.badge.description}
 		/>

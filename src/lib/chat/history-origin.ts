@@ -2,9 +2,9 @@ const MAX_SPACER_PX = 10;
 const PHYSICAL_PRECISION = 10_000;
 const PHYSICAL_ROUNDING_BIAS = 1 / PHYSICAL_PRECISION;
 
-export function getHistoryOriginSpacer(
+function getOriginSpacerForDelta(
 	currentHeightPx: number,
-	removedHeightsPx: readonly number[],
+	deltaHeightPx: number,
 	devicePixelRatio: number
 ): number {
 	if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0) return 0;
@@ -17,17 +17,34 @@ export function getHistoryOriginSpacer(
 		)
 			continue;
 
-		const removedHeightPx = removedHeightsPx.reduce((sum, height) => sum + height, 0);
-		const physicalHeight = (currentHeightPx + removedHeightPx) * devicePixelRatio;
+		const physicalHeight = (currentHeightPx + deltaHeightPx) * devicePixelRatio;
+		const wrapped = ((physicalHeight % physicalPeriod) + physicalPeriod) % physicalPeriod;
 		const remainder =
-			(Math.round((physicalHeight % physicalPeriod) * PHYSICAL_PRECISION) / PHYSICAL_PRECISION) %
-			physicalPeriod;
+			(Math.round(wrapped * PHYSICAL_PRECISION) / PHYSICAL_PRECISION) % physicalPeriod;
 
 		// Keep layout quantization from rounding an exact remainder down.
 		return remainder === 0 ? 0 : (remainder + PHYSICAL_ROUNDING_BIAS) / devicePixelRatio;
 	}
 
 	return 0;
+}
+
+export function getHistoryOriginSpacer(
+	currentHeightPx: number,
+	removedHeightsPx: readonly number[],
+	devicePixelRatio: number
+): number {
+	const removedHeightPx = removedHeightsPx.reduce((sum, height) => sum + height, 0);
+	return getOriginSpacerForDelta(currentHeightPx, removedHeightPx, devicePixelRatio);
+}
+
+export function getPrependHistoryOriginSpacer(
+	currentHeightPx: number,
+	addedHeightPx: number,
+	devicePixelRatio: number
+): number {
+	if (!Number.isFinite(addedHeightPx) || addedHeightPx <= 0) return currentHeightPx;
+	return getOriginSpacerForDelta(currentHeightPx, -addedHeightPx, devicePixelRatio);
 }
 
 export function measureHistoryOriginSpacer(
