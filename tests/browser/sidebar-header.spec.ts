@@ -846,3 +846,111 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 	);
 	assertAligned(await measureAlignment('/app/chat/alpha'), 'reduced motion instant alignment');
 });
+
+test('sidebar rail stays within panel bounds and compositor layer without overhanging main', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	const layerSession = await page.context().newCDPSession(page);
+	let latestLayers: Array<{
+		layerId: string;
+		width: number;
+		height: number;
+		drawsContent: boolean;
+		backendNodeId?: number;
+	}> = [];
+	layerSession.on('LayerTree.layerTreeDidChange', (event) => {
+		if (event.layers) latestLayers = event.layers;
+	});
+
+	try {
+		await app.viewport(1200, 600);
+		await page.goto('/?harness=sidebar-header&open=false', { waitUntil: 'domcontentloaded' });
+		await waitFor('!!document.querySelector("[data-sidebar=rail]")');
+		await app.waitForAnimations(
+			'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search]'
+		);
+		await layerSession.send('Page.enable');
+		await layerSession.send('DOM.enable');
+		await layerSession.send('LayerTree.enable');
+
+		const measureBounds = async () =>
+			evaluate<{
+				panel: { left: number; right: number; width: number };
+				rail: { left: number; right: number; width: number };
+			}>(`(() => {
+				const p = document.querySelector('[data-sidebar="panel"]').getBoundingClientRect();
+				const r = document.querySelector('[data-sidebar="rail"]').getBoundingClientRect();
+				return {
+					panel: { left: p.left, right: p.right, width: p.width },
+					rail: { left: r.left, right: r.right, width: r.width }
+				};
+			})()`);
+
+		const panelLayerWidth = async () => {
+			await evaluate(`(() => {
+				const panel = document.querySelector('[data-sidebar="panel"]');
+				panel.style.willChange = 'transform';
+			})()`);
+			await evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+			const doc = await layerSession.send('DOM.getDocument', { depth: -1 });
+			const { nodeId } = await layerSession.send('DOM.querySelector', {
+				nodeId: doc.root.nodeId,
+				selector: '[data-sidebar="panel"]'
+			});
+			const { node } = await layerSession.send('DOM.describeNode', { nodeId });
+			const panelLayer = latestLayers.find(
+				(layer) => layer.backendNodeId === node.backendNodeId && layer.drawsContent
+			);
+			await evaluate(`(() => {
+				const panel = document.querySelector('[data-sidebar="panel"]');
+				panel.style.willChange = '';
+			})()`);
+			return panelLayer?.width ?? null;
+		};
+
+		const collapsed = await measureBounds();
+		assert.equal(collapsed.panel.width, 48, 'collapsed panel width');
+		assert(collapsed.rail.width > 0, 'collapsed rail is interactive');
+		assert(
+			collapsed.rail.left >= collapsed.panel.left && collapsed.rail.right <= collapsed.panel.right,
+			`collapsed rail (${collapsed.rail.left}..${collapsed.rail.right}) stays within panel (${collapsed.panel.left}..${collapsed.panel.right})`
+		);
+		assert.equal(
+			await panelLayerWidth(),
+			collapsed.panel.width,
+			'collapsed panel compositor layer does not overhang main'
+		);
+
+		// Hover and click the rail to expand, then verify expanded bounds and layer width.
+		await page.mouse.move(collapsed.rail.left + collapsed.rail.width / 2, 200);
+		await evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+		assert.equal(
+			await panelLayerWidth(),
+			collapsed.panel.width,
+			'hovered collapsed panel compositor layer does not overhang main'
+		);
+
+		await page.locator('[data-sidebar="rail"]').click();
+		await waitFor(
+			'document.querySelector("[data-collapsible]")?.getAttribute("data-state") === "expanded"'
+		);
+		await app.waitForAnimations(
+			'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search], [data-sidebar="rail"]'
+		);
+
+		const expanded = await measureBounds();
+		assert.equal(expanded.panel.width, 256, 'expanded panel width');
+		assert(
+			expanded.rail.left >= expanded.panel.left && expanded.rail.right <= expanded.panel.right,
+			`expanded rail (${expanded.rail.left}..${expanded.rail.right}) stays within panel (${expanded.panel.left}..${expanded.panel.right})`
+		);
+		assert.equal(
+			await panelLayerWidth(),
+			expanded.panel.width,
+			'expanded panel compositor layer does not overhang main'
+		);
+	} finally {
+		await layerSession.detach().catch(() => {});
+	}
+});
