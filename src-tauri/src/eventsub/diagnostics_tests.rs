@@ -190,7 +190,7 @@ fn skipped_frames_do_not_prevent_later_chat_delivery_or_control_handling() {
     assert!(process_frame(&valid, &sender, settings).unwrap().is_none());
     assert!(matches!(
         receiver.try_recv().unwrap(),
-        EventSubMessage::Notification(_)
+        EventSubMessage::Chat(_)
     ));
     for kind in ["session_keepalive", "session_welcome", "session_reconnect"] {
         let frame = json!({

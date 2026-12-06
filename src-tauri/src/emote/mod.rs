@@ -39,37 +39,6 @@ pub struct Emote {
     pub scope: String,
 }
 
-impl Emote {
-    pub fn from_emote_fragment(
-        name: String,
-        value: &twitch_api::eventsub::channel::chat::Emote,
-        scope: String,
-    ) -> Self {
-        let id = value.id.to_string();
-        let format: Vec<String> = value.format.iter().map(|v| v.to_string()).collect();
-        let fmt = format
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "static".to_string());
-        let url = format!(
-            "https://static-cdn.jtvnw.net/emoticons/v2/{}/{}/dark/3.0",
-            id, fmt
-        );
-        Emote {
-            id,
-            name: name.clone(),
-            emote_set_id: value.emote_set_id.to_string(),
-            format,
-            theme_mode: vec!["light".to_string(), "dark".to_string()],
-            scale: vec!["1.0".to_string(), "2.0".to_string(), "3.0".to_string()],
-            url,
-            provider: "Twitch".to_string(),
-            scope,
-            ..Default::default()
-        }
-    }
-}
-
 impl From<&twitch_api::helix::chat::UserEmote> for Emote {
     fn from(value: &twitch_api::helix::chat::UserEmote) -> Self {
         let id = value.id.to_string();

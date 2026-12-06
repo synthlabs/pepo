@@ -703,32 +703,37 @@ fn repository_returns_canonical_sequence_keyed_by_broadcaster_and_resets_on_clea
     let mut original = message("a", 0);
     original.channel_sequence = 999;
     let accepted = repository
-        .insert(ChatTimelineEntry::Chat(original.clone()))
+        .insert(
+            ProviderId::TWITCH,
+            ChatTimelineEntry::Chat(original.clone()),
+        )
         .unwrap();
     assert_eq!(accepted.as_chat().unwrap().channel_sequence, 0);
     assert_eq!(
-        repository.history("a")[0]
+        repository.history(ProviderId::TWITCH, "a")[0]
             .as_chat()
             .unwrap()
             .channel_sequence,
         accepted.as_chat().unwrap().channel_sequence
     );
     assert!(repository
-        .insert(ChatTimelineEntry::Chat(original))
+        .insert(ProviderId::TWITCH, ChatTimelineEntry::Chat(original))
         .is_none());
     let mut renamed = message("a", 1);
     renamed.broadcaster_user_login = "renamed".into();
-    let accepted = repository.insert(ChatTimelineEntry::Chat(renamed)).unwrap();
+    let accepted = repository
+        .insert(ProviderId::TWITCH, ChatTimelineEntry::Chat(renamed))
+        .unwrap();
     assert_eq!(accepted.as_chat().unwrap().channel_sequence, 1);
     assert_eq!(
-        repository.history("renamed")[0]
+        repository.history(ProviderId::TWITCH, "renamed")[0]
             .as_chat()
             .unwrap()
             .channel_sequence,
         1
     );
     assert_eq!(
-        repository.history("a")[0]
+        repository.history(ProviderId::TWITCH, "a")[0]
             .as_chat()
             .unwrap()
             .channel_sequence,
@@ -737,7 +742,7 @@ fn repository_returns_canonical_sequence_keyed_by_broadcaster_and_resets_on_clea
     repository.clear();
     assert_eq!(
         repository
-            .insert(ChatTimelineEntry::Chat(message("a", 2)))
+            .insert(ProviderId::TWITCH, ChatTimelineEntry::Chat(message("a", 2)))
             .unwrap()
             .as_chat()
             .unwrap()

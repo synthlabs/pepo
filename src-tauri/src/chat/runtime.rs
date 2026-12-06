@@ -1,3 +1,4 @@
+use super::ingress::ChatIngress;
 use super::timeline::SystemMessageInput;
 use super::{
     admission::{AdmissionAction, AdmissionCoordinator},
@@ -449,9 +450,9 @@ pub(super) fn admission_action(
     (action, eligible, pending)
 }
 
-pub fn start(app: AppHandle, engine: Arc<ChatEngine>) {
+pub(crate) fn start(app: AppHandle, engine: Arc<ChatEngine>, ingress: ChatIngress) {
     let registry_app = app.clone();
-    let notice_tasks = super::notices::runtime::start(&app, engine.clone());
+    let notice_tasks = super::notices::runtime::start(&app, engine.clone(), ingress);
     let translation_task =
         tauri::async_runtime::spawn(super::translation::run(engine.clone(), app.translation()));
     let metrics_task = tauri::async_runtime::spawn(run_diagnostics(engine.clone()));

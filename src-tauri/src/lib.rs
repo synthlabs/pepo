@@ -1470,20 +1470,29 @@ async fn login(
         .await;
     emote_manager.schedule(&app_handle, &chat_engine, None);
 
+    let chat_ingress = chat::ingress::ChatIngress::new(
+        &chat_engine,
+        chat::ingress::ProviderId::TWITCH,
+        eventsub::ingress::TwitchIngressContext {
+            settings: state_syncer.inner().clone(),
+            manager: eventsub_manager.clone(),
+            badges: badge_manager,
+            emotes: emote_manager,
+            recipient: chat::notifications::MentionRecipient {
+                user_id: user_token.user_id.clone(),
+                login: user_token.login.clone(),
+            },
+        },
+    );
+
     // EventSub connection + message processing thread
     {
         let eventsub_manager = eventsub_manager.clone();
         let client = client.clone();
         let token_manager = token_manager.clone();
         let app_ref = app_handle.clone();
-        let badge_manager_ref = badge_manager.clone();
         let chat_engine_ref = chat_engine.clone();
-        let mention_recipient = chat::notifications::MentionRecipient {
-            user_id: user_token.user_id.clone(),
-            login: user_token.login.clone(),
-        };
-        let emote_manager_ref = emote_manager.clone();
-        let state_syncer_ref = state_syncer.inner().clone();
+        let ingress = chat_ingress.clone();
         let eventsub_settings_reader = make_eventsub_settings_reader(state_syncer.inner().clone());
 
         {
@@ -1513,8 +1522,6 @@ async fn login(
         }
 
         std::thread::spawn(move || {
-            use twitch_api::eventsub::{Message as M, Payload as P};
-
             for msg in events {
                 if !chat_engine_ref.active() {
                     break;
@@ -1528,46 +1535,17 @@ async fn login(
                         ));
                         break;
                     }
-                    eventsub::EventSubMessage::Notification(notification) => {
-                        if let Some(event) =
-                            chat::moderation::ModerationEvent::from_notification(&notification)
-                        {
-                            chat_engine_ref.moderate(event);
-                            continue;
-                        }
-                        match notification.event {
-                            twitch_api::eventsub::Event::ChannelChatMessageV1(P {
-                                message: M::Notification(chat_message),
-                                ..
-                            }) => {
-                                let settings = app_settings(&state_syncer_ref);
-                                let (mut channel_msg, non_prose_ranges) =
-                                    types::ChannelMessage::from_eventsub(
-                                        chat_message.clone(),
-                                        notification.ts.to_string(),
-                                        badge_manager_ref.clone(),
-                                        emote_manager_ref.clone(),
-                                        settings.emotes,
-                                    );
-                                if let Some(message_type) = notification.message_type_override {
-                                    channel_msg.message_type = message_type;
-                                }
-                                let alert = chat::notifications::ingest_live_message(
-                                    &chat_engine_ref,
-                                    channel_msg,
-                                    &non_prose_ranges,
-                                    &mention_recipient,
-                                    &settings.chat,
-                                    |login| eventsub_manager.is_joined(login),
-                                );
-                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                                if let Some(alert) = alert.filter(|_| chat_engine_ref.active()) {
-                                    alert.show(&app_ref, &chat_engine_ref);
-                                }
-                                #[cfg(any(target_os = "android", target_os = "ios"))]
-                                drop(alert);
+                    eventsub::EventSubMessage::Chat(event) => {
+                        let outcome = ingress.submit(event);
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        if let chat::ingress::IngestOutcome::Accepted(Some(alert)) = outcome {
+                            if chat_engine_ref.active() {
+                                alert.show(&app_ref, &chat_engine_ref);
                             }
-                            _ => debug!("event notification: {:?}", notification.event),
+                        }
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        if let chat::ingress::IngestOutcome::Accepted(alert) = outcome {
+                            drop(alert);
                         }
                     }
                 }
@@ -1575,7 +1553,7 @@ async fn login(
         });
     }
 
-    chat::runtime::start(app_handle.clone(), chat_engine.clone());
+    chat::runtime::start(app_handle.clone(), chat_engine.clone(), chat_ingress);
     {
         let app = app_handle.clone();
         let engine = Arc::downgrade(&chat_engine);

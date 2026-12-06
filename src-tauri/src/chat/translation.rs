@@ -1,4 +1,4 @@
-use super::{ChatEngine, EngineState};
+use super::{ingress::RoomRoute, ChatEngine, EngineState};
 use crate::types::{
     translation_input_from_fragments, ChannelMessage, ChannelMessageTranslation,
     ChannelMessageTranslationUpdate, ChatDetectionPolicy, TranslationQueuePolicy,
@@ -19,7 +19,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 struct Job {
     id: u64,
-    login: String,
+    room: RoomRoute,
     message_id: String,
     index: u64,
     live: bool,
@@ -39,7 +39,7 @@ struct Flight {
 #[derive(Default)]
 pub(super) struct Coordinator {
     settings: TranslationSettings,
-    rooms: HashMap<String, Room>,
+    rooms: HashMap<RoomRoute, Room>,
     waiting: VecDeque<Job>,
     running: HashMap<u64, Flight>,
     history_exclusions: HashSet<u64>,
@@ -63,22 +63,20 @@ impl Coordinator {
         }
     }
 
-    pub(super) fn open(&mut self, login: &str, cursor: u64) {
+    pub(super) fn open(&mut self, room: RoomRoute, cursor: u64) {
         let before = if self.settings.enabled && self.settings.translate_history {
             cursor + 1
         } else {
             0
         };
-        self.rooms
-            .entry(login.into())
-            .or_insert(Room { after: 0, before });
+        self.rooms.entry(room).or_insert(Room { after: 0, before });
     }
 
-    pub(super) fn close(&mut self, login: &str) {
-        self.rooms.remove(login);
-        self.waiting.retain(|job| job.login != login);
+    pub(super) fn close(&mut self, room: &RoomRoute) {
+        self.rooms.remove(room);
+        self.waiting.retain(|job| &job.room != room);
         self.running.retain(|_, flight| {
-            if flight.job.login == login {
+            if &flight.job.room == room {
                 flight.cancel.send_replace(true);
                 false
             } else {
@@ -121,19 +119,18 @@ impl Coordinator {
         self.waiting.len() + self.running.len()
     }
 
-    fn contains(&self, login: &str, id: &str) -> bool {
+    fn contains(&self, room: &RoomRoute, id: &str) -> bool {
         self.waiting
             .iter()
             .chain(self.running.values().map(|f| &f.job))
-            .any(|job| job.login == login && job.message_id == id)
+            .any(|job| &job.room == room && job.message_id == id)
     }
 
-    pub(super) fn admit(&mut self, message: &ChannelMessage, live: bool) {
-        let login = message.broadcaster_user_login.to_lowercase();
+    pub(super) fn admit(&mut self, room: &RoomRoute, message: &ChannelMessage, live: bool) {
         if !self.settings.enabled
-            || !self.rooms.contains_key(&login)
+            || !self.rooms.contains_key(room)
             || message.translation.is_some()
-            || self.contains(&login, &message.message_id)
+            || self.contains(room, &message.message_id)
         {
             return;
         }
@@ -164,7 +161,7 @@ impl Coordinator {
         };
         self.waiting.push_back(Job {
             id: self.next_id,
-            login,
+            room: room.clone(),
             message_id: message.message_id.clone(),
             index: message.index,
             live,
@@ -222,31 +219,32 @@ impl EngineState {
         let newest = coordinator.settings.queue_policy == TranslationQueuePolicy::NewestFirst;
         let limit = coordinator.settings.queue_capacity - coordinator.unfinished()
             + coordinator.history_exclusions.len();
-        for (login, room) in &coordinator.rooms {
+        for (route, room) in &coordinator.rooms {
             if room.before > room.after + 1 {
-                candidates.extend(self.repository.translation_candidates(
-                    login,
+                let messages = self.repository.translation_candidates(
+                    route.provider,
+                    &route.login,
                     room.after,
                     room.before,
                     newest,
                     limit,
-                ));
+                );
+                candidates.extend(messages.into_iter().map(|message| (route.clone(), message)));
             }
         }
-        candidates.sort_unstable_by_key(|message| message.index);
+        candidates.sort_unstable_by_key(|(_, message)| message.index);
         if newest {
             candidates.reverse();
         }
         let mut exhausted = true;
-        for message in candidates {
-            let login = message.broadcaster_user_login.to_lowercase();
-            let room = coordinator.rooms.get_mut(&login).unwrap();
+        for (route, message) in candidates {
+            let room = coordinator.rooms.get_mut(&route).unwrap();
             match coordinator.settings.queue_policy {
                 TranslationQueuePolicy::NewestFirst => room.before = message.index,
                 TranslationQueuePolicy::OldestFirst => room.after = message.index,
             }
             if !coordinator.history_exclusions.remove(&message.index) {
-                coordinator.admit(&message, false);
+                coordinator.admit(&route, &message, false);
             }
             if coordinator.unfinished() >= coordinator.settings.queue_capacity {
                 exhausted = false;
@@ -282,7 +280,7 @@ impl ChatEngine {
         match result {
             Ok(TranslationOutcome::Translated(translation)) => {
                 state.apply_translation(
-                    &flight.job.login,
+                    &flight.job.room,
                     ChannelMessageTranslationUpdate {
                         message_id: flight.job.message_id,
                         translation: ChannelMessageTranslation {

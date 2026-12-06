@@ -489,11 +489,7 @@ mod tests {
         assert!(!engine.insert(duplicate));
         assert!(foreground.poll().is_empty());
         assert_eq!(
-            engine
-                .state
-                .lock()
-                .unwrap()
-                .users
+            engine.state.lock().unwrap().users[&crate::chat::ProviderId::TWITCH]
                 .by_login("maya")
                 .unwrap()
                 .color
@@ -523,7 +519,7 @@ mod tests {
         assert_eq!(mention.user_id.as_deref(), Some("maya"));
         assert_eq!(mention.display_name.as_deref(), Some("마야"));
         engine.shutdown();
-        assert!(engine.state.lock().unwrap().users.users.is_empty());
+        assert!(engine.state.lock().unwrap().users.is_empty());
     }
 
     #[test]

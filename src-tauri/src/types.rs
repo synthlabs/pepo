@@ -4,12 +4,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use twitch_oauth2::TwitchToken;
 
-use crate::{
-    badgemanager::{Badge, BadgeManager},
-    emote::{cache::EmoteCacheTrait, Emote},
-    emotemanager::EmoteManager,
-    message,
-};
+use crate::{badgemanager::Badge, message};
 
 pub const APP_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
@@ -991,32 +986,6 @@ pub enum ChannelMessageType {
     PowerUpsMessageEffect,
 }
 
-impl From<twitch_api::eventsub::channel::chat::message::MessageType> for ChannelMessageType {
-    fn from(item: twitch_api::eventsub::channel::chat::message::MessageType) -> Self {
-        match item {
-            twitch_api::eventsub::channel::chat::message::MessageType::Text => {
-                ChannelMessageType::Text
-            }
-            twitch_api::eventsub::channel::chat::message::MessageType::ChannelPointsHighlighted => {
-                ChannelMessageType::ChannelPointsHighlighted
-            }
-            twitch_api::eventsub::channel::chat::message::MessageType::ChannelPointsSubOnly => {
-                ChannelMessageType::ChannelPointsSubOnly
-            }
-            twitch_api::eventsub::channel::chat::message::MessageType::UserIntro => {
-                ChannelMessageType::UserIntro
-            }
-            twitch_api::eventsub::channel::chat::message::MessageType::PowerUpsGigantifiedEmote => {
-                ChannelMessageType::PowerUpsGigantifiedEmote
-            }
-            twitch_api::eventsub::channel::chat::message::MessageType::PowerUpsMessageEffect => {
-                ChannelMessageType::PowerUpsMessageEffect
-            }
-            _ => ChannelMessageType::Unknown,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, specta::Type, PartialEq, Eq)]
 pub struct ChannelMessageTranslation {
     pub source_language: String,
@@ -1073,106 +1042,6 @@ pub struct ChannelMessage {
     pub index: u64,
     // Repository-assigned message position within this broadcaster.
     pub channel_sequence: u64,
-}
-
-impl ChannelMessage {
-    pub(crate) fn from_eventsub(
-        value: twitch_api::eventsub::channel::ChannelChatMessageV1Payload,
-        ts: String,
-        bm: BadgeManager,
-        em: EmoteManager,
-        emote_settings: EmoteSettings,
-    ) -> (Self, Vec<std::ops::Range<usize>>) {
-        let bm_ref = bm.clone();
-        let emote_settings = emote_settings.normalized();
-        let broadcaster_id = value.broadcaster_user_id.to_string();
-        let broadcaster_login = value.broadcaster_user_login.to_string();
-        let message_id = value.message_id.to_string();
-        let message_text = value.message.text.clone();
-        let emote_cache = em.get_emote_cache(broadcaster_id.clone(), &emote_settings);
-
-        if emote_settings.provider_enabled(EmoteProviderId::Twitch) {
-            let _: Vec<_> = value
-                .message
-                .fragments
-                .iter()
-                .map(|f| {
-                    if let twitch_api::eventsub::channel::chat::Fragment::Emote { text, emote } = f
-                    {
-                        if !emote_cache.has_emote(text.to_string()) {
-                            let scope = em
-                                .resolve_user_name(emote.owner_id.as_ref())
-                                .unwrap_or_else(|| "Channel".to_string());
-                            em.insert_twitch_fragment_emote(
-                                broadcaster_id.clone(),
-                                text.to_string(),
-                                Emote::from_emote_fragment(text.to_string(), emote, scope),
-                                &emote_settings,
-                            );
-                        }
-                    }
-                })
-                .collect();
-        }
-
-        let parsed =
-            message::Parser::parse_message(&message_text, &value.message.fragments, &emote_cache);
-
-        let message = ChannelMessage {
-            ts,
-            formatted_time: String::new(),
-            timestamp_generation: 0,
-            broadcaster_user_id: value.broadcaster_user_id.to_string(),
-            broadcaster_user_name: value.broadcaster_user_name.to_string(),
-            broadcaster_user_login: broadcaster_login,
-            chatter_user_id: value.chatter_user_id.to_string(),
-            chatter_user_name: value.chatter_user_name.to_string(),
-            chatter_user_login: value.chatter_user_login.to_string(),
-            message_id,
-            text: message_text,
-            message_type: value.message_type.into(),
-            color: value.color.to_string(),
-            translation: None,
-            index: 0,
-            channel_sequence: 0,
-            badges: value
-                .badges
-                .iter()
-                .map(|v| {
-                    let bm_ref = bm_ref.clone();
-                    let badge = match tauri::async_runtime::block_on(
-                        bm_ref.get(v.set_id.to_string(), value.broadcaster_user_id.to_string()),
-                    ) {
-                        Some(b_set) => b_set.version(v.id.to_string()),
-                        None => None,
-                    };
-
-                    badge_ref_or_fallback(
-                        v.set_id.to_string(),
-                        v.id.to_string(),
-                        v.info.clone(),
-                        badge,
-                    )
-                })
-                .collect(),
-            fragments: parsed.fragments,
-        };
-        (message, parsed.non_prose_ranges)
-    }
-}
-
-fn badge_ref_or_fallback(
-    set_id: String,
-    id: String,
-    info: String,
-    badge: Option<Badge>,
-) -> BadgeRef {
-    BadgeRef {
-        set_id,
-        id,
-        info,
-        badge: badge.unwrap_or_default(),
-    }
 }
 
 pub(crate) fn translation_input_from_fragments(fragments: &[message::Fragment]) -> Option<String> {
@@ -1261,7 +1130,7 @@ mod tests {
             }),
             message::Fragment::Emote(message::EmoteFragment {
                 index: 1,
-                emote: Emote {
+                emote: crate::emote::Emote {
                     name: "LUL".to_owned(),
                     ..Default::default()
                 },
@@ -1280,53 +1149,13 @@ mod tests {
         let input =
             translation_input_from_fragments(&[message::Fragment::Emote(message::EmoteFragment {
                 index: 0,
-                emote: Emote {
+                emote: crate::emote::Emote {
                     name: "LUL".to_owned(),
                     ..Default::default()
                 },
             })]);
 
         assert_eq!(input, None);
-    }
-
-    #[test]
-    fn badge_ref_uses_empty_badge_when_metadata_is_pending() {
-        let badge_ref = badge_ref_or_fallback(
-            "subscriber".to_owned(),
-            "12".to_owned(),
-            "12".to_owned(),
-            None,
-        );
-
-        assert_eq!(badge_ref.set_id, "subscriber");
-        assert_eq!(badge_ref.id, "12");
-        assert_eq!(badge_ref.info, "12");
-        assert!(badge_ref.badge.set_id.is_empty());
-        assert!(badge_ref.badge.id.is_empty());
-        assert!(badge_ref.badge.image_url_4x.is_empty());
-    }
-
-    #[test]
-    fn badge_ref_preserves_loaded_badge_metadata() {
-        let badge_ref = badge_ref_or_fallback(
-            "subscriber".to_owned(),
-            "12".to_owned(),
-            "12".to_owned(),
-            Some(Badge {
-                set_id: "subscriber".to_owned(),
-                id: "12".to_owned(),
-                image_url_4x: "https://example.com/sub.png".to_owned(),
-                title: "Subscriber".to_owned(),
-                ..Default::default()
-            }),
-        );
-
-        assert_eq!(badge_ref.set_id, "subscriber");
-        assert_eq!(badge_ref.id, "12");
-        assert_eq!(badge_ref.badge.set_id, "subscriber");
-        assert_eq!(badge_ref.badge.id, "12");
-        assert_eq!(badge_ref.badge.image_url_4x, "https://example.com/sub.png");
-        assert_eq!(badge_ref.badge.title, "Subscriber");
     }
 
     #[test]

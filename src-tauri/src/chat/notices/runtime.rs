@@ -1,4 +1,5 @@
 use super::{irc::IrcNoticeProvider, NoticeProvider, NoticeSink, ProviderHealth, NOTICE_CAPACITY};
+use crate::chat::ingress::{ChatIngress, IncomingChatEvent};
 use crate::chat::ChatEngine;
 use crate::network::{Failure, NetworkRuntime};
 use std::sync::Arc;
@@ -6,18 +7,23 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, watch};
 
-pub async fn consume(engine: Arc<ChatEngine>, mut events: mpsc::Receiver<super::NoticeEvent>) {
+pub(super) async fn consume(
+    engine: Arc<ChatEngine>,
+    ingress: ChatIngress,
+    mut events: mpsc::Receiver<super::NoticeEvent>,
+) {
     while let Some(event) = events.recv().await {
         if !engine.active() {
             break;
         }
-        engine.insert_notice(event);
+        let _ = ingress.submit(IncomingChatEvent::Notice(event));
     }
 }
 
-pub fn start(
+pub(crate) fn start(
     app: &AppHandle,
     engine: Arc<ChatEngine>,
+    ingress: ChatIngress,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
     let settings_app = app.clone();
     let settings = Arc::new(move || {
@@ -29,7 +35,7 @@ pub fn start(
     let (sender, receiver) = mpsc::channel(NOTICE_CAPACITY);
     let sink = NoticeSink::new(sender, health.clone());
     let provider_task = tauri::async_runtime::spawn(provider.run(desired, sink, health));
-    let consumer_task = tauri::async_runtime::spawn(consume(engine.clone(), receiver));
+    let consumer_task = tauri::async_runtime::spawn(consume(engine.clone(), ingress, receiver));
     let app = app.clone();
     let health_task = tauri::async_runtime::spawn(async move {
         let mut seen_gaps = 0;

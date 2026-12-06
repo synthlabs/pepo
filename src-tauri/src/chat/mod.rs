@@ -1,4 +1,5 @@
 pub mod admission;
+pub(crate) mod ingress;
 pub mod membership;
 pub mod moderation;
 pub mod notices;
@@ -14,6 +15,8 @@ use crate::types::{
     ChannelMessage, ChannelMessageTranslationUpdate, ChatRoomInfo, ChatSettings, TimestampStyle,
 };
 use admission::{retry_delay, RoomFailure};
+pub use ingress::ProviderId;
+use ingress::{IngestOutcome, RoomRoute};
 use membership::Membership;
 use notifications::{DesktopMention, MentionNotification, SessionNotifications};
 use serde::{Deserialize, Serialize};
@@ -116,6 +119,7 @@ pub enum LeaseKind {
 }
 
 struct Subscriber {
+    provider: ProviderId,
     scope: FeedScope,
     queue: VecDeque<Arc<FeedFrame>>,
     in_flight: VecDeque<u64>,
@@ -127,6 +131,7 @@ pub struct RoomLease {
     pub request: ChatFeedRequest,
     pub kind: LeaseKind,
     pub feed_id: u64,
+    provider: ProviderId,
 }
 
 pub struct EngineState {
@@ -143,10 +148,10 @@ pub struct EngineState {
     pub settings: ChatSettings,
     pub status: EngineStatus,
     translations: translation::Coordinator,
-    notices: notices::Subscriptions,
-    notice_ids: notices::RecentIds,
-    moderation_ids: notices::RecentIds,
-    users: users::UserDirectory,
+    notices: HashMap<ProviderId, notices::Subscriptions>,
+    notice_ids: HashMap<ProviderId, notices::RecentIds>,
+    moderation_ids: HashMap<ProviderId, notices::RecentIds>,
+    users: HashMap<ProviderId, users::UserDirectory>,
     notifications: SessionNotifications,
 }
 
@@ -167,11 +172,21 @@ impl ChatEngine {
         login: &str,
         channel: &str,
     ) -> Option<users::CachedUser> {
-        self.state.lock().unwrap().users.get(id, login, channel)
+        self.state
+            .lock()
+            .unwrap()
+            .users
+            .get(&ProviderId::TWITCH)?
+            .get(id, login, channel)
     }
 
     pub fn user_cache_clock(&self) -> u64 {
-        self.state.lock().unwrap().users.clock()
+        self.state
+            .lock()
+            .unwrap()
+            .users
+            .get(&ProviderId::TWITCH)
+            .map_or(0, users::UserDirectory::clock)
     }
 
     pub fn observe_user_profile(&self, profile: users::UserProfile, started: u64) {
@@ -179,9 +194,13 @@ impl ChatEngine {
         if !state.active {
             return;
         }
-        let update = state.users.observe_profile(profile, started);
+        let update = state
+            .users
+            .entry(ProviderId::TWITCH)
+            .or_default()
+            .observe_profile(profile, started);
         state.cursor += 1;
-        state.publish_with_users("", FeedEvent::Users, Some(update));
+        state.publish_event(ProviderId::TWITCH, "", FeedEvent::Users, Some(update), None);
         drop(state);
         self.wake();
     }
@@ -204,10 +223,10 @@ impl ChatEngine {
                 settings,
                 status: EngineStatus::default(),
                 translations: translation::Coordinator::default(),
-                notices: notices::Subscriptions::default(),
-                notice_ids: notices::RecentIds::default(),
-                moderation_ids: notices::RecentIds::default(),
-                users: users::UserDirectory::default(),
+                notices: HashMap::from([(ProviderId::TWITCH, notices::Subscriptions::default())]),
+                notice_ids: HashMap::new(),
+                moderation_ids: HashMap::new(),
+                users: HashMap::new(),
                 notifications: SessionNotifications::default(),
             }),
             changed,
@@ -225,56 +244,70 @@ impl ChatEngine {
     }
 
     pub fn mention_notifications(&self) -> Vec<Arc<MentionNotification>> {
-        self.state.lock().unwrap().notifications.mentions()
+        self.state
+            .lock()
+            .unwrap()
+            .notifications
+            .mentions(ProviderId::TWITCH)
     }
 
-    fn record_mention(&self, mention: MentionNotification) -> Option<DesktopMention> {
-        use crate::types::MentionAlertMode;
-
+    fn insert_live_message(
+        &self,
+        provider: ProviderId,
+        message: ChannelMessage,
+        mention: Option<MentionNotification>,
+    ) -> IngestOutcome {
+        let mut entry = ChatTimelineEntry::Chat(message);
+        self.timestamps.current().label_entry(&mut entry);
         let mut state = self.state.lock().unwrap();
-        if !state.active {
-            return None;
+        if !state.insert_entry(provider, entry) {
+            return IngestOutcome::Rejected;
         }
-        let mention = state.notifications.record_mention(mention)?;
-        let mode = state.settings.mention_alert_mode;
-        if !state.settings.desktop_mention_notifications
-            || (mode == MentionAlertMode::OpenChatsOnly
-                && !state.leases.values().any(|lease| {
-                    matches!(&lease.kind, LeaseKind::Room(login) if login == &mention.channel_login)
-                }))
-        {
-            return None;
-        }
-        Some(DesktopMention {
-            mention,
-            only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
-        })
+        let desktop_mention = mention.and_then(|mention| state.record_mention(provider, mention));
+        drop(state);
+        self.wake();
+        IngestOutcome::Accepted(desktop_mention)
     }
 
     pub fn notice_roster(&self) -> watch::Receiver<notices::Roster> {
-        self.state.lock().unwrap().notices.roster.subscribe()
+        self.state.lock().unwrap().notices[&ProviderId::TWITCH]
+            .roster
+            .subscribe()
     }
 
     pub fn insert_notice(&self, event: notices::NoticeEvent) -> bool {
+        self.insert_notice_from(ProviderId::TWITCH, event)
+    }
+
+    fn insert_notice_from(&self, provider: ProviderId, event: notices::NoticeEvent) -> bool {
         let formatter = self.timestamps.current();
         let label = formatter.label(&event.timestamp);
         let mut s = self.state.lock().unwrap();
         if !s.active {
             return false;
         }
-        let Some(room) = s.notices.accepts(&event) else {
-            return false;
-        };
+        let room =
+            match event.subscription_generation {
+                Some(generation) => {
+                    let Some(room) = s.notices.get(&provider).and_then(|notices| {
+                        notices.accepts(&event.room.broadcaster_id, generation)
+                    }) else {
+                        return false;
+                    };
+                    room
+                }
+                None => event.room.clone(),
+            };
         let id = event.id.clone();
         let Ok(mut message) = SystemMessage::new(room, notices::format_notice(event)) else {
             return false;
         };
-        if !s.notice_ids.admit(&id) {
+        if !s.notice_ids.entry(provider).or_default().admit(&id) {
             return false;
         }
         message.formatted_time = label;
         message.timestamp_generation = formatter.generation;
-        let inserted = s.insert_entry(ChatTimelineEntry::System(message));
+        let inserted = s.insert_entry(provider, ChatTimelineEntry::System(message));
         drop(s);
         if inserted {
             self.wake();
@@ -283,13 +316,29 @@ impl ChatEngine {
     }
 
     pub fn moderate(&self, event: moderation::ModerationEvent) -> bool {
+        self.moderate_from(ProviderId::TWITCH, event)
+    }
+
+    fn moderate_from(&self, provider: ProviderId, event: moderation::ModerationEvent) -> bool {
         let mut s = self.state.lock().unwrap();
-        if !s.active || !s.moderation_ids.admit(&event.notification_id) {
+        if !s.active
+            || !s
+                .moderation_ids
+                .entry(provider)
+                .or_default()
+                .admit(&event.notification_id)
+        {
             return false;
         }
         let login = event.broadcaster_user_login.to_lowercase();
         s.cursor += 1;
-        s.publish(&login, FeedEvent::Moderation { event });
+        s.publish_event(
+            provider,
+            &login,
+            FeedEvent::Moderation { event },
+            None,
+            None,
+        );
         drop(s);
         self.wake();
         true
@@ -310,7 +359,7 @@ impl ChatEngine {
     fn insert_entry(&self, mut message: ChatTimelineEntry) -> bool {
         self.timestamps.current().label_entry(&mut message);
         let mut s = self.state.lock().unwrap();
-        let inserted = s.insert_entry(message);
+        let inserted = s.insert_entry(ProviderId::TWITCH, message);
         drop(s);
         if inserted {
             self.wake();
@@ -322,11 +371,19 @@ impl ChatEngine {
         if !s.active {
             return;
         }
-        s.apply_translation(login, update);
+        s.apply_translation(&RoomRoute::new(ProviderId::TWITCH, login), update);
         drop(s);
         self.wake();
     }
     pub fn subscribe(self: &Arc<Self>, scope: FeedScope) -> FeedSubscription {
+        self.subscribe_provider(ProviderId::TWITCH, scope)
+    }
+
+    pub(crate) fn subscribe_provider(
+        self: &Arc<Self>,
+        provider: ProviderId,
+        scope: FeedScope,
+    ) -> FeedSubscription {
         let changed = self.changed.subscribe();
         let mut s = self.state.lock().unwrap();
         s.next_feed += 1;
@@ -337,12 +394,16 @@ impl ChatEngine {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
                     timestamp_format: None,
-                    users: Some(s.users.snapshot()),
+                    users: Some(s.user_snapshot(provider)),
                     event: FeedEvent::Snapshot {
-                        messages: s.repository.history(login),
+                        messages: s.repository.history(provider, login),
                     },
                 }));
-                if let Some(failure) = s.failures.get(login) {
+                if let Some(failure) = s
+                    .failures
+                    .get(login)
+                    .filter(|_| provider == ProviderId::TWITCH)
+                {
                     queue.push_back(Arc::new(FeedFrame {
                         cursor: s.cursor,
                         timestamp_format: None,
@@ -357,9 +418,9 @@ impl ChatEngine {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
                     timestamp_format: None,
-                    users: Some(s.users.snapshot()),
+                    users: Some(s.user_snapshot(provider)),
                     event: FeedEvent::Snapshot {
-                        messages: s.repository.user_history(scope, target),
+                        messages: s.repository.user_history(provider, scope, target),
                     },
                 }));
             }
@@ -370,6 +431,7 @@ impl ChatEngine {
             s.subscribers.insert(
                 id,
                 Subscriber {
+                    provider,
                     scope,
                     queue,
                     in_flight: VecDeque::new(),
@@ -426,6 +488,17 @@ impl ChatEngine {
         login: String,
         feed_id: u64,
     ) -> bool {
+        self.attach_room(ProviderId::TWITCH, owner, request, login, feed_id)
+    }
+
+    fn attach_room(
+        &self,
+        provider: ProviderId,
+        owner: &str,
+        request: &ChatFeedRequest,
+        login: String,
+        feed_id: u64,
+    ) -> bool {
         let mut s = self.state.lock().unwrap();
         if !s.active
             || !s.owners.get(owner).is_some_and(|record| {
@@ -438,10 +511,13 @@ impl ChatEngine {
         }
         s.owners.get_mut(owner).unwrap().pending = false;
         let cursor = s.cursor;
-        s.translations.open(&login, cursor);
-        s.membership.open(&login);
-        if let Some(failure) = s.failures.get_mut(&login) {
-            failure.retry_at = Instant::now();
+        s.translations
+            .open(RoomRoute::new(provider, &login), cursor);
+        if provider == ProviderId::TWITCH {
+            s.membership.open(&login);
+            if let Some(failure) = s.failures.get_mut(&login) {
+                failure.retry_at = Instant::now();
+            }
         }
         s.leases.insert(
             owner.to_owned(),
@@ -449,9 +525,12 @@ impl ChatEngine {
                 request: request.clone(),
                 kind: LeaseKind::Room(login),
                 feed_id,
+                provider,
             },
         );
-        s.refresh_notice_roster();
+        if provider == ProviderId::TWITCH {
+            s.refresh_notice_roster();
+        }
         drop(s);
         self.wake();
         true
@@ -474,6 +553,7 @@ impl ChatEngine {
                 request: request.clone(),
                 kind: LeaseKind::User,
                 feed_id,
+                provider: ProviderId::TWITCH,
             },
         );
         drop(s);
@@ -597,7 +677,11 @@ impl ChatEngine {
         });
     }
     pub fn history(&self, login: &str) -> Vec<ChatTimelineEntry> {
-        self.state.lock().unwrap().repository.history(login)
+        self.state
+            .lock()
+            .unwrap()
+            .repository
+            .history(ProviderId::TWITCH, login)
     }
     pub fn user_history(
         &self,
@@ -608,7 +692,7 @@ impl ChatEngine {
             .lock()
             .unwrap()
             .repository
-            .user_history(scope, target)
+            .user_history(ProviderId::TWITCH, scope, target)
     }
     pub fn metrics(&self) -> StoreMetrics {
         self.state.lock().unwrap().repository.metrics()
@@ -618,7 +702,7 @@ impl ChatEngine {
         s.active = false;
         s.translations.shutdown();
         s.repository.clear();
-        s.users = users::UserDirectory::default();
+        s.users.clear();
         s.notifications = SessionNotifications::default();
         s.subscribers.clear();
         s.leases.clear();
@@ -644,34 +728,83 @@ impl EngineState {
         } else {
             Vec::new()
         };
-        self.notices.reconcile(rooms);
+        self.notices
+            .entry(ProviderId::TWITCH)
+            .or_default()
+            .reconcile(rooms);
     }
 
-    fn insert_entry(&mut self, mut message: ChatTimelineEntry) -> bool {
+    fn user_snapshot(&self, provider: ProviderId) -> users::UserDirectoryUpdate {
+        self.users.get(&provider).map_or_else(
+            || users::UserDirectoryUpdate::Snapshot { users: Vec::new() },
+            users::UserDirectory::snapshot,
+        )
+    }
+
+    fn insert_entry(&mut self, provider: ProviderId, mut message: ChatTimelineEntry) -> bool {
         if !self.active {
             return false;
         }
-        let login = message.login().to_lowercase();
+        let room = RoomRoute::new(provider, message.login());
         message.set_index(self.cursor + 1);
-        self.users.enrich(&mut message);
-        let Some(message) = self.repository.insert(message) else {
+        let directory = self.users.entry(provider).or_default();
+        directory.enrich(&mut message);
+        let Some(message) = self.repository.insert(provider, message) else {
             return false;
         };
         self.cursor += 1;
         if let Some(chat) = message.as_chat() {
-            self.translations.admit(chat, true);
+            self.translations.admit(&room, chat, true);
         }
-        let users = self.users.observe(&message);
-        self.publish_with_users(&login, FeedEvent::Message { message }, users);
+        let users = directory.observe(&message);
+        self.publish_event(
+            provider,
+            &room.login,
+            FeedEvent::Message { message },
+            users,
+            None,
+        );
         true
     }
 
-    fn apply_translation(&mut self, login: &str, update: ChannelMessageTranslationUpdate) {
+    fn record_mention(
+        &mut self,
+        provider: ProviderId,
+        mention: MentionNotification,
+    ) -> Option<DesktopMention> {
+        use crate::types::MentionAlertMode;
+
+        let mention = self.notifications.record_mention(provider, mention)?;
+        let mode = self.settings.mention_alert_mode;
+        if !self.settings.desktop_mention_notifications
+            || (mode == MentionAlertMode::OpenChatsOnly
+                && !self.leases.values().any(|lease| {
+                    lease.provider == provider
+                        && matches!(&lease.kind, LeaseKind::Room(login) if login == &mention.channel_login)
+                }))
+        {
+            return None;
+        }
+        Some(DesktopMention {
+            mention,
+            only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
+        })
+    }
+
+    fn apply_translation(&mut self, room: &RoomRoute, update: ChannelMessageTranslationUpdate) {
         // A paused UI can retain messages already evicted by backend retention.
-        let author = self.repository.message_author(login, &update.message_id);
-        self.repository.update(login, &update);
+        let author = self
+            .repository
+            .message_author(room.provider, &room.login, &update.message_id);
+        self.repository.update(room.provider, &room.login, &update);
         self.cursor += 1;
-        self.publish_event(login, FeedEvent::Translation { update }, None, author);
+        self.publish_event(
+            room.provider,
+            &room.login,
+            FeedEvent::Translation { update },
+            None,
+            author,
+        );
     }
 
     fn detach_owner(&mut self, owner: &str) {
@@ -681,12 +814,16 @@ impl EngineState {
                 if !self
                     .leases
                     .values()
-                    .any(|other| matches!(&other.kind, LeaseKind::Room(other_login) if other_login == &login))
+                    .any(|other| other.provider == lease.provider && matches!(&other.kind, LeaseKind::Room(other_login) if other_login == &login))
                 {
-                    self.membership.close(&login);
-                    self.translations.close(&login);
+                    if lease.provider == ProviderId::TWITCH {
+                        self.membership.close(&login);
+                    }
+                    self.translations.close(&RoomRoute::new(lease.provider, &login));
                 }
-                self.refresh_notice_roster();
+                if lease.provider == ProviderId::TWITCH {
+                    self.refresh_notice_roster();
+                }
             }
         }
     }
@@ -709,23 +846,17 @@ impl EngineState {
             return;
         }
         self.cursor += 1;
-        self.publish(login, FeedEvent::Unavailable { error });
+        self.publish_event(
+            ProviderId::TWITCH,
+            login,
+            FeedEvent::Unavailable { error },
+            None,
+            None,
+        );
     }
-    fn publish(&mut self, login: &str, event: FeedEvent) {
-        self.publish_with_users(login, event, None);
-    }
-
-    fn publish_with_users(
-        &mut self,
-        login: &str,
-        event: FeedEvent,
-        users: Option<users::UserDirectoryUpdate>,
-    ) {
-        self.publish_event(login, event, users, None);
-    }
-
     fn publish_event(
         &mut self,
+        provider: ProviderId,
         login: &str,
         event: FeedEvent,
         users: Option<users::UserDirectoryUpdate>,
@@ -746,6 +877,9 @@ impl EngineState {
             users,
         });
         for subscriber in self.subscribers.values_mut() {
+            if subscriber.provider != provider {
+                continue;
+            }
             let delivery = match &subscriber.scope {
                 FeedScope::Channel(channel) if channel != login => {
                     let Some(metadata) = &metadata else { continue };
@@ -831,10 +965,10 @@ impl FeedSubscription {
             if sub.lagged {
                 let event = match &sub.scope {
                     FeedScope::Channel(login) => FeedEvent::Reset {
-                        messages: s.repository.history(login),
+                        messages: s.repository.history(sub.provider, login),
                     },
                     FeedScope::User { scope, target } => FeedEvent::Reset {
-                        messages: s.repository.user_history(scope, target),
+                        messages: s.repository.user_history(sub.provider, scope, target),
                     },
                     FeedScope::All => FeedEvent::Gap {
                         after: sub.in_flight.back().copied().unwrap_or(sub.acknowledged),
@@ -847,7 +981,7 @@ impl FeedSubscription {
                     cursor: s.cursor,
                     timestamp_format: None,
                     event,
-                    users: Some(s.users.snapshot()),
+                    users: Some(s.user_snapshot(sub.provider)),
                 }));
             }
             while sub.in_flight.len() < DELIVERY_WINDOW {

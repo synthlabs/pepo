@@ -40,31 +40,3 @@ pub use local::{apply_plugins, setup, InternalBuildInfo};
 
 #[cfg(all(debug_assertions, internal_enabled))]
 pub use local::specta_builder;
-
-pub fn ingest_chat_message(
-    engine: &crate::chat::ChatEngine,
-    message: crate::types::ChannelMessage,
-) -> bool {
-    engine.insert(message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn ingestion_accepts_only_unique_messages_in_an_active_session() {
-        let engine = crate::chat::ChatEngine::new(crate::types::ChatSettings::default());
-        let message: crate::types::ChannelMessage = serde_json::from_value(json!({
-            "ts":"now", "broadcaster_user_id":"room", "broadcaster_user_login":"room", "broadcaster_user_name":"Room",
-            "chatter_user_id":"user", "chatter_user_name":"User", "message_id":"message", "text":"hello",
-            "fragments":[{"Text":{"index":0,"text":"hello"}}], "message_type":"text", "badges":[],
-            "color":"", "translation":null, "index":0, "channel_sequence":0
-        })).unwrap();
-        assert!(ingest_chat_message(&engine, message.clone()));
-        assert!(!ingest_chat_message(&engine, message.clone()));
-        engine.shutdown();
-        assert!(!ingest_chat_message(&engine, message));
-    }
-}

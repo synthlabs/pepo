@@ -40,6 +40,31 @@ pub struct CheerFragment {
     pub text: String,
 }
 
+#[derive(Debug)]
+pub(crate) enum MessagePart {
+    Text(String),
+    Mention(MentionFragment),
+    Emote { text: String, emote: EmoteReference },
+    Cheer(String),
+}
+
+#[derive(Debug)]
+pub(crate) struct EmoteReference {
+    pub id: String,
+    pub set_id: String,
+    pub owner_id: String,
+    pub formats: Vec<String>,
+}
+
+impl MessagePart {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) | Self::Cheer(text) | Self::Emote { text, .. } => text,
+            Self::Mention(mention) => &mention.text,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ParsedMessage {
     pub(crate) fragments: Vec<Fragment>,
@@ -56,33 +81,27 @@ impl Parser {
 
     pub(crate) fn parse_message(
         message: &str,
-        upstream: &[twitch_api::eventsub::channel::chat::Fragment],
+        upstream: &[MessagePart],
         cache: &dyn EmoteCacheTrait,
     ) -> ParsedMessage {
         let start_time = std::time::Instant::now();
-        use twitch_api::eventsub::channel::chat::Fragment as TwitchFragment;
         let mut parsed = ParsedMessage::default();
-        let reconstructed: String = upstream.iter().map(TwitchFragment::text).collect();
+        let reconstructed: String = upstream.iter().map(MessagePart::text).collect();
         let mut start = 0;
         if reconstructed == message {
             let mut offset = 0;
             for fragment in upstream {
                 let end = offset + fragment.text().len();
-                if let TwitchFragment::Mention { text, mention } = fragment {
-                    Self::parse_mentions(&message[start..offset], start, cache, &mut parsed);
-                    parsed.fragments.push(Fragment::Mention(MentionFragment {
-                        index: 0,
-                        text: text.clone(),
-                        login: mention.user_login.to_string().to_ascii_lowercase(),
-                        user_id: Some(mention.user_id.to_string()),
-                        display_name: Some(mention.user_name.to_string()),
-                    }));
-                    start = end;
-                } else if matches!(
-                    fragment,
-                    TwitchFragment::Emote { .. } | TwitchFragment::Cheermote { .. }
-                ) {
-                    parsed.non_prose_ranges.push(offset..end);
+                match fragment {
+                    MessagePart::Mention(mention) => {
+                        Self::parse_mentions(&message[start..offset], start, cache, &mut parsed);
+                        parsed.fragments.push(Fragment::Mention(mention.clone()));
+                        start = end;
+                    }
+                    MessagePart::Emote { .. } | MessagePart::Cheer(_) => {
+                        parsed.non_prose_ranges.push(offset..end);
+                    }
+                    MessagePart::Text(_) => {}
                 }
                 offset = end;
             }
@@ -509,7 +528,8 @@ mod tests {
         }))
         .unwrap();
 
-        let parsed = Parser::parse_message(&message.text, &message.fragments, &cache);
+        let parts = crate::eventsub::ingress::normalize_parts(message.fragments);
+        let parsed = Parser::parse_message(&message.text, &parts, &cache);
         assert_eq!(
             parsed
                 .non_prose_ranges
@@ -542,7 +562,8 @@ mod tests {
             ]
         }))
         .unwrap();
-        let fragments = Parser::parse_message(&message.text, &message.fragments, &cache).fragments;
+        let parts = crate::eventsub::ingress::normalize_parts(message.fragments);
+        let fragments = Parser::parse_message(&message.text, &parts, &cache).fragments;
         let Fragment::Mention(mention) = &fragments[1] else {
             panic!("expected mention")
         };
@@ -550,7 +571,7 @@ mod tests {
         assert_eq!(mention.display_name.as_deref(), Some("마야"));
         assert_eq!(mention.text, "@MaYa");
         assert_eq!(mention.index, 1);
-        let fallback = Parser::parse_message("Other @MaYa", &message.fragments, &cache).fragments;
+        let fallback = Parser::parse_message("Other @MaYa", &parts, &cache).fragments;
         assert_eq!(
             fallback.iter().map(fragment_text).collect::<String>(),
             "Other @MaYa"

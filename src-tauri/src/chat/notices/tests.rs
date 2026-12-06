@@ -1,5 +1,6 @@
 use super::*;
-use crate::chat::{ChatEngine, ChatFeedRequest, FeedEvent, FeedScope};
+use crate::chat::ingress::{tests::FixtureContext, ChatIngress};
+use crate::chat::{ChatEngine, ChatFeedRequest, FeedEvent, FeedScope, ProviderId};
 use crate::types::ChatSettings;
 use std::sync::Arc;
 
@@ -54,8 +55,8 @@ fn timeout_ban_and_clear_have_exact_text_icons_and_identities() {
         (fixture("", ""), "Chat was cleared.", "shield"),
     ] {
         let event = parse(&raw).unwrap();
-        assert_eq!(event.channel_id, "123");
-        assert_eq!(event.generation, 7);
+        assert_eq!(event.room.broadcaster_id, "123");
+        assert_eq!(event.subscription_generation, Some(7));
         let input = format_notice(event);
         input.validate().unwrap();
         assert_eq!(text(&input), expected);
@@ -139,8 +140,8 @@ fn event(engine: &ChatEngine, id: &str) -> NoticeEvent {
     NoticeEvent {
         id: id.into(),
         timestamp: "2026-11-14T21:23:10Z".into(),
-        channel_id: "123".into(),
-        generation,
+        room: room(),
+        subscription_generation: Some(generation),
         action: NoticeAction::ChatCleared,
     }
 }
@@ -152,13 +153,19 @@ fn shared_leases_disable_reenable_and_stale_generations_are_atomic() {
     let first = open(&engine, "one", 1);
     let old = event(&engine, "old");
     let second = open(&engine, "two", 1);
-    assert_eq!(event(&engine, "same").generation, old.generation);
+    assert_eq!(
+        event(&engine, "same").subscription_generation,
+        old.subscription_generation
+    );
     engine.detach("one", &first);
     assert!(engine.insert_notice(old.clone()));
     engine.detach("two", &second);
     assert!(!engine.insert_notice(event_with_id(old.clone(), "closed")));
     open(&engine, "one", 2);
-    assert_ne!(event(&engine, "new").generation, old.generation);
+    assert_ne!(
+        event(&engine, "new").subscription_generation,
+        old.subscription_generation
+    );
     assert!(!engine.insert_notice(event_with_id(old.clone(), "stale")));
     engine.configure(ChatSettings {
         moderation_notices_enabled: false,
@@ -212,7 +219,8 @@ async fn another_provider_uses_the_same_consumer_formatter_history_and_feed() {
             health,
         )
         .await;
-    runtime::consume(engine.clone(), rx).await;
+    let ingress = ChatIngress::new(&engine, ProviderId::TWITCH, FixtureContext::default());
+    runtime::consume(engine.clone(), ingress, rx).await;
     assert_eq!(engine.history("room").len(), 1);
     let frames = feed.poll();
     assert!(
@@ -399,7 +407,7 @@ async fn anonymous_registration_multiline_notices_keepalive_parts_and_lifetime_c
     send(&mut socket, &format!("@room-id=123 :tmi.twitch.tv ROOMSTATE #room\r\n@invalid=tag :viewer!viewer PRIVMSG #room :unrelated\r\n{}\r\nPING :tmi.twitch.tv\r\n", fixture(";target-user-id=456;ban-duration=90", " :viewer"))).await;
     assert_eq!(command(&mut socket).await, "PONG :tmi.twitch.tv\r\n");
     let notice = events.recv().await.unwrap();
-    assert_eq!(notice.generation, 7);
+    assert_eq!(notice.subscription_generation, Some(7));
     assert_eq!(
         text(&format_notice(notice)),
         "viewer was timed out for 1m 30s."
@@ -409,8 +417,8 @@ async fn anonymous_registration_multiline_notices_keepalive_parts_and_lifetime_c
     assert_eq!(command(&mut socket).await, "JOIN #other\r\n");
     send(&mut socket, &format!("{}\r\n@room-id=789 :tmi.twitch.tv ROOMSTATE #other\r\n@room-id=789;tmi-sent-ts=1794691503000 :tmi.twitch.tv CLEARCHAT #other\r\n", fixture("", ""))).await;
     let next = events.recv().await.unwrap();
-    assert_eq!(next.channel_id, "789");
-    assert_eq!(next.generation, 8);
+    assert_eq!(next.room.broadcaster_id, "789");
+    assert_eq!(next.subscription_generation, Some(8));
     assert!(events.try_recv().is_err());
     desired.send_replace(Roster::new());
     assert!(matches!(

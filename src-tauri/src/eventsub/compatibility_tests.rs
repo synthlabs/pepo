@@ -1,4 +1,10 @@
 use super::*;
+use crate::badgemanager::Badge;
+use crate::chat::ingress::{tests::FixtureContext, ChatIngress, IncomingMessage, IngestOutcome};
+use crate::chat::{ChatEngine, ProviderId};
+use crate::emote::cache::{EmoteCache, EmoteCacheTrait};
+use crate::message::{Fragment, MessagePart};
+use crate::types::ChatSettings;
 use compatibility::{decode, DecodedFrame};
 use diagnostics_tests::chat_frame;
 use serde_json::{json, Value};
@@ -6,9 +12,8 @@ use std::fmt::{self, Write};
 use std::sync::mpsc::sync_channel;
 use tracing::field::Visit;
 use tracing_subscriber::{layer::Context, prelude::*, Layer};
-use twitch_api::eventsub::{channel::ChannelChatMessageV1Payload, Message, Payload};
 
-fn deliver(frame: &Value) -> EventNotification {
+fn deliver(frame: &Value) -> IncomingChatEvent {
     let (sender, receiver) = sync_channel(1);
     assert!(
         process_frame(&frame.to_string(), &sender, EventSubSettings::default())
@@ -16,18 +21,15 @@ fn deliver(frame: &Value) -> EventNotification {
             .is_none()
     );
     match receiver.try_recv().expect("chat notification delivered") {
-        EventSubMessage::Notification(notification) => notification,
+        EventSubMessage::Chat(notification) => notification,
         other => panic!("unexpected event: {other:?}"),
     }
 }
 
-fn chat(notification: &EventNotification) -> &ChannelChatMessageV1Payload {
-    match &notification.event {
-        Event::ChannelChatMessageV1(Payload {
-            message: Message::Notification(chat),
-            ..
-        }) => chat,
-        other => panic!("unexpected notification: {other:?}"),
+fn chat(event: IncomingChatEvent) -> IncomingMessage {
+    match event {
+        IncomingChatEvent::Message(message) => message,
+        other => panic!("unexpected chat event: {other:?}"),
     }
 }
 
@@ -67,20 +69,102 @@ fn reported_gif_falls_back_without_losing_text_emotes_or_identity() {
             {"type": "text", "text": " after"}
         ]
     });
-    let notification = deliver(&frame);
-    assert!(notification.message_type_override.is_none());
-    let payload = chat(&notification);
-    assert_eq!(payload.message.text, "before Kappa GIF after");
-    assert_eq!(payload.message_id.as_str(), "private-chat-id");
-    assert_eq!(payload.broadcaster_user_id.as_str(), "123");
-    assert_eq!(payload.chatter_user_id.as_str(), "456");
-    assert!(matches!(
-        payload.message.fragments[1],
-        eventsub::channel::chat::Fragment::Emote { .. }
-    ));
-    assert!(
-        matches!(&payload.message.fragments[2], eventsub::channel::chat::Fragment::Text { text } if text == " GIF")
-    );
+    let payload = chat(deliver(&frame));
+    assert!(matches!(payload.message_type, ChannelMessageType::Text));
+    assert_eq!(payload.text, "before Kappa GIF after");
+    assert_eq!(payload.id, "private-chat-id");
+    assert_eq!(payload.room.broadcaster_id, "123");
+    assert_eq!(payload.author_id, "456");
+    assert!(matches!(payload.parts[1], MessagePart::Emote { .. }));
+    assert!(matches!(&payload.parts[2], MessagePart::Text(text) if text == " GIF"));
+
+    let MessagePart::Emote { text, emote, .. } = &payload.parts[1] else {
+        unreachable!()
+    };
+    let native = ingress::emote_from_reference(text, emote, "Channel".into());
+    let twitch = EmoteCache::from_emotes("123".into(), "Twitch".into(), vec![native.clone()]);
+    let preferred = EmoteCache::new("123".into(), "BTTV".into());
+    for expected in ["25", "preferred"] {
+        if expected == "preferred" {
+            preferred.set_emote(
+                text.clone(),
+                crate::emote::Emote {
+                    id: expected.into(),
+                    provider: "BTTV".into(),
+                    ..native.clone()
+                },
+            );
+        }
+        let engine = ChatEngine::new(ChatSettings::default());
+        let ingress = ChatIngress::new(
+            &engine,
+            ProviderId::TWITCH,
+            FixtureContext {
+                caches: vec![preferred.clone(), twitch.clone()],
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            ingress.submit(deliver(&frame)),
+            IngestOutcome::Accepted(None)
+        ));
+        let history = engine.history("private_streamer");
+        let message = history[0].as_chat().unwrap();
+        assert!(
+            matches!(&message.fragments[1], Fragment::Emote(fragment) if fragment.emote.id == expected)
+        );
+        assert!(
+            matches!(&message.fragments[2], Fragment::Text(fragment) if fragment.text == " GIF after")
+        );
+    }
+}
+
+#[test]
+fn decoded_badges_and_structured_mentions_reach_the_shared_pipeline() {
+    let mut frame = chat_frame();
+    frame["payload"]["event"]["message"] = json!({
+        "text": "🌱 @MaYa",
+        "fragments": [
+            {"type": "text", "text": "🌱 "},
+            {"type": "mention", "text": "@MaYa", "mention": {
+                "user_id": "789", "user_login": "maya", "user_name": "Maya"
+            }}
+        ]
+    });
+    frame["payload"]["event"]["badges"] = json!([{"set_id":"subscriber", "id":"12", "info":"24"}]);
+    let badge = Badge {
+        set_id: "subscriber".into(),
+        id: "12".into(),
+        title: "Subscriber".into(),
+        image_url_4x: "https://example.invalid/subscriber.png".into(),
+        ..Default::default()
+    };
+    for resolved in [None, Some(badge)] {
+        let engine = ChatEngine::new(ChatSettings::default());
+        let ingress = ChatIngress::new(
+            &engine,
+            ProviderId::TWITCH,
+            FixtureContext {
+                badge: resolved.clone(),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            ingress.submit(deliver(&frame)),
+            IngestOutcome::Accepted(None)
+        ));
+        let history = engine.history("private_streamer");
+        let message = history[0].as_chat().unwrap();
+        assert!(matches!(&message.fragments[0], Fragment::Text(part) if part.text == "🌱 "));
+        assert!(
+            matches!(&message.fragments[1], Fragment::Mention(part) if part.user_id.as_deref() == Some("789") && part.display_name.as_deref() == Some("Maya"))
+        );
+        let badge_ref = &message.badges[0];
+        assert_eq!(badge_ref.set_id, "subscriber");
+        assert_eq!(badge_ref.id, "12");
+        assert_eq!(badge_ref.info, "24");
+        assert_eq!(badge_ref.badge, resolved.unwrap_or_default());
+    }
 }
 
 #[test]
@@ -94,9 +178,9 @@ fn future_fragments_use_available_text_and_omit_fragments_without_text() {
         {"type": "future_empty_text", "text": ""},
         {"type": "text", "text": " after"}
     ]});
-    let notification = deliver(&frame);
-    assert_eq!(chat(&notification).message.text, "before readable after");
-    assert_eq!(chat(&notification).message.fragments.len(), 3);
+    let message = chat(deliver(&frame));
+    assert_eq!(message.text, "before readable after");
+    assert_eq!(message.parts.len(), 3);
 }
 
 #[test]
@@ -104,12 +188,9 @@ fn future_message_types_preserve_chat_with_an_unknown_type_override() {
     for kind in ["future_message", "unknown", "future_highlight"] {
         let mut frame = chat_frame();
         frame["payload"]["event"]["message_type"] = json!(kind);
-        let notification = deliver(&frame);
-        assert!(matches!(
-            notification.message_type_override,
-            Some(ChannelMessageType::Unknown)
-        ));
-        assert_eq!(chat(&notification).message.text, "private chat text");
+        let message = chat(deliver(&frame));
+        assert!(matches!(message.message_type, ChannelMessageType::Unknown));
+        assert_eq!(message.text, "private chat text");
     }
 }
 
@@ -126,10 +207,8 @@ fn known_message_types_keep_their_original_meaning() {
         let mut frame = chat_frame();
         frame["payload"]["event"]["message_type"] = json!(kind);
         frame["payload"]["event"]["message"]["fragments"][0]["type"] = json!("future_content");
-        let notification = deliver(&frame);
-        assert!(notification.message_type_override.is_none());
         assert_eq!(
-            serde_json::to_value(&chat(&notification).message_type).unwrap(),
+            serde_json::to_value(&chat(deliver(&frame)).message_type).unwrap(),
             kind
         );
     }
@@ -147,7 +226,7 @@ fn unsupported_content_without_readable_text_is_omitted() {
     }
     let mut known = chat_frame();
     known["payload"]["event"]["message"] = json!({"text": "", "fragments": []});
-    assert_eq!(chat(&deliver(&known)).message.text, "");
+    assert_eq!(chat(deliver(&known)).text, "");
 }
 
 fn unhandled_frame(event_type: &str, version: &str, notice: &str) -> Value {
@@ -179,9 +258,9 @@ fn reported_watch_streak_and_other_unhandled_categories_are_ignored() {
 
 #[test]
 fn all_reader_removal_streams_reach_the_feed_with_independent_notification_ids() {
-    use crate::chat::{moderation::ModerationEvent, ChatEngine, FeedEvent, FeedScope};
-    use crate::types::ChatSettings;
+    use crate::chat::{FeedEvent, FeedScope};
     let engine = ChatEngine::new(ChatSettings::default());
+    let ingress = ChatIngress::new(&engine, ProviderId::TWITCH, FixtureContext::default());
     let feed = engine.subscribe(FeedScope::Channel("room".into()));
     let other = engine.subscribe(FeedScope::Channel("other".into()));
     for (index, kind) in [
@@ -200,10 +279,11 @@ fn all_reader_removal_streams_reach_the_feed_with_independent_notification_ids()
             "broadcaster_user_id": "123", "broadcaster_user_login": "room", "broadcaster_user_name": "Room",
             "target_user_id": "456", "target_user_login": "viewer", "target_user_name": "Viewer", "message_id": "deleted-message-id"
         });
-        let notification = deliver(&frame);
-        let event = ModerationEvent::from_notification(&notification).unwrap();
+        let IncomingChatEvent::Moderation(event) = deliver(&frame) else {
+            panic!("expected moderation event");
+        };
         assert_eq!(event.notification_id, format!("notification-{index}"));
-        assert_eq!(event.ts, notification.ts.to_string());
+        assert_eq!(event.ts, frame["metadata"]["message_timestamp"]);
         let serialized = serde_json::to_value(&event).unwrap();
         if index == 0 {
             assert_eq!(serialized["action"]["message_id"], "deleted-message-id");
@@ -215,8 +295,14 @@ fn all_reader_removal_streams_reach_the_feed_with_independent_notification_ids()
             assert_eq!(serialized["action"]["type"], "user_messages_cleared");
             assert!(serialized["action"].get("duration_secs").is_none());
         }
-        assert!(engine.moderate(event.clone()));
-        assert!(!engine.moderate(event));
+        assert!(matches!(
+            ingress.submit(IncomingChatEvent::Moderation(event.clone())),
+            IngestOutcome::Accepted(None)
+        ));
+        assert!(matches!(
+            ingress.submit(IncomingChatEvent::Moderation(event)),
+            IngestOutcome::Rejected
+        ));
     }
     let frames = feed.poll();
     assert_eq!(frames.len(), 4);
@@ -411,11 +497,11 @@ fn compatibility_emits_safe_debug_records_and_chat_continues_after_skipped_event
         .unwrap();
         assert!(matches!(
             receiver.try_recv().unwrap(),
-            EventSubMessage::Notification(_)
+            EventSubMessage::Chat(_)
         ));
         assert!(matches!(
             receiver.try_recv().unwrap(),
-            EventSubMessage::Notification(_)
+            EventSubMessage::Chat(_)
         ));
         assert!(receiver.try_recv().is_err());
         let events = recorder.0.lock().unwrap();

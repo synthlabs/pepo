@@ -30,8 +30,8 @@ pub enum NoticeAction {
 pub struct NoticeEvent {
     pub id: String,
     pub timestamp: String,
-    pub channel_id: String,
-    pub generation: u64,
+    pub room: ChatRoomInfo,
+    pub subscription_generation: Option<u64>,
     pub action: NoticeAction,
 }
 
@@ -136,13 +136,11 @@ impl Subscriptions {
         }
     }
 
-    pub fn accepts(&self, event: &NoticeEvent) -> Option<ChatRoomInfo> {
+    pub fn accepts(&self, channel_id: &str, generation: u64) -> Option<ChatRoomInfo> {
         self.roster
             .borrow()
             .values()
-            .find(|sub| {
-                sub.room.broadcaster_id == event.channel_id && sub.generation == event.generation
-            })
+            .find(|sub| sub.room.broadcaster_id == channel_id && sub.generation == generation)
             .map(|sub| sub.room.clone())
     }
 }

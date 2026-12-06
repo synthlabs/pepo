@@ -23,6 +23,7 @@ use twitch_api::{
 use twitch_oauth2::UserToken;
 
 use crate::{
+    chat::ingress::IncomingChatEvent,
     logging,
     token::{AuthFailure, RecoveryError, TokenIdentity, TokenManager},
     types::{ChannelMessageType, EventSubSettings},
@@ -34,6 +35,7 @@ mod compatibility_tests;
 mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
+pub(crate) mod ingress;
 
 type SharedMap<V> = Arc<Mutex<HashMap<String, Mutex<HashSet<V>>>>>;
 type DesiredChannels = Arc<Mutex<HashMap<String, UserId>>>;
@@ -60,7 +62,7 @@ pub struct EventNotification {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum EventSubMessage {
-    Notification(EventNotification),
+    Chat(IncomingChatEvent),
     AuthFailed(AuthFailure),
 }
 
@@ -267,7 +269,9 @@ fn process_frame<'a>(
     let parsed = match compatibility::decode(frame) {
         Ok(compatibility::DecodedFrame::Parsed(parsed)) => parsed,
         Ok(compatibility::DecodedFrame::Recovered(notification)) => {
-            sender.send(EventSubMessage::Notification(notification))?;
+            if let Some(event) = ingress::normalize(notification) {
+                sender.send(EventSubMessage::Chat(event))?;
+            }
             return Ok(None);
         }
         Ok(compatibility::DecodedFrame::Ignored) => return Ok(None),
@@ -284,12 +288,15 @@ fn process_frame<'a>(
     trace!("process_message: {:?}", frame);
     match parsed {
         EventsubWebsocketData::Notification { metadata, payload } => {
-            sender.send(EventSubMessage::Notification(EventNotification {
+            let notification = EventNotification {
                 id: metadata.message_id.to_string(),
                 ts: metadata.message_timestamp.into_owned(),
                 event: payload,
                 message_type_override: None,
-            }))?;
+            };
+            if let Some(event) = ingress::normalize(notification) {
+                sender.send(EventSubMessage::Chat(event))?;
+            }
             Ok(None)
         }
         control => Ok(Some(control)),

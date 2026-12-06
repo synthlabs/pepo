@@ -1,4 +1,8 @@
 use super::*;
+use crate::chat::ingress::{
+    tests as ingress_fixture, ChatIngress, IncomingChatEvent, IngestOutcome,
+};
+use crate::chat::ProviderId;
 use crate::chat::{ChatFeedRequest, FeedEvent, FeedScope};
 use crate::types::{ChatSettings, ChatTranslationLayout};
 use serde_json::json;
@@ -62,6 +66,70 @@ fn skip() -> Result<TranslationOutcome, ServiceError> {
 }
 
 #[test]
+fn identical_room_and_message_ids_schedule_and_publish_independent_translations() {
+    let engine = engine(enabled());
+    let fixture = ProviderId::new("fixture");
+    let providers = [(ProviderId::TWITCH, "twitch"), (fixture, "fixture")];
+    let mut feeds = Vec::new();
+    for (provider, owner) in providers {
+        let ingress = ChatIngress::new(
+            &engine,
+            provider,
+            ingress_fixture::FixtureContext::default(),
+        );
+        assert!(matches!(
+            ingress.submit(IncomingChatEvent::Message(ingress_fixture::message(
+                "same", owner
+            ))),
+            IngestOutcome::Accepted(None)
+        ));
+        let feed = engine.subscribe_provider(provider, FeedScope::Channel("room".into()));
+        assert_eq!(feed.poll().len(), 1);
+        let request = ChatFeedRequest {
+            epoch: engine.feed_context(owner).epoch,
+            revision: 1,
+        };
+        assert!(engine.begin_request(owner, &request));
+        assert!(engine.attach_room(provider, owner, &request, "room".into(), feed.id));
+        feeds.push((feed, owner));
+    }
+
+    let (first, _) = take(&engine);
+    let (second, _) = take(&engine);
+    assert_ne!(first.room.provider, second.room.provider);
+    assert_eq!(first.message_id, second.message_id);
+    for job in [first, second] {
+        let (_, translated) = providers
+            .iter()
+            .find(|(provider, _)| *provider == job.room.provider)
+            .unwrap();
+        engine.finish_translation(job.id, result(translated));
+    }
+    for ((feed, expected), (provider, _)) in feeds.into_iter().zip(providers) {
+        let frames = feed.poll();
+        assert_eq!(frames.len(), 1);
+        assert!(
+            matches!(&frames[0].event, FeedEvent::Translation { update } if update.translation.translated_text == expected)
+        );
+        assert_eq!(
+            engine
+                .state
+                .lock()
+                .unwrap()
+                .repository
+                .history(provider, "room")[0]
+                .as_chat()
+                .unwrap()
+                .translation
+                .as_ref()
+                .unwrap()
+                .translated_text,
+            expected
+        );
+    }
+}
+
+#[test]
 fn enabled_defaults_translate_new_arrivals_without_retained_history() {
     let engine = engine(TranslationSettings {
         enabled: true,
@@ -90,14 +158,8 @@ fn only_open_rooms_schedule_unique_accepted_messages_without_delaying_originals(
     let feed = engine.subscribe(FeedScope::Channel("a".into()));
     feed.poll();
     open(&engine, "window", "a", 1);
-    assert!(crate::internal::ingest_chat_message(
-        &engine,
-        message("a", 1)
-    ));
-    assert!(!crate::internal::ingest_chat_message(
-        &engine,
-        message("a", 1)
-    ));
+    assert!(engine.insert(message("a", 1)));
+    assert!(!engine.insert(message("a", 1)));
     engine.insert(message("background", 1));
     let frames = feed.poll();
     assert!(
@@ -105,7 +167,7 @@ fn only_open_rooms_schedule_unique_accepted_messages_without_delaying_originals(
     );
     assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 1);
     let (job, _) = take(&engine);
-    assert_eq!(job.login, "a");
+    assert_eq!(job.room.login, "a");
     assert_eq!(job.request.detection_policy, DetectionPolicy::ReliableOnly);
     engine.finish_translation(job.id, result("translated"));
     assert!(

@@ -1,10 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use linkify::LinkFinder;
 
+#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
 use super::ChatEngine;
+use super::ProviderId;
 use crate::desktop_notifications::DesktopNotification;
 use crate::types::{ChannelMessage, ChatSettings};
 
@@ -38,26 +40,34 @@ impl From<&ChannelMessage> for MentionNotification {
 
 #[derive(Default)]
 pub(super) struct SessionNotifications {
-    seen_mentions: HashSet<(String, String)>,
-    mentions: Vec<Arc<MentionNotification>>,
+    seen_mentions: HashSet<(ProviderId, String, String)>,
+    mentions: HashMap<ProviderId, Vec<Arc<MentionNotification>>>,
 }
 
 impl SessionNotifications {
     pub(super) fn record_mention(
         &mut self,
+        provider: ProviderId,
         mention: MentionNotification,
     ) -> Option<Arc<MentionNotification>> {
-        let key = (mention.channel_id.clone(), mention.message_id.clone());
+        let key = (
+            provider,
+            mention.channel_id.clone(),
+            mention.message_id.clone(),
+        );
         if !self.seen_mentions.insert(key) {
             return None;
         }
         let mention = Arc::new(mention);
-        self.mentions.push(Arc::clone(&mention));
+        self.mentions
+            .entry(provider)
+            .or_default()
+            .push(Arc::clone(&mention));
         Some(mention)
     }
 
-    pub(super) fn mentions(&self) -> Vec<Arc<MentionNotification>> {
-        self.mentions.clone()
+    pub(super) fn mentions(&self, provider: ProviderId) -> Vec<Arc<MentionNotification>> {
+        self.mentions.get(&provider).cloned().unwrap_or_default()
     }
 }
 
@@ -111,23 +121,17 @@ impl DesktopMention {
     }
 }
 
-pub(crate) fn ingest_live_message(
-    engine: &ChatEngine,
-    message: ChannelMessage,
+pub(super) fn mention_candidate(
+    message: &ChannelMessage,
     non_prose_ranges: &[Range<usize>],
     recipient: &MentionRecipient,
     settings: &ChatSettings,
-    room_is_joined: impl FnOnce(&str) -> bool,
-) -> Option<DesktopMention> {
-    let mention = (message.chatter_user_id != recipient.user_id
+    room_is_joined: impl FnOnce() -> bool,
+) -> Option<MentionNotification> {
+    (message.chatter_user_id != recipient.user_id
         && contains_mention(&message.text, &recipient.login, non_prose_ranges, settings)
-        && room_is_joined(&message.broadcaster_user_login))
-    .then(|| MentionNotification::from(&message));
-
-    if !crate::internal::ingest_chat_message(engine, message) {
-        return None;
-    }
-    engine.record_mention(mention?)
+        && room_is_joined())
+    .then(|| MentionNotification::from(message))
 }
 
 fn contains_mention(
@@ -331,7 +335,11 @@ mod tests {
             login: "maya".into(),
         };
         let settings = engine.state.lock().unwrap().settings.clone();
-        ingest_live_message(engine, message, &[], &recipient, &settings, |_| joined)
+        let mention = mention_candidate(&message, &[], &recipient, &settings, || joined);
+        match engine.insert_live_message(ProviderId::TWITCH, message, mention) {
+            super::super::ingress::IngestOutcome::Accepted(alert) => alert,
+            super::super::ingress::IngestOutcome::Rejected => None,
+        }
     }
 
     #[test]

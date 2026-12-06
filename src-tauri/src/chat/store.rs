@@ -1,4 +1,5 @@
 use super::timeline::{ChatTimelineEntry, SystemMessageSegment};
+use super::ProviderId;
 use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -68,23 +69,39 @@ pub struct StoreMetrics {
 }
 
 pub trait MessageRepository: Send {
-    fn insert(&mut self, message: ChatTimelineEntry) -> Option<ChatTimelineEntry>;
-    fn history(&self, login: &str) -> Vec<ChatTimelineEntry>;
+    fn insert(
+        &mut self,
+        provider: ProviderId,
+        message: ChatTimelineEntry,
+    ) -> Option<ChatTimelineEntry>;
+    fn history(&self, provider: ProviderId, login: &str) -> Vec<ChatTimelineEntry>;
     fn user_history(
         &self,
+        provider: ProviderId,
         scope: &UserHistoryScope,
         target: &UserHistoryTarget,
     ) -> Vec<ChatTimelineEntry>;
-    fn message_author(&self, login: &str, message_id: &str) -> Option<MessageAuthor>;
+    fn message_author(
+        &self,
+        provider: ProviderId,
+        login: &str,
+        message_id: &str,
+    ) -> Option<MessageAuthor>;
     fn translation_candidates(
         &self,
+        provider: ProviderId,
         login: &str,
         after: u64,
         before: u64,
         newest: bool,
         limit: usize,
     ) -> Vec<ChannelMessage>;
-    fn update(&mut self, login: &str, update: &ChannelMessageTranslationUpdate) -> bool;
+    fn update(
+        &mut self,
+        provider: ProviderId,
+        login: &str,
+        update: &ChannelMessageTranslationUpdate,
+    ) -> bool;
     fn set_limit(&mut self, limit: usize);
     fn stale_timestamps(&self, generation: u64) -> HashSet<String>;
     fn refresh_timestamp_labels(&mut self, generation: u64, labels: &HashMap<String, String>);
@@ -97,27 +114,40 @@ struct Entry {
     bytes: usize,
 }
 
-pub struct MemoryRepository {
+#[derive(Default)]
+struct ProviderRooms {
     rooms: HashMap<String, VecDeque<Entry>>,
     logins: HashMap<String, String>,
     next_chat_sequences: HashMap<String, u64>,
+}
+
+pub struct MemoryRepository {
+    providers: HashMap<ProviderId, ProviderRooms>,
     metrics: StoreMetrics,
 }
 
 impl MemoryRepository {
     pub fn new(limit: usize) -> Self {
         Self {
-            rooms: HashMap::new(),
-            logins: HashMap::new(),
-            next_chat_sequences: HashMap::new(),
+            providers: HashMap::new(),
             metrics: StoreMetrics {
                 history_limit_per_channel: limit.max(1),
                 ..Default::default()
             },
         }
     }
+    fn room(&self, provider: ProviderId, login: &str) -> Option<&VecDeque<Entry>> {
+        let provider = self.providers.get(&provider)?;
+        let id = provider.logins.get(&login.to_lowercase())?;
+        provider.rooms.get(id)
+    }
+
     fn trim(&mut self) {
-        for room in self.rooms.values_mut() {
+        for room in self
+            .providers
+            .values_mut()
+            .flat_map(|provider| provider.rooms.values_mut())
+        {
             while room.len() > self.metrics.history_limit_per_channel {
                 let entry = room.pop_front().unwrap();
                 self.metrics.retained_messages -= 1;
@@ -128,8 +158,13 @@ impl MemoryRepository {
 }
 
 impl MessageRepository for MemoryRepository {
-    fn insert(&mut self, mut message: ChatTimelineEntry) -> Option<ChatTimelineEntry> {
-        let room = self
+    fn insert(
+        &mut self,
+        provider: ProviderId,
+        mut message: ChatTimelineEntry,
+    ) -> Option<ChatTimelineEntry> {
+        let provider = self.providers.entry(provider).or_default();
+        let room = provider
             .rooms
             .entry(message.broadcaster_id().to_owned())
             .or_default();
@@ -140,7 +175,7 @@ impl MessageRepository for MemoryRepository {
             return None;
         }
         if let ChatTimelineEntry::Chat(chat) = &mut message {
-            let sequence = self
+            let sequence = provider
                 .next_chat_sequences
                 .entry(chat.broadcaster_user_id.clone())
                 .or_default();
@@ -150,7 +185,7 @@ impl MessageRepository for MemoryRepository {
         if room.is_empty() {
             self.metrics.channels_with_history += 1;
         }
-        self.logins.insert(
+        provider.logins.insert(
             message.login().to_lowercase(),
             message.broadcaster_id().to_owned(),
         );
@@ -162,18 +197,22 @@ impl MessageRepository for MemoryRepository {
         self.trim();
         Some(accepted)
     }
-    fn history(&self, login: &str) -> Vec<ChatTimelineEntry> {
-        self.logins
-            .get(login)
-            .and_then(|id| self.rooms.get(id))
-            .map(|room| room.iter().map(|e| e.message.clone()).collect())
-            .unwrap_or_default()
+    fn history(&self, provider: ProviderId, login: &str) -> Vec<ChatTimelineEntry> {
+        self.room(provider, login)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.message.clone())
+            .collect()
     }
     fn user_history(
         &self,
+        provider: ProviderId,
         scope: &UserHistoryScope,
         target: &UserHistoryTarget,
     ) -> Vec<ChatTimelineEntry> {
+        let Some(provider) = self.providers.get(&provider) else {
+            return Vec::new();
+        };
         let user_id = target.user_id.as_deref();
         match scope {
             UserHistoryScope::Channel {
@@ -181,12 +220,13 @@ impl MessageRepository for MemoryRepository {
                 channel_login,
             } => {
                 let room = (!channel_id.is_empty())
-                    .then(|| self.rooms.get(channel_id))
+                    .then(|| provider.rooms.get(channel_id))
                     .flatten()
                     .or_else(|| {
-                        self.logins
+                        provider
+                            .logins
                             .get(&channel_login.to_lowercase())
-                            .and_then(|id| self.rooms.get(id))
+                            .and_then(|id| provider.rooms.get(id))
                     });
                 let Some(room) = room else {
                     return Vec::new();
@@ -197,7 +237,7 @@ impl MessageRepository for MemoryRepository {
                     .collect()
             }
             UserHistoryScope::All => {
-                let mut entries: Vec<_> = self
+                let mut entries: Vec<_> = provider
                     .rooms
                     .values()
                     .flat_map(|room| room.iter())
@@ -209,11 +249,13 @@ impl MessageRepository for MemoryRepository {
             }
         }
     }
-    fn message_author(&self, login: &str, message_id: &str) -> Option<MessageAuthor> {
-        let room = self
-            .logins
-            .get(&login.to_lowercase())
-            .and_then(|id| self.rooms.get(id))?;
+    fn message_author(
+        &self,
+        provider: ProviderId,
+        login: &str,
+        message_id: &str,
+    ) -> Option<MessageAuthor> {
+        let room = self.room(provider, login)?;
         room.iter()
             .filter_map(|entry| entry.message.as_chat())
             .find(|message| message.message_id == message_id)
@@ -225,13 +267,14 @@ impl MessageRepository for MemoryRepository {
     }
     fn translation_candidates(
         &self,
+        provider: ProviderId,
         login: &str,
         after: u64,
         before: u64,
         newest: bool,
         limit: usize,
     ) -> Vec<ChannelMessage> {
-        let Some(room) = self.logins.get(login).and_then(|id| self.rooms.get(id)) else {
+        let Some(room) = self.room(provider, login) else {
             return vec![];
         };
         let eligible = |message: &&ChannelMessage| {
@@ -257,8 +300,20 @@ impl MessageRepository for MemoryRepository {
                 .collect()
         }
     }
-    fn update(&mut self, login: &str, update: &ChannelMessageTranslationUpdate) -> bool {
-        let Some(room) = self.logins.get(login).and_then(|id| self.rooms.get_mut(id)) else {
+    fn update(
+        &mut self,
+        provider: ProviderId,
+        login: &str,
+        update: &ChannelMessageTranslationUpdate,
+    ) -> bool {
+        let Some(provider) = self.providers.get_mut(&provider) else {
+            return false;
+        };
+        let Some(room) = provider
+            .logins
+            .get(login)
+            .and_then(|id| provider.rooms.get_mut(id))
+        else {
             return false;
         };
         let Some(entry) = room.iter_mut().find(|e| {
@@ -281,8 +336,9 @@ impl MessageRepository for MemoryRepository {
         true
     }
     fn stale_timestamps(&self, generation: u64) -> HashSet<String> {
-        self.rooms
+        self.providers
             .values()
+            .flat_map(|provider| provider.rooms.values())
             .flatten()
             .filter(|entry| entry.message.timestamp_generation() != generation)
             .map(|entry| entry.message.timestamp().to_owned())
@@ -290,7 +346,12 @@ impl MessageRepository for MemoryRepository {
     }
 
     fn refresh_timestamp_labels(&mut self, generation: u64, labels: &HashMap<String, String>) {
-        for entry in self.rooms.values_mut().flatten() {
+        for entry in self
+            .providers
+            .values_mut()
+            .flat_map(|provider| provider.rooms.values_mut())
+            .flatten()
+        {
             if entry.message.timestamp_generation() == generation {
                 continue;
             }
@@ -311,9 +372,7 @@ impl MessageRepository for MemoryRepository {
         self.metrics.clone()
     }
     fn clear(&mut self) {
-        self.rooms.clear();
-        self.logins.clear();
-        self.next_chat_sequences.clear();
+        self.providers.clear();
         self.metrics = StoreMetrics {
             history_limit_per_channel: self.metrics.history_limit_per_channel,
             ..Default::default()

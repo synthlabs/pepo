@@ -364,7 +364,7 @@ mod tests {
             .lock()
             .unwrap()
             .repository
-            .translation_candidates("room", 0, 10, true, 1);
+            .translation_candidates(super::super::ProviderId::TWITCH, "room", 0, 10, true, 1);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].message_id, "shared");
         let before = serde_json::to_value(&engine.history("room")[0]).unwrap();

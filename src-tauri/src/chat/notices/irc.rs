@@ -460,8 +460,8 @@ pub(super) fn parse_clear(line: &Line<'_>, sub: &NoticeSubscription) -> Result<N
     Ok(NoticeEvent {
         id: format!("irc:{}:{millis}:{key}", sub.room.broadcaster_id),
         timestamp,
-        channel_id: sub.room.broadcaster_id.clone(),
-        generation: sub.generation,
+        room: sub.room.clone(),
+        subscription_generation: Some(sub.generation),
         action,
     })
 }
