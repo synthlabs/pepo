@@ -27,7 +27,7 @@ const initialCache =
 					};
 
 export const page = $state({
-	url: new URL(params.get('path') ?? '/app/chat/maya', 'http://localhost')
+	url: new URL(params.get('path') ?? '/app/chat/twitch/maya', 'http://localhost')
 });
 
 export const sidebarNative: any = ((window as any).sidebarNative = {
@@ -38,7 +38,7 @@ export const sidebarNative: any = ((window as any).sidebarNative = {
 		page.url = new URL(pathname, 'http://localhost');
 	},
 	setCache(next: any) {
-		if (this.cache) this.cache.obj = structuredClone(next);
+		if (this.cache) this.cache.obj = { providers: { twitch: structuredClone(next) } };
 	},
 	setReady(ready: boolean) {
 		if (this.cache) this.cache.ready = ready;
@@ -62,7 +62,7 @@ export class SyncedState {
 				token: { user_id: '2', login: 'jerod', profile_image_url: '' }
 			};
 		} else if (key === 'channel_cache') {
-			this.obj = structuredClone(initialCache);
+			this.obj = { providers: { twitch: structuredClone(initialCache) } };
 			sidebarNative.cache = this;
 		} else {
 			this.obj = structuredClone(fallback ?? {});

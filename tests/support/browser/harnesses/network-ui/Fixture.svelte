@@ -272,7 +272,7 @@
 				settingsState.value.network.request_timeout_secs === 30,
 				'Provider override changed the API timeout'
 			);
-			await goto('/app/chat/maya');
+			await goto('/app/chat/twitch/maya');
 			emit([seven, bttv]);
 			await flush();
 			emit([bttv]);

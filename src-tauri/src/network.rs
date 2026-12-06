@@ -110,7 +110,10 @@ async fn run_job(run: Run) -> Result<(), Failure> {
         })
 }
 pub type Priority = Arc<dyn Fn() -> Option<u8> + Send + Sync>;
-pub fn metadata_priority(engine: &Arc<crate::chat::ChatEngine>, login: Option<String>) -> Priority {
+pub fn metadata_priority(
+    engine: &Arc<crate::chat::ChatEngine>,
+    room: Option<(crate::chat::ProviderId, String)>,
+) -> Priority {
     let engine = Arc::downgrade(engine);
     Arc::new(move || {
         let engine = engine.upgrade()?;
@@ -118,19 +121,17 @@ pub fn metadata_priority(engine: &Arc<crate::chat::ChatEngine>, login: Option<St
         if !state.active {
             return None;
         }
-        match login.as_ref() {
-            None => Some(1),
-            Some(login) if state.membership.foreground.contains(login) => Some(0),
-            Some(login)
-                if state
-                    .membership
-                    .intended(state.settings.join_mode)
-                    .contains(login) =>
-            {
-                Some(2)
-            }
-            _ => None,
+        let Some((provider, login)) = room.as_ref() else {
+            return Some(1);
+        };
+        let membership = &state.providers.get(provider)?.membership;
+        if membership.foreground.contains(login) {
+            return Some(0);
         }
+        membership
+            .intended(state.settings.join_mode)
+            .contains(login)
+            .then_some(2)
     })
 }
 pub struct MetadataJob {

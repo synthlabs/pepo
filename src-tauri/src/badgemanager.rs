@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
-use tokio::sync::Mutex;
-use tracing::{debug, trace};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tracing::debug;
 
 use crate::{
     badgepersist::{SharedBadgeMetadataStore, TauriBadgeMetadataStore},
+    chat::ProviderId,
     emote::providers::GLOBAL_SCOPE_KEY,
     token::TokenManager,
     types::ProviderSettings,
@@ -13,6 +16,7 @@ use twitch_api::helix::chat::{get_channel_chat_badges, get_global_chat_badges};
 
 type SharedMap<V> = Arc<Mutex<HashMap<String, V>>>;
 type Scope<T> = HashMap<String, T>;
+type EphemeralBadges = HashMap<ProviderId, HashMap<String, Scope<BadgeSet>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq)]
 pub struct BadgeSet {
@@ -77,8 +81,9 @@ pub struct Badge {
 pub struct BadgeManager {
     token_manager: Option<TokenManager>,
     persistence: SharedBadgeMetadataStore,
-    pub global_badges: SharedMap<BadgeSet>,
-    pub scoped_badges: SharedMap<Scope<BadgeSet>>,
+    global_badges: SharedMap<BadgeSet>,
+    scoped_badges: SharedMap<Scope<BadgeSet>>,
+    ephemeral: Arc<Mutex<EphemeralBadges>>,
 }
 
 impl BadgeManager {
@@ -88,6 +93,7 @@ impl BadgeManager {
             persistence: Arc::new(TauriBadgeMetadataStore::new(app_handle)),
             global_badges: Arc::new(Mutex::new(HashMap::new())),
             scoped_badges: Default::default(),
+            ephemeral: Default::default(),
         }
     }
 
@@ -98,11 +104,12 @@ impl BadgeManager {
             persistence,
             global_badges: Arc::new(Mutex::new(HashMap::new())),
             scoped_badges: Default::default(),
+            ephemeral: Default::default(),
         }
     }
 
-    pub async fn hydrate_global(&self, provider_settings: &ProviderSettings) {
-        if !self.global_badges.lock().await.is_empty() {
+    pub fn hydrate_global(&self, provider_settings: &ProviderSettings) {
+        if !self.global_badges.lock().unwrap().is_empty() {
             return;
         }
 
@@ -114,20 +121,16 @@ impl BadgeManager {
         };
         let count = hydrated.count();
         let age_seconds = hydrated.age_seconds();
-        *self.global_badges.lock().await = badge_sets_to_scope(hydrated.badge_sets);
+        *self.global_badges.lock().unwrap() = badge_sets_to_scope(hydrated.badge_sets);
         debug!(
             count,
             age_seconds, "hydrated persisted global badge metadata"
         );
     }
 
-    pub async fn hydrate_channel(
-        &self,
-        broadcaster_id: &str,
-        provider_settings: &ProviderSettings,
-    ) {
+    pub fn hydrate_channel(&self, broadcaster_id: &str, provider_settings: &ProviderSettings) {
         {
-            let scoped_badges = self.scoped_badges.lock().await;
+            let scoped_badges = self.scoped_badges.lock().unwrap();
             if scoped_badges.contains_key(broadcaster_id) {
                 return;
             }
@@ -141,7 +144,7 @@ impl BadgeManager {
         };
         let count = hydrated.count();
         let age_seconds = hydrated.age_seconds();
-        self.scoped_badges.lock().await.insert(
+        self.scoped_badges.lock().unwrap().insert(
             broadcaster_id.to_string(),
             badge_sets_to_scope(hydrated.badge_sets),
         );
@@ -159,9 +162,9 @@ impl BadgeManager {
     ) -> Result<(), crate::network::Failure> {
         use crate::network::Failure;
         if scope == GLOBAL_SCOPE_KEY {
-            self.hydrate_global(settings).await;
+            self.hydrate_global(settings);
         } else {
-            self.hydrate_channel(scope, settings).await;
+            self.hydrate_channel(scope, settings);
         }
         let manager = self.token_manager.as_ref().ok_or_else(|| {
             Failure::new("authentication", "Waiting for Twitch authentication.", true)
@@ -192,15 +195,14 @@ impl BadgeManager {
         };
         let badges = response.into_iter().map(BadgeSet::from).collect();
         if scope == GLOBAL_SCOPE_KEY {
-            self.store_global_badges(badges, settings).await;
+            self.store_global_badges(badges, settings);
         } else {
-            self.store_channel_badges(scope.into(), badges, settings)
-                .await;
+            self.store_channel_badges(scope.into(), badges, settings);
         }
         Ok(())
     }
 
-    pub async fn schedule(
+    pub fn schedule(
         &self,
         app: &tauri::AppHandle,
         engine: &std::sync::Arc<crate::chat::ChatEngine>,
@@ -214,14 +216,14 @@ impl BadgeManager {
             .to_owned();
         let settings = crate::app_settings(app.state::<crate::StateSyncer>().inner());
         if channel.is_none() {
-            self.hydrate_global(&settings.providers).await;
+            self.hydrate_global(&settings.providers);
         } else {
-            self.hydrate_channel(&scope, &settings.providers).await;
+            self.hydrate_channel(&scope, &settings.providers);
         }
         let cached = if channel.is_none() {
-            !self.global_badges.lock().await.is_empty()
+            !self.global_badges.lock().unwrap().is_empty()
         } else {
-            self.scoped_badges.lock().await.contains_key(&scope)
+            self.scoped_badges.lock().unwrap().contains_key(&scope)
         };
         let manager = self.clone();
         let app_ref = app.clone();
@@ -233,7 +235,7 @@ impl BadgeManager {
                 cached,
                 priority: crate::network::metadata_priority(
                     engine,
-                    channel.map(|(login, _)| login),
+                    channel.map(|(login, _)| (ProviderId::TWITCH, login)),
                 ),
                 run: std::sync::Arc::new(move || {
                     let manager = manager.clone();
@@ -252,31 +254,62 @@ impl BadgeManager {
             });
     }
 
-    pub async fn get(self, set_id: String, channel: String) -> Option<BadgeSet> {
-        let global_badges = self.global_badges.lock().await;
-        let scoped_badges = self.scoped_badges.lock().await;
-
-        match scoped_badges.get(&channel) {
-            Some(scope) => match scope.get(&set_id) {
-                Some(badge_set) => return Some(badge_set.clone()),
-                None => trace!(set_id, channel, "set doesn't exist in scope"),
-            },
-            None => debug!(set_id, channel, "channel scope doesn't exist"),
+    pub fn get_sync(&self, set_id: &str, channel: &str) -> Option<BadgeSet> {
+        if let Some(badge_set) = self
+            .scoped_badges
+            .lock()
+            .unwrap()
+            .get(channel)
+            .and_then(|scope| scope.get(set_id))
+            .cloned()
+        {
+            return Some(badge_set);
         }
-        global_badges.get(&set_id).cloned()
+        self.global_badges.lock().unwrap().get(set_id).cloned()
     }
 
-    async fn store_global_badges(
+    #[allow(dead_code, reason = "available to additional chat provider adapters")]
+    pub fn register_ephemeral_channel(
         &self,
+        provider: ProviderId,
+        channel: String,
         badge_sets: Vec<BadgeSet>,
-        provider_settings: &ProviderSettings,
     ) {
+        self.ephemeral
+            .lock()
+            .unwrap()
+            .entry(provider)
+            .or_default()
+            .insert(channel, badge_sets_to_scope(badge_sets));
+    }
+
+    #[allow(dead_code, reason = "available to additional chat provider adapters")]
+    pub fn get_ephemeral_sync(
+        &self,
+        provider: ProviderId,
+        set_id: &str,
+        channel: &str,
+    ) -> Option<BadgeSet> {
+        self.ephemeral
+            .lock()
+            .unwrap()
+            .get(&provider)?
+            .get(channel)?
+            .get(set_id)
+            .cloned()
+    }
+
+    pub fn clear_ephemeral(&self) {
+        self.ephemeral.lock().unwrap().clear();
+    }
+
+    fn store_global_badges(&self, badge_sets: Vec<BadgeSet>, provider_settings: &ProviderSettings) {
         self.persistence
             .save_scope(GLOBAL_SCOPE_KEY, badge_sets.clone(), provider_settings);
-        *self.global_badges.lock().await = badge_sets_to_scope(badge_sets);
+        *self.global_badges.lock().unwrap() = badge_sets_to_scope(badge_sets);
     }
 
-    async fn store_channel_badges(
+    fn store_channel_badges(
         &self,
         broadcaster_id: String,
         badge_sets: Vec<BadgeSet>,
@@ -286,7 +319,7 @@ impl BadgeManager {
             .save_scope(&broadcaster_id, badge_sets.clone(), provider_settings);
         self.scoped_badges
             .lock()
-            .await
+            .unwrap()
             .insert(broadcaster_id, badge_sets_to_scope(badge_sets));
     }
 }
@@ -328,13 +361,9 @@ mod tests {
         );
         let manager = BadgeManager::with_persistence_for_test(persistence);
 
-        manager.hydrate_global(&ProviderSettings::default()).await;
+        manager.hydrate_global(&ProviderSettings::default());
 
-        let badge_set = manager
-            .clone()
-            .get("moderator".to_string(), "1234".to_string())
-            .await
-            .unwrap();
+        let badge_set = manager.get_sync("moderator", "1234").unwrap();
         let badge = badge_set.version("1".to_string()).unwrap();
         assert_eq!(badge.image_url_4x, "https://example.com/mod.png");
     }
@@ -353,15 +382,9 @@ mod tests {
         );
         let manager = BadgeManager::with_persistence_for_test(persistence);
 
-        manager
-            .hydrate_channel("1234", &ProviderSettings::default())
-            .await;
+        manager.hydrate_channel("1234", &ProviderSettings::default());
 
-        let badge_set = manager
-            .clone()
-            .get("subscriber".to_string(), "1234".to_string())
-            .await
-            .unwrap();
+        let badge_set = manager.get_sync("subscriber", "1234").unwrap();
         let badge = badge_set.version("12".to_string()).unwrap();
         assert_eq!(badge.image_url_4x, "https://example.com/sub-12.png");
     }
@@ -387,10 +410,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.category, "authentication");
 
-        let badge_set = manager
-            .get("subscriber".to_string(), "1234".to_string())
-            .await
-            .unwrap();
+        let badge_set = manager.get_sync("subscriber", "1234").unwrap();
         let badge = badge_set.version("12".to_string()).unwrap();
         assert_eq!(badge.image_url_4x, "https://example.com/cached-sub.png");
     }
@@ -408,22 +428,48 @@ mod tests {
             NOW,
         );
         let manager = BadgeManager::with_persistence_for_test(persistence.clone());
-        manager
-            .hydrate_channel("1234", &ProviderSettings::default())
-            .await;
+        manager.hydrate_channel("1234", &ProviderSettings::default());
 
-        manager
-            .store_channel_badges("1234".to_string(), Vec::new(), &ProviderSettings::default())
-            .await;
+        manager.store_channel_badges("1234".to_string(), Vec::new(), &ProviderSettings::default());
 
-        assert!(manager
-            .clone()
-            .get("subscriber".to_string(), "1234".to_string())
-            .await
-            .is_none());
+        assert!(manager.get_sync("subscriber", "1234").is_none());
         let persisted = persistence
             .load_scope("1234", &ProviderSettings::default())
             .unwrap();
         assert_eq!(persisted.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn ephemeral_badges_are_scoped_and_safe_to_read_in_tokio() {
+        let persistence = MemoryBadgeMetadataStore::new(NOW);
+        let manager = BadgeManager::with_persistence_for_test(persistence.clone());
+        let first = ProviderId::new("first");
+        let second = ProviderId::new("second");
+        manager.register_ephemeral_channel(
+            first,
+            "1234".into(),
+            vec![badge_set("same", "1", "first")],
+        );
+        manager.register_ephemeral_channel(
+            second,
+            "1234".into(),
+            vec![badge_set("same", "1", "second")],
+        );
+        assert_eq!(
+            manager
+                .get_ephemeral_sync(second, "same", "1234")
+                .unwrap()
+                .version("1".into())
+                .unwrap()
+                .image_url_4x,
+            "second"
+        );
+        assert!(manager.get_sync("same", "1234").is_none());
+        assert!(persistence
+            .load_scope("1234", &ProviderSettings::default())
+            .is_none());
+        manager.register_ephemeral_channel(first, "1234".into(), Vec::new());
+        assert!(manager.get_ephemeral_sync(first, "same", "1234").is_none());
+        assert!(manager.get_ephemeral_sync(second, "same", "1234").is_some());
     }
 }

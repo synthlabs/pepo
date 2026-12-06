@@ -129,8 +129,15 @@ fn open(engine: &Arc<ChatEngine>, owner: &str, revision: u64) -> ChatFeedRequest
 fn admitted() -> Arc<ChatEngine> {
     let engine = ChatEngine::new(ChatSettings::default());
     let mut state = engine.state.lock().unwrap();
-    state.directory.insert("room".into(), room());
-    state.membership.selected.insert("room".into());
+    state
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .directory
+        .insert("room".into(), room());
+    state
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .membership
+        .selected
+        .insert("room".into());
     drop(state);
     engine
 }
@@ -172,7 +179,12 @@ fn shared_leases_disable_reenable_and_stale_generations_are_atomic() {
         ..Default::default()
     });
     assert!(engine.notice_roster().borrow().is_empty());
-    assert_eq!(engine.history("room").len(), 1);
+    assert_eq!(
+        engine
+            .history_for(crate::chat::ProviderId::TWITCH, "room")
+            .len(),
+        1
+    );
     engine.configure(ChatSettings::default());
     assert!(!engine.insert_notice(event_with_id(old, "disabled")));
     let current = event(&engine, "current");
@@ -221,7 +233,12 @@ async fn another_provider_uses_the_same_consumer_formatter_history_and_feed() {
         .await;
     let ingress = ChatIngress::new(&engine, ProviderId::TWITCH, FixtureContext::default());
     runtime::consume(engine.clone(), ingress, rx).await;
-    assert_eq!(engine.history("room").len(), 1);
+    assert_eq!(
+        engine
+            .history_for(crate::chat::ProviderId::TWITCH, "room")
+            .len(),
+        1
+    );
     let frames = feed.poll();
     assert!(
         matches!(&frames[1].event, FeedEvent::Message { message: crate::chat::timeline::ChatTimelineEntry::System(message) } if message.message_id == "fake")
@@ -277,7 +294,9 @@ fn removal_effects_and_notice_ids_are_independent_and_never_add_duplicate_notice
         action: ModerationAction::ChatCleared,
     };
     assert!(engine.moderate(effect.clone()));
-    assert!(engine.history("room").is_empty());
+    assert!(engine
+        .history_for(crate::chat::ProviderId::TWITCH, "room")
+        .is_empty());
     let notice = event(&engine, "same-opaque-id");
     assert!(engine.insert_notice(notice.clone()));
     assert!(!engine.insert_notice(notice));
@@ -290,7 +309,12 @@ fn removal_effects_and_notice_ids_are_independent_and_never_add_duplicate_notice
         notification_id: "without-irc".into(),
         ..effect
     }));
-    assert_eq!(engine.history("room").len(), 1);
+    assert_eq!(
+        engine
+            .history_for(crate::chat::ProviderId::TWITCH, "room")
+            .len(),
+        1
+    );
     let frames = feed.poll();
     assert_eq!(frames.len(), 4);
     assert!(matches!(&frames[1].event, FeedEvent::Moderation { .. }));

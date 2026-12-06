@@ -171,6 +171,18 @@ const UNEXPECTED_MESSAGE: &str = "Could not send this message.";
 type RequestError = ClientRequestError<reqwest::Error>;
 
 impl ChatSendError {
+    pub(crate) fn unavailable_provider(
+        error: String,
+        diagnostics: Option<&ChatSendDiagnostics>,
+    ) -> Self {
+        Self {
+            kind: ChatSendErrorKind::Unexpected,
+            message: "Could not send the chat message.".into(),
+            details: error,
+            attempt_id: diagnostics.map(|value| value.attempt_id.clone()),
+        }
+    }
+
     fn new(kind: ChatSendErrorKind, message: impl Into<String>, details: String) -> Self {
         Self {
             kind,

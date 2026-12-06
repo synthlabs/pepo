@@ -547,7 +547,9 @@ test('channel switches prepend growing history batches between frames without ji
 	app
 }) => {
 	await app.viewport(973, 641);
-	await app.page.goto('/app/chat/rooma?harness=chat-engine', { waitUntil: 'domcontentloaded' });
+	await app.page.goto('/app/chat/twitch/rooma?harness=chat-engine', {
+		waitUntil: 'domcontentloaded'
+	});
 	await app.waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
 	await app.evaluate(`(() => {
 		chatNative.settings.obj.chat.initial_history_rows = 64;
@@ -731,7 +733,9 @@ for (const width of [1200, 375] as const) {
 				}))`);
 
 			await app.viewport(width, 800);
-			await app.page.goto('/app/chat/rooma?harness=chat-engine', { waitUntil: 'domcontentloaded' });
+			await app.page.goto('/app/chat/twitch/rooma?harness=chat-engine', {
+				waitUntil: 'domcontentloaded'
+			});
 			await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
 			await evaluate(
 				`chatNative.settings.obj.appearance.theme = '${theme}'; chatNative.settings.sync()`
@@ -969,7 +973,7 @@ for (const width of [1200, 375] as const) {
 						target.anchor.width > 0
 				)
 			);
-			assert.equal(await evaluate('location.pathname'), '/app/chat/usernames');
+			assert.equal(await evaluate('location.pathname'), '/app/chat/twitch/usernames');
 		});
 	}
 }
@@ -992,7 +996,7 @@ for (const width of [1200, 375] as const) {
 				const waitFor = (expression: string) => waitForExpression(page, expression, 15000);
 
 				try {
-					await page.goto(`${capturedBaseURL()}/app/chat/rooma?harness=chat-engine`, {
+					await page.goto(`${capturedBaseURL()}/app/chat/twitch/rooma?harness=chat-engine`, {
 						waitUntil: 'domcontentloaded'
 					});
 					await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
@@ -1032,7 +1036,7 @@ for (const scale of [1, 1.25] as const) {
 			waitForExpression<T>(page, expression, 15000);
 
 		try {
-			await page.goto(`${capturedBaseURL()}/app/chat/rooma?harness=chat-engine`, {
+			await page.goto(`${capturedBaseURL()}/app/chat/twitch/rooma?harness=chat-engine`, {
 				waitUntil: 'domcontentloaded'
 			});
 			await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");

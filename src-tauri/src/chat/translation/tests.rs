@@ -145,7 +145,7 @@ fn enabled_defaults_translate_new_arrivals_without_retained_history() {
     engine.finish_translation(job.id, result("new arrival"));
     engine.state.lock().unwrap().refill_translations();
     assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 0);
-    assert!(engine.history("a")[0]
+    assert!(engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
         .as_chat()
         .unwrap()
         .translation
@@ -174,7 +174,7 @@ fn only_open_rooms_schedule_unique_accepted_messages_without_delaying_originals(
         matches!(&feed.poll()[0].event, FeedEvent::Translation { update } if update.translation.translated_text == "translated")
     );
     assert_eq!(
-        engine.history("a")[0]
+        engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
             .as_chat()
             .unwrap()
             .translation
@@ -211,12 +211,15 @@ fn history_is_optional_and_completed_translations_keep_their_language() {
         open(&engine, "window", "a", 2);
         engine.state.lock().unwrap().refill_translations();
         assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 0);
-        assert!(engine.history("a").iter().any(|m| m
-            .as_chat()
-            .unwrap()
-            .translation
-            .as_ref()
-            .is_some_and(|t| t.target_language == "eng")));
+        assert!(engine
+            .history_for(crate::chat::ProviderId::TWITCH, "a")
+            .iter()
+            .any(|m| m
+                .as_chat()
+                .unwrap()
+                .translation
+                .as_ref()
+                .is_some_and(|t| t.target_language == "eng")));
     }
 }
 
@@ -358,7 +361,7 @@ fn last_lease_and_session_end_cancel_work_and_reject_late_results() {
     assert!(*cancel.borrow());
     open(&engine, "one", "a", 2);
     engine.finish_translation(job.id, result("stale"));
-    assert!(engine.history("a")[0]
+    assert!(engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
         .as_chat()
         .unwrap()
         .translation
@@ -395,7 +398,7 @@ fn processing_changes_cancel_atomically_but_layout_changes_preserve_work() {
         engine.configure_translation(settings.clone());
         assert!(*cancel.borrow());
         engine.finish_translation(job.id, result("stale"));
-        assert!(engine.history("a")[0]
+        assert!(engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
             .as_chat()
             .unwrap()
             .translation
@@ -423,7 +426,12 @@ fn translations_for_evicted_messages_still_reach_a_paused_feed() {
     engine.insert(message("a", 2));
     feed.poll();
     engine.finish_translation(job.id, result("late"));
-    assert_eq!(engine.history("a").len(), 1);
+    assert_eq!(
+        engine
+            .history_for(crate::chat::ProviderId::TWITCH, "a")
+            .len(),
+        1
+    );
     assert!(
         matches!(&feed.poll()[0].event, FeedEvent::Translation { update } if update.message_id == "a-1")
     );
@@ -543,7 +551,7 @@ async fn installed_models_retry_retained_work_once_without_retranslating_success
             .await
             .is_err()
     );
-    assert!(engine.history("a")[0]
+    assert!(engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
         .as_chat()
         .unwrap()
         .translation

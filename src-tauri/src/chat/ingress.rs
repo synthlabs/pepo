@@ -16,8 +16,18 @@ pub struct ProviderId(&'static str);
 impl ProviderId {
     pub const TWITCH: Self = Self::new("twitch");
 
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+
     pub const fn new(name: &'static str) -> Self {
         Self(name)
+    }
+}
+
+impl std::borrow::Borrow<str> for ProviderId {
+    fn borrow(&self) -> &str {
+        self.0
     }
 }
 

@@ -4,6 +4,7 @@ pub mod membership;
 pub mod moderation;
 pub mod notices;
 pub mod notifications;
+pub(crate) mod provider;
 pub mod runtime;
 pub mod store;
 pub mod timeline;
@@ -134,19 +135,25 @@ pub struct RoomLease {
     provider: ProviderId,
 }
 
+#[derive(Default)]
+pub(crate) struct ProviderRooms {
+    pub membership: Membership,
+    pub directory: HashMap<String, ChatRoomInfo>,
+    pub failures: HashMap<String, RoomFailure>,
+    pub status: EngineStatus,
+    recent_limit: Option<usize>,
+}
+
 pub struct EngineState {
     pub active: bool,
     repository: Box<dyn MessageRepository>,
-    pub membership: Membership,
-    pub directory: HashMap<String, ChatRoomInfo>,
+    pub(crate) providers: HashMap<ProviderId, ProviderRooms>,
     subscribers: HashMap<u64, Subscriber>,
     pub leases: HashMap<String, RoomLease>,
     owners: HashMap<String, FeedOwner>,
-    pub failures: HashMap<String, RoomFailure>,
     cursor: u64,
     next_feed: u64,
     pub settings: ChatSettings,
-    pub status: EngineStatus,
     translations: translation::Coordinator,
     notices: HashMap<ProviderId, notices::Subscriptions>,
     notice_ids: HashMap<ProviderId, notices::RecentIds>,
@@ -166,8 +173,9 @@ impl ChatEngine {
         self.changed.subscribe()
     }
 
-    pub fn cached_user(
+    pub fn cached_user_for(
         &self,
+        provider: ProviderId,
         id: Option<&str>,
         login: &str,
         channel: &str,
@@ -176,31 +184,36 @@ impl ChatEngine {
             .lock()
             .unwrap()
             .users
-            .get(&ProviderId::TWITCH)?
+            .get(&provider)?
             .get(id, login, channel)
     }
 
-    pub fn user_cache_clock(&self) -> u64 {
+    pub fn user_cache_clock_for(&self, provider: ProviderId) -> u64 {
         self.state
             .lock()
             .unwrap()
             .users
-            .get(&ProviderId::TWITCH)
+            .get(&provider)
             .map_or(0, users::UserDirectory::clock)
     }
 
-    pub fn observe_user_profile(&self, profile: users::UserProfile, started: u64) {
+    pub fn observe_user_profile_for(
+        &self,
+        provider: ProviderId,
+        profile: users::UserProfile,
+        started: u64,
+    ) {
         let mut state = self.state.lock().unwrap();
         if !state.active {
             return;
         }
         let update = state
             .users
-            .entry(ProviderId::TWITCH)
+            .entry(provider)
             .or_default()
             .observe_profile(profile, started);
         state.cursor += 1;
-        state.publish_event(ProviderId::TWITCH, "", FeedEvent::Users, Some(update), None);
+        state.publish_event(provider, "", FeedEvent::Users, Some(update), None);
         drop(state);
         self.wake();
     }
@@ -212,18 +225,15 @@ impl ChatEngine {
             state: Mutex::new(EngineState {
                 active: true,
                 repository: Box::new(MemoryRepository::new(settings.message_limit)),
-                membership: Membership::default(),
-                directory: HashMap::new(),
+                providers: HashMap::new(),
                 subscribers: HashMap::new(),
                 leases: HashMap::new(),
                 owners: HashMap::new(),
-                failures: HashMap::new(),
                 cursor: 0,
                 next_feed: 0,
                 settings,
-                status: EngineStatus::default(),
                 translations: translation::Coordinator::default(),
-                notices: HashMap::from([(ProviderId::TWITCH, notices::Subscriptions::default())]),
+                notices: HashMap::new(),
                 notice_ids: HashMap::new(),
                 moderation_ids: HashMap::new(),
                 users: HashMap::new(),
@@ -239,16 +249,14 @@ impl ChatEngine {
     pub fn active(&self) -> bool {
         self.state.lock().unwrap().active
     }
+    #[cfg(test)]
     pub fn insert(&self, message: ChannelMessage) -> bool {
-        self.insert_entry(ChatTimelineEntry::Chat(message))
+        self.insert_entry_for(ProviderId::TWITCH, ChatTimelineEntry::Chat(message))
     }
 
-    pub fn mention_notifications(&self) -> Vec<Arc<MentionNotification>> {
-        self.state
-            .lock()
-            .unwrap()
-            .notifications
-            .mentions(ProviderId::TWITCH)
+    #[cfg(test)]
+    pub fn mention_notifications_for(&self, provider: ProviderId) -> Vec<Arc<MentionNotification>> {
+        self.state.lock().unwrap().notifications.mentions(provider)
     }
 
     fn insert_live_message(
@@ -269,12 +277,34 @@ impl ChatEngine {
         IngestOutcome::Accepted(desktop_mention)
     }
 
-    pub fn notice_roster(&self) -> watch::Receiver<notices::Roster> {
-        self.state.lock().unwrap().notices[&ProviderId::TWITCH]
-            .roster
-            .subscribe()
+    pub(super) fn configure_provider_rooms(
+        &self,
+        provider: ProviderId,
+        recent_limit: Option<usize>,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .rooms_for_mut(provider)
+            .recent_limit = recent_limit;
     }
 
+    pub(super) fn notice_roster_for(
+        &self,
+        provider: ProviderId,
+    ) -> watch::Receiver<notices::Roster> {
+        let mut state = self.state.lock().unwrap();
+        state.notices.entry(provider).or_default();
+        state.refresh_notice_roster_for(provider);
+        state.notices[&provider].roster.subscribe()
+    }
+
+    #[cfg(test)]
+    pub fn notice_roster(&self) -> watch::Receiver<notices::Roster> {
+        self.notice_roster_for(ProviderId::TWITCH)
+    }
+
+    #[cfg(test)]
     pub fn insert_notice(&self, event: notices::NoticeEvent) -> bool {
         self.insert_notice_from(ProviderId::TWITCH, event)
     }
@@ -315,6 +345,7 @@ impl ChatEngine {
         inserted
     }
 
+    #[cfg(test)]
     pub fn moderate(&self, event: moderation::ModerationEvent) -> bool {
         self.moderate_from(ProviderId::TWITCH, event)
     }
@@ -344,8 +375,9 @@ impl ChatEngine {
         true
     }
 
-    pub fn insert_system(
+    pub fn insert_system_for(
         &self,
+        provider: ProviderId,
         room: ChatRoomInfo,
         input: SystemMessageInput,
     ) -> Result<bool, String> {
@@ -353,28 +385,35 @@ impl ChatEngine {
         if !self.active() {
             return Err("chat engine is not running".into());
         }
-        Ok(self.insert_entry(ChatTimelineEntry::System(message)))
+        Ok(self.insert_entry_for(provider, ChatTimelineEntry::System(message)))
     }
 
-    fn insert_entry(&self, mut message: ChatTimelineEntry) -> bool {
+    fn insert_entry_for(&self, provider: ProviderId, mut message: ChatTimelineEntry) -> bool {
         self.timestamps.current().label_entry(&mut message);
         let mut s = self.state.lock().unwrap();
-        let inserted = s.insert_entry(ProviderId::TWITCH, message);
+        let inserted = s.insert_entry(provider, message);
         drop(s);
         if inserted {
             self.wake();
         }
         inserted
     }
-    pub fn translate(&self, login: &str, update: ChannelMessageTranslationUpdate) {
+    #[cfg(test)]
+    pub fn translate_for(
+        &self,
+        provider: ProviderId,
+        login: &str,
+        update: ChannelMessageTranslationUpdate,
+    ) {
         let mut s = self.state.lock().unwrap();
         if !s.active {
             return;
         }
-        s.apply_translation(&RoomRoute::new(ProviderId::TWITCH, login), update);
+        s.apply_translation(&RoomRoute::new(provider, login), update);
         drop(s);
         self.wake();
     }
+    #[cfg(test)]
     pub fn subscribe(self: &Arc<Self>, scope: FeedScope) -> FeedSubscription {
         self.subscribe_provider(ProviderId::TWITCH, scope)
     }
@@ -400,9 +439,9 @@ impl ChatEngine {
                     },
                 }));
                 if let Some(failure) = s
-                    .failures
-                    .get(login)
-                    .filter(|_| provider == ProviderId::TWITCH)
+                    .providers
+                    .get(&provider)
+                    .and_then(|rooms| rooms.failures.get(login))
                 {
                     queue.push_back(Arc::new(FeedFrame {
                         cursor: s.cursor,
@@ -481,6 +520,7 @@ impl ChatEngine {
         true
     }
 
+    #[cfg(test)]
     pub fn attach(
         &self,
         owner: &str,
@@ -488,10 +528,11 @@ impl ChatEngine {
         login: String,
         feed_id: u64,
     ) -> bool {
+        self.configure_provider_rooms(ProviderId::TWITCH, Some(membership::STEADY_ROOMS));
         self.attach_room(ProviderId::TWITCH, owner, request, login, feed_id)
     }
 
-    fn attach_room(
+    pub(super) fn attach_room(
         &self,
         provider: ProviderId,
         owner: &str,
@@ -513,11 +554,10 @@ impl ChatEngine {
         let cursor = s.cursor;
         s.translations
             .open(RoomRoute::new(provider, &login), cursor);
-        if provider == ProviderId::TWITCH {
-            s.membership.open(&login);
-            if let Some(failure) = s.failures.get_mut(&login) {
-                failure.retry_at = Instant::now();
-            }
+        let rooms = s.rooms_for_mut(provider);
+        rooms.membership.open(&login);
+        if let Some(failure) = rooms.failures.get_mut(&login) {
+            failure.retry_at = Instant::now();
         }
         s.leases.insert(
             owner.to_owned(),
@@ -528,14 +568,18 @@ impl ChatEngine {
                 provider,
             },
         );
-        if provider == ProviderId::TWITCH {
-            s.refresh_notice_roster();
-        }
+        s.refresh_notice_roster_for(provider);
         drop(s);
         self.wake();
         true
     }
-    pub fn attach_user_feed(&self, owner: &str, request: &ChatFeedRequest, feed_id: u64) -> bool {
+    pub fn attach_user_feed_for(
+        &self,
+        provider: ProviderId,
+        owner: &str,
+        request: &ChatFeedRequest,
+        feed_id: u64,
+    ) -> bool {
         let mut s = self.state.lock().unwrap();
         if !s.active
             || !s.owners.get(owner).is_some_and(|record| {
@@ -553,7 +597,7 @@ impl ChatEngine {
                 request: request.clone(),
                 kind: LeaseKind::User,
                 feed_id,
-                provider: ProviderId::TWITCH,
+                provider,
             },
         );
         drop(s);
@@ -608,7 +652,7 @@ impl ChatEngine {
         let mut s = self.state.lock().unwrap();
         s.repository.set_limit(settings.message_limit);
         s.settings = settings;
-        s.refresh_notice_roster();
+        s.refresh_notice_rosters();
         drop(s);
         if let Some(formatter) = formatter {
             self.refresh_timestamp_labels(formatter);
@@ -676,15 +720,18 @@ impl ChatEngine {
             }
         });
     }
-    pub fn history(&self, login: &str) -> Vec<ChatTimelineEntry> {
+    #[cfg(test)]
+    pub fn history_for(&self, provider: ProviderId, login: &str) -> Vec<ChatTimelineEntry> {
         self.state
             .lock()
             .unwrap()
             .repository
-            .history(ProviderId::TWITCH, login)
+            .history(provider, login)
     }
-    pub fn user_history(
+    #[cfg(test)]
+    pub fn user_history_for(
         &self,
+        provider: ProviderId,
         scope: &UserHistoryScope,
         target: &UserHistoryTarget,
     ) -> Vec<ChatTimelineEntry> {
@@ -692,7 +739,7 @@ impl ChatEngine {
             .lock()
             .unwrap()
             .repository
-            .user_history(ProviderId::TWITCH, scope, target)
+            .user_history(provider, scope, target)
     }
     pub fn metrics(&self) -> StoreMetrics {
         self.state.lock().unwrap().repository.metrics()
@@ -706,32 +753,45 @@ impl ChatEngine {
         s.notifications = SessionNotifications::default();
         s.subscribers.clear();
         s.leases.clear();
-        s.directory.clear();
+        s.providers.clear();
         s.owners.clear();
-        s.failures.clear();
-        s.membership = Membership::default();
-        s.refresh_notice_roster();
+        s.refresh_notice_rosters();
         drop(s);
         self.wake();
     }
 }
 
 impl EngineState {
-    pub(super) fn refresh_notice_roster(&mut self) {
-        let rooms: Vec<_> = if self.active && self.settings.moderation_notices_enabled {
-            self.membership
-                .foreground
-                .iter()
-                .filter(|login| self.membership.selected.contains(*login))
-                .filter_map(|login| self.directory.get(login).cloned())
-                .collect()
-        } else {
-            Vec::new()
+    pub(super) fn rooms_for_mut(&mut self, provider: ProviderId) -> &mut ProviderRooms {
+        self.providers.entry(provider).or_default()
+    }
+
+    fn refresh_notice_rosters(&mut self) {
+        for provider in self.notices.keys().copied().collect::<Vec<_>>() {
+            self.refresh_notice_roster_for(provider);
+        }
+    }
+
+    pub(super) fn refresh_notice_roster_for(&mut self, provider: ProviderId) {
+        let Some(notices) = self.notices.get_mut(&provider) else {
+            return;
         };
-        self.notices
-            .entry(ProviderId::TWITCH)
-            .or_default()
-            .reconcile(rooms);
+        let mut rooms = Vec::new();
+        if let Some(provider_rooms) = self
+            .providers
+            .get(&provider)
+            .filter(|_| self.active && self.settings.moderation_notices_enabled)
+        {
+            rooms.extend(
+                provider_rooms
+                    .membership
+                    .foreground
+                    .iter()
+                    .filter(|login| provider_rooms.membership.selected.contains(*login))
+                    .filter_map(|login| provider_rooms.directory.get(login).cloned()),
+            );
+        }
+        notices.reconcile(rooms);
     }
 
     fn user_snapshot(&self, provider: ProviderId) -> users::UserDirectoryUpdate {
@@ -816,25 +876,29 @@ impl EngineState {
                     .values()
                     .any(|other| other.provider == lease.provider && matches!(&other.kind, LeaseKind::Room(other_login) if other_login == &login))
                 {
-                    if lease.provider == ProviderId::TWITCH {
-                        self.membership.close(&login);
-                    }
+                    let rooms = self.rooms_for_mut(lease.provider);
+                    rooms.membership.close(&login, rooms.recent_limit);
                     self.translations.close(&RoomRoute::new(lease.provider, &login));
                 }
-                if lease.provider == ProviderId::TWITCH {
-                    self.refresh_notice_roster();
-                }
+                self.refresh_notice_roster_for(lease.provider);
             }
         }
     }
-    pub fn unavailable(&mut self, login: &str, error: String) {
-        self.fail_room(login, error, Instant::now());
+    pub fn unavailable_for(&mut self, provider: ProviderId, login: &str, error: String) {
+        self.fail_room_for(provider, login, error, Instant::now());
     }
-    pub fn fail_room(&mut self, login: &str, error: String, now: Instant) {
-        let previous = self.failures.get(login);
+    pub fn fail_room_for(
+        &mut self,
+        provider: ProviderId,
+        login: &str,
+        error: String,
+        now: Instant,
+    ) {
+        let rooms = self.rooms_for_mut(provider);
+        let previous = rooms.failures.get(login);
         let changed = previous.is_none_or(|failure| failure.reason != error);
         let attempts = previous.map_or(1, |failure| failure.attempts.saturating_add(1));
-        self.failures.insert(
+        rooms.failures.insert(
             login.to_owned(),
             RoomFailure {
                 reason: error.clone(),
@@ -847,7 +911,7 @@ impl EngineState {
         }
         self.cursor += 1;
         self.publish_event(
-            ProviderId::TWITCH,
+            provider,
             login,
             FeedEvent::Unavailable { error },
             None,

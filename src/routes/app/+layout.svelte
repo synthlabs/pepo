@@ -29,7 +29,7 @@
 	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
 	import { InternalRoot } from '$internal';
 	import { channelHeader } from '$lib/chat/channel-header';
-	import { normalizeChannelLogin } from '$lib/sidebar/channels';
+	import { channelStatus, chatRoomPath, routeChannel } from '$lib/sidebar/channels';
 	import { userDirectory } from '$lib/chat/users.svelte';
 
 	let { children } = $props();
@@ -52,11 +52,10 @@
 		}
 	});
 
-	let channelStatus = $derived.by(() => {
-		const login = normalizeChannelLogin(page.params.id);
-		return login ? (channelCache.obj.channels[login] ?? null) : null;
-	});
-	let header = $derived(channelHeader(page.params.id, channelStatus));
+	let activeRoom = $derived(routeChannel(page.url.pathname));
+	let header = $derived(
+		channelHeader(activeRoom?.login, channelStatus(channelCache.obj, activeRoom))
+	);
 	let isSettings = $derived(page.url.pathname === resolve('/app/settings'));
 	let showHeader = $derived(isSettings || header !== null);
 	let shellEl = $state<HTMLDivElement | null>(null);
@@ -172,7 +171,7 @@
 			<Sidebar.Trigger class="fixed top-2 left-2 z-20 md:hidden" />
 		{/if}
 		<div class={cn('flex min-h-0 w-full grow overflow-hidden', isTauriMobile && 'mb-10')}>
-			{#key page.params.id}
+			{#key activeRoom && chatRoomPath(activeRoom)}
 				{@render children?.()}
 			{/key}
 		</div>

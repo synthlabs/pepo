@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { mount, tick } from 'svelte';
-import Route from '../../../../../src/routes/app/chat/[id]/+page.svelte';
+import Route from '../../../../../src/routes/app/chat/[provider]/[id]/+page.svelte';
 import { native } from './native.svelte';
 import '../../../../../src/app.css';
 

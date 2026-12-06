@@ -27,13 +27,13 @@ impl Membership {
         }
     }
 
-    pub fn close(&mut self, login: &str) {
+    pub fn close(&mut self, login: &str, recent_limit: Option<usize>) {
         if self.foreground.remove(login) {
             self.opened.remove(login);
             self.recent.retain(|room| room != login);
             self.recent.push_front(login.to_owned());
             self.lingering.insert(login.to_owned());
-            while self.recent.len() > STEADY_ROOMS {
+            while recent_limit.is_some_and(|limit| self.recent.len() > limit) {
                 if let Some(expired) = self.recent.pop_back() {
                     self.lingering.remove(&expired);
                 }
@@ -87,10 +87,10 @@ impl Membership {
         self.selected.remove(login);
     }
 
-    pub fn would_admit(&self, login: &str, mode: ChatJoinMode) -> bool {
+    pub fn would_admit(&self, login: &str, mode: ChatJoinMode, limit: usize) -> bool {
         self.ranked(mode)
             .iter()
-            .take(STEADY_ROOMS)
+            .take(limit)
             .any(|candidate| candidate == login)
     }
 }
@@ -127,7 +127,7 @@ mod tests {
         m.followed.insert("live".into(), true);
         m.followed.insert("offline".into(), false);
         m.open("closed");
-        m.close("closed");
+        m.close("closed", Some(STEADY_ROOMS));
         m.open("open");
         assert_eq!(m.ranked(ChatJoinMode::All), ["open", "live"]);
         assert_eq!(m.ranked(ChatJoinMode::Recent), ["open", "closed"]);
@@ -145,8 +145,8 @@ mod tests {
         m.open("room000");
         let rooms = m.ranked(ChatJoinMode::Open);
         assert_eq!(rooms[0], "room050");
-        assert!(!m.would_admit("room000", ChatJoinMode::Open));
-        assert!(m.would_admit("room050", ChatJoinMode::Open));
+        assert!(!m.would_admit("room000", ChatJoinMode::Open, STEADY_ROOMS));
+        assert!(m.would_admit("room050", ChatJoinMode::Open, STEADY_ROOMS));
         assert_eq!(STEADY_ROOMS * ROOM_STREAMS + 1, 251);
         assert_eq!(MAX_ROOMS * ROOM_STREAMS + 1, 256);
     }
@@ -158,13 +158,13 @@ mod tests {
         for i in 0..60 {
             let login = format!("room{i:03}");
             m.open(&login);
-            m.close(&login);
+            m.close(&login, Some(STEADY_ROOMS));
         }
         assert_eq!(m.lingering.len(), 50);
         assert_eq!(m.ranked(ChatJoinMode::Recent)[0], "room059");
         assert!(!m.lingering.contains("room009"));
         m.open("room010");
-        m.close("room010");
+        m.close("room010", Some(STEADY_ROOMS));
         assert_eq!(m.ranked(ChatJoinMode::Recent)[0], "room010");
     }
 
@@ -192,7 +192,7 @@ mod tests {
         for i in 0..51 {
             let login = format!("room{i:03}");
             m.open(&login);
-            m.close(&login);
+            m.close(&login, Some(STEADY_ROOMS));
         }
         m.unavailable.insert("room050".into());
         assert_eq!(m.ranked(ChatJoinMode::Recent).len(), 49);

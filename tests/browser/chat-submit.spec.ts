@@ -81,6 +81,7 @@ test('chat submit lifecycle, actionable errors, timer replacement, and cross-vie
 
 	let index = await submit('first message');
 	assert.deepEqual(await run('chatNative.calls[0]'), {
+		provider: 'twitch',
 		broadcasterId: 'maya-id',
 		message: 'first message',
 		diagnostics: {

@@ -503,7 +503,7 @@ for (const scenario of cases) {
 		await click('[aria-controls="settings-more-chat"]');
 
 		if (scenario.name === 'collapsed-dark' || scenario.name === 'expanded-light') {
-			await app.page.goto(`/app/chat/maya?${params}`, { waitUntil: 'domcontentloaded' });
+			await app.page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
 			await waitFor(`!!document.querySelector('[data-chat-fixture]')`);
 			await waitFor(
 				`document.querySelector('[data-sidebar="panel"]').getBoundingClientRect().width === ${scenario.open ? 256 : 48}`
@@ -576,7 +576,7 @@ for (const scenario of cases) {
 			);
 			for (const source of ['settings', 'chat'] as const) {
 				if (source === 'chat') {
-					await click('[data-sidebar="content"] a[href="/app/chat/maya"]');
+					await click('[data-sidebar="content"] a[href="/app/chat/twitch/maya"]');
 					await waitFor(`!!document.querySelector('[data-chat-fixture]')`);
 				}
 				await waitFor(`!!document.querySelector('[data-sidebar-home]')`);
@@ -686,7 +686,7 @@ for (const scenario of cases) {
 				await waitFor(`document.querySelector('img[alt="The project logo"]').naturalWidth > 0`);
 				await evaluate('history.back()');
 				await waitFor(
-					`location.pathname === '/app/${source === 'settings' ? 'settings' : 'chat/maya'}' && !!document.querySelector('[data-sidebar-home]')`
+					`location.pathname === '/app/${source === 'settings' ? 'settings' : 'chat/twitch/maya'}' && !!document.querySelector('[data-sidebar-home]')`
 				);
 			}
 			await app.page.goto(`/app?${params}`, { waitUntil: 'domcontentloaded' });
@@ -819,7 +819,7 @@ test('settings persistence, save status, provider order, and sidebar local state
 		true,
 		'collapse does not replace the old cookie'
 	);
-	for (const route of ['settings', 'chat/maya', 'settings']) {
+	for (const route of ['settings', 'chat/twitch/maya', 'settings']) {
 		await app.page.goto(`/app/${route}`, { waitUntil: 'domcontentloaded' });
 		await waitFor(`document.querySelector('[data-collapsible]')?.dataset.state === 'collapsed'`);
 	}

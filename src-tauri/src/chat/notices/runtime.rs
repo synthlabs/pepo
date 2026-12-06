@@ -1,6 +1,6 @@
 use super::{irc::IrcNoticeProvider, NoticeProvider, NoticeSink, ProviderHealth, NOTICE_CAPACITY};
 use crate::chat::ingress::{ChatIngress, IncomingChatEvent};
-use crate::chat::ChatEngine;
+use crate::chat::{ChatEngine, ProviderId};
 use crate::network::{Failure, NetworkRuntime};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +23,7 @@ pub(super) async fn consume(
 pub(crate) fn start(
     app: &AppHandle,
     engine: Arc<ChatEngine>,
+    provider_id: ProviderId,
     ingress: ChatIngress,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
     let settings_app = app.clone();
@@ -30,7 +31,8 @@ pub(crate) fn start(
         crate::app_settings(settings_app.state::<crate::StateSyncer>().inner()).eventsub
     });
     let provider: Box<dyn NoticeProvider> = Box::new(IrcNoticeProvider::new(settings));
-    let desired = engine.notice_roster();
+    let desired = engine.notice_roster_for(provider_id);
+    let notice_roster = desired.clone();
     let (health, mut health_rx) = watch::channel(ProviderHealth::default());
     let (sender, receiver) = mpsc::channel(NOTICE_CAPACITY);
     let sink = NoticeSink::new(sender, health.clone());
@@ -52,7 +54,7 @@ pub(crate) fn start(
             }
             let status = health_rx.borrow_and_update().clone();
             let network = app.state::<NetworkRuntime>();
-            if engine.notice_roster().borrow().is_empty() {
+            if notice_roster.borrow().is_empty() {
                 network.recovered(&app, "chat.notices.connection");
                 network.recovered(&app, "chat.notices.gap");
                 seen_gaps = status.coverage_gaps;

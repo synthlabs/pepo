@@ -405,6 +405,13 @@ pub(crate) struct AuthSessionGuard<'a> {
 }
 
 impl AuthSessionGuard<'_> {
+    pub fn active_public_token(&self) -> Option<types::UserToken> {
+        self.state
+            .tokens
+            .get(self.state.active_user_id.as_ref()?)
+            .map(|token| token.public.clone())
+    }
+
     pub fn remove_active_token(&mut self) -> Result<(), String> {
         let mut persisted = self.state.persisted();
         persisted.remove_active_token();

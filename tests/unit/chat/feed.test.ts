@@ -26,7 +26,7 @@ function frame(cursor: number): FeedFrame {
 	return { cursor, event: { type: 'snapshot', messages: [] } };
 }
 async function open(f: ReturnType<typeof fixture>, channel = 'a', receive = vi.fn()) {
-	const room = openRoomFeed(channel, receive, f.transport);
+	const room = openRoomFeed({ provider: 'twitch', login: channel }, receive, f.transport);
 	await Promise.resolve();
 	return room;
 }
@@ -41,7 +41,7 @@ describe('room feed lifetime and backpressure', () => {
 		const f = fixture();
 		const users = new UserDirectory();
 		const receive = vi.fn(() => expect(users.get(null, 'maya')?.display_name).toBe('마야'));
-		const room = openRoomFeed('a', receive, f.transport, users);
+		const room = openRoomFeed({ provider: 'twitch', login: 'a' }, receive, f.transport, users);
 		await Promise.resolve();
 		const update: FeedFrame = {
 			cursor: 1,
@@ -166,7 +166,7 @@ describe('room feed lifetime and backpressure', () => {
 					resolve = done;
 				})
 		);
-		const room = openRoomFeed('a', vi.fn(), f.transport);
+		const room = openRoomFeed({ provider: 'twitch', login: 'a' }, vi.fn(), f.transport);
 		room.dispose();
 		resolve({ epoch: 'page' });
 		await expect(room.ready).rejects.toThrow('subscription canceled');
@@ -179,15 +179,15 @@ describe('room feed lifetime and backpressure', () => {
 		vi.mocked(f.transport.context).mockImplementation(
 			() => new Promise((resolve) => contexts.push(resolve))
 		);
-		const first = openRoomFeed('a', vi.fn(), f.transport);
-		const second = openRoomFeed('b', vi.fn(), f.transport);
+		const first = openRoomFeed({ provider: 'twitch', login: 'a' }, vi.fn(), f.transport);
+		const second = openRoomFeed({ provider: 'twitch', login: 'b' }, vi.fn(), f.transport);
 		contexts[1]({ epoch: 'page' });
 		await Promise.resolve();
 		contexts[0]({ epoch: 'page' });
 		await Promise.resolve();
 		const calls = vi.mocked(f.transport.subscribe).mock.calls;
-		expect(calls[0][0]).toBe('b');
-		expect(calls[1][0]).toBe('a');
+		expect(calls[0][0]).toEqual({ provider: 'twitch', login: 'b' });
+		expect(calls[1][0]).toEqual({ provider: 'twitch', login: 'a' });
 		expect(calls[0][1].revision).toBeGreaterThan(calls[1][1].revision);
 		first.dispose();
 		second.dispose();
@@ -196,7 +196,7 @@ describe('room feed lifetime and backpressure', () => {
 		const f = fixture();
 		const receive = vi.fn();
 		vi.mocked(f.transport.subscribe).mockRejectedValue(new Error('channel not found'));
-		const room = openRoomFeed('unknown', receive, f.transport);
+		const room = openRoomFeed({ provider: 'twitch', login: 'unknown' }, receive, f.transport);
 		await expect(room.ready).rejects.toThrow('channel not found');
 		expect(receive).not.toHaveBeenCalled();
 		room.dispose();
@@ -222,7 +222,12 @@ describe('user history feed lifetime and backpressure', () => {
 		const f = historyFixture();
 		const users = new UserDirectory();
 		const receive = vi.fn();
-		const scope = { type: 'channel' as const, channel_id: 'c1', channel_login: 'room1' };
+		const scope = {
+			type: 'channel' as const,
+			provider: 'twitch',
+			channel_id: 'c1',
+			channel_login: 'room1'
+		};
 		const target = { user_id: 'u1', login: 'maya' };
 		const feed = openUserHistoryFeed(scope, target, receive, f.transport, users);
 		await feed.ready;

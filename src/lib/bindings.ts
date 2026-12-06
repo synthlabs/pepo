@@ -6,18 +6,18 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	subscribeChat: (channelName: string, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<ChatRoomInfo, string>(__TAURI_INVOKE("subscribe_chat", { channelName, request, onEvent }, options)),
-	subscribeUserHistory: (scope: UserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
-	postSystemMessage: (room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { room, input }, options)),
+	subscribeChat: (room: ChatRoomRef, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<ChatRoomInfo, string>(__TAURI_INVOKE("subscribe_chat", { room, request, onEvent }, options)),
+	subscribeUserHistory: (scope: ChatUserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
+	postSystemMessage: (provider: string, room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { provider, room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
 	acknowledgeChat: (request: ChatFeedRequest, cursor: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("acknowledge_chat", { request, cursor }, options),
 	formatChatTimestamps: (locale: string, style: TimestampStyle, timestamps: string[], options?: InvokeOptions) => typedError<ChatTimestampBatch, string>(__TAURI_INVOKE("format_chat_timestamps", { locale, style, timestamps }, options)),
-	getChatEngineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<EngineStatus>("get_chat_engine_status", undefined, options),
+	getChatEngineStatus: (provider: string, options?: InvokeOptions) => typedError<EngineStatus, string>(__TAURI_INVOKE("get_chat_engine_status", { provider }, options)),
 	getChatFeedContext: (options?: InvokeOptions) => typedError<ChatFeedContext, string>(__TAURI_INVOKE("get_chat_feed_context", undefined, options)),
 	login: (quick: boolean, options?: InvokeOptions) => typedError<LoginOutcome, string>(__TAURI_INVOKE("login", { quick }, options)),
 	cancelLogin: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_login", undefined, options)),
 	logout: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("logout", undefined, options)),
-	sendChatMessage: (broadcasterId: string, message: string, diagnostics: ChatSendDiagnostics | null, options?: InvokeOptions) => typedError<null, ChatSendError>(__TAURI_INVOKE("send_chat_message", { broadcasterId, message, diagnostics }, options)),
+	sendChatMessage: (provider: string, broadcasterId: string, message: string, diagnostics: ChatSendDiagnostics | null, options?: InvokeOptions) => typedError<null, ChatSendError>(__TAURI_INVOKE("send_chat_message", { provider, broadcasterId, message, diagnostics }, options)),
 	subscribeState: (name: string, channel: Channel<SyncMessage>, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel }, options)),
 	unsubscribeState: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_state", { name, subscriberId }, options)),
 	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
@@ -119,9 +119,7 @@ export type CardAnchor = {
 };
 
 export type ChannelCache = {
-	channels: { [key in string]: ChannelStatus },
-	load_state: ChannelCacheLoadState,
-	last_refreshed_at: number | null,
+	providers: { [key in string]: ProviderChannelCache },
 };
 
 export type ChannelCacheLoadState = "idle" | "loading" | "ready" | "error";
@@ -229,6 +227,11 @@ export type ChatRoomInfo = {
 	broadcaster_name: string,
 };
 
+export type ChatRoomRef = {
+	provider: string,
+	login: string,
+};
+
 export type ChatSendDiagnostics = {
 	attempt_id: string,
 	channel_login: string,
@@ -307,6 +310,8 @@ export type ChatTimestampFormat = {
 };
 
 export type ChatTranslationLayout = "language_tag" | "message_text" | "timestamp_end" | "connector";
+
+export type ChatUserHistoryScope = { type: "channel"; provider: string; channel_id: string; channel_login: string } | { type: "all" };
 
 export type CheerFragment = {
 	index: number,
@@ -500,6 +505,17 @@ export type ObservedUser = {
 
 export type ProfileStatus = "loading" | "ready" | "unavailable" | "error";
 
+export type ProviderChannelCache = {
+	channels: { [key in string]: ChannelStatus },
+	load_state: ChannelCacheLoadState,
+	last_refreshed_at: number | null,
+};
+
+export type ProviderEngineStatus = {
+	provider: string,
+	status: EngineStatus,
+};
+
 export type ProviderSettings = {
 	http_connect_timeout_secs: number,
 	http_request_timeout_secs: number,
@@ -597,6 +613,8 @@ export type UserCardChrome = "compact" | "native";
 export type UserCardPlacement = "near_username" | "centered" | "os";
 
 export type UserCardState = {
+	provider: string,
+	profile_url: string | null,
 	user: ObservedUser,
 	profile_image_url: string | null,
 	channel_id: string,
@@ -611,6 +629,7 @@ export type UserCardState = {
 };
 
 export type UserCardTarget = {
+	provider: string,
 	user_id: string | null,
 	login: string,
 	display_name: string,
@@ -620,8 +639,6 @@ export type UserCardTarget = {
 };
 
 export type UserDirectoryUpdate = { type: "snapshot"; users: ObservedUser[] } | { type: "delta"; upserts: ObservedUser[]; removed: string[] };
-
-export type UserHistoryScope = { type: "channel"; channel_id: string; channel_login: string } | { type: "all" };
 
 export type UserHistoryTarget = {
 	user_id: string | null,

@@ -163,13 +163,13 @@ for (const theme of ['dark', 'light'] as const) {
 					await evaluate(
 						`Array.from(document.querySelectorAll('header button'), button => button.getAttribute('aria-label'))`
 					),
-					['Open in Twitch', 'Pin user card', ...(chrome === 'compact' ? ['Close user card'] : [])]
+					['Open profile', 'Pin user card', ...(chrome === 'compact' ? ['Close user card'] : [])]
 				);
 				assert.equal(await evaluate(`!!document.querySelector('[data-user-card-footer]')`), false);
 
 				for (const [label, tooltip, preceding, modifiers] of [
-					['Open in Twitch', 'Open in Twitch', 'Pin user card', 8],
-					['Pin user card', 'Keep this card open', 'Open in Twitch', 0]
+					['Open profile', 'Open profile', 'Pin user card', 8],
+					['Pin user card', 'Keep this card open', 'Open profile', 0]
 				] as const) {
 					const selector = `[aria-label="${label}"]`;
 					await evaluate(
@@ -211,7 +211,7 @@ for (const theme of ['dark', 'light'] as const) {
 					await waitFor(`!document.querySelector('[role="tooltip"]')`);
 				}
 
-				await evaluate(`document.querySelector('[aria-label="Open in Twitch"]').focus()`);
+				await evaluate(`document.querySelector('[aria-label="Open profile"]').focus()`);
 				await sendKey(send, 'Tab', 'Tab', 9);
 				await waitFor(`!!document.querySelector('[role="tooltip"]')`);
 				await sendKey(send, 'Enter', 'Enter', 13, 0, '\r');
@@ -253,7 +253,7 @@ for (const theme of ['dark', 'light'] as const) {
 				);
 				assert.equal(
 					await evaluate(
-						`document.querySelector('[aria-label="Open in Twitch"]').getBoundingClientRect().bottom <= 32`
+						`document.querySelector('[aria-label="Open profile"]').getBoundingClientRect().bottom <= 32`
 					),
 					true,
 					'Twitch button stays visible above the scrolling details'
@@ -315,10 +315,10 @@ for (const theme of ['dark', 'light'] as const) {
 					await evaluate(
 						`Array.from(document.querySelectorAll('header button'), button => button.getAttribute('aria-label'))`
 					),
-					['Open in Twitch', ...(chrome === 'compact' ? ['Close user card'] : [])]
+					['Open profile', ...(chrome === 'compact' ? ['Close user card'] : [])]
 				);
 				await evaluate(
-					`document.querySelector('[aria-label="Open in Twitch"]').click(); document.querySelector('[aria-label="Open in Twitch"]').focus()`
+					`document.querySelector('[aria-label="Open profile"]').click(); document.querySelector('[aria-label="Open profile"]').focus()`
 				);
 				await sendKey(send, 'Enter', 'Enter', 13, 0, '\r');
 				await sendKey(send, ' ', 'Space', 32, 0, ' ');

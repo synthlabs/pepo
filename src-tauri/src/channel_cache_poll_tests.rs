@@ -98,14 +98,14 @@ impl twitch_api::HttpClient for ScriptedClient {
 
 #[derive(Clone)]
 struct Published {
-    cache: types::ChannelCache,
+    cache: types::ProviderChannelCache,
     followed: Vec<String>,
     updates: usize,
 }
 
 impl Default for Published {
     fn default() -> Self {
-        let mut cache = types::ChannelCache::default();
+        let mut cache = types::ProviderChannelCache::default();
         cache.channels.insert(
             "retained".to_owned(),
             types::ChannelStatus {

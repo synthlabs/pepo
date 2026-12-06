@@ -1,10 +1,11 @@
 use crate::chat::{
+    provider::ChatProvider,
     runtime::ChatRuntime,
     users::{ObservedUser, UserProfile},
-    ChatEngine,
+    ChatEngine, ProviderId,
 };
 use crate::types::{AppearanceTheme, BadgeRef, UserCardChrome, UserCardPlacement};
-use crate::{app_settings, network::NetworkRuntime, token::TokenManager, StateSyncer};
+use crate::{app_settings, network::NetworkRuntime, StateSyncer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{
@@ -22,6 +23,7 @@ const DEFAULT_MAX_AUTO_HEIGHT: f64 = 420.0;
 
 #[derive(Clone, Debug, Deserialize, specta::Type)]
 pub struct UserCardTarget {
+    pub provider: String,
     pub user_id: Option<String>,
     pub login: String,
     pub display_name: String,
@@ -53,6 +55,8 @@ pub enum ProfileStatus {
 
 #[derive(Clone, Debug, PartialEq, Serialize, specta::Type)]
 pub struct UserCardState {
+    pub provider: String,
+    pub profile_url: Option<String>,
     pub user: ObservedUser,
     pub profile_image_url: Option<String>,
     pub channel_id: String,
@@ -67,6 +71,7 @@ pub struct UserCardState {
 }
 
 struct Card {
+    provider: Arc<dyn ChatProvider>,
     target: UserCardTarget,
     state: UserCardState,
     activation: u64,
@@ -100,9 +105,10 @@ struct Registry {
 }
 
 impl Registry {
-    fn find(&self, target: &UserCardTarget) -> Option<String> {
+    fn find(&self, provider: ProviderId, target: &UserCardTarget) -> Option<String> {
         self.cards
             .iter()
+            .filter(|(_, card)| card.provider.id() == provider)
             .find(|(_, card)| match (&target.user_id, &card.target.user_id) {
                 (Some(a), Some(b)) => a == b,
                 _ => target.login.eq_ignore_ascii_case(&card.target.login),
@@ -148,11 +154,14 @@ impl Registry {
         let card = self.cards.get_mut(label)?;
         card.target.user_id = Some(id.into());
         card.target.login = login.into();
+        let provider = card.provider.id();
         let other = self
             .cards
             .iter()
             .find(|(other, card)| {
-                other.as_str() != label && card.target.user_id.as_deref() == Some(id)
+                other.as_str() != label
+                    && card.provider.id() == provider
+                    && card.target.user_id.as_deref() == Some(id)
             })
             .map(|(label, _)| label.clone());
         let Some(other) = other else {
@@ -169,6 +178,14 @@ impl Registry {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FlightKey {
+    session: usize,
+    provider: ProviderId,
+    user_id: Option<String>,
+    login: Option<String>,
+}
+
 type LookupResult = Result<Option<UserProfile>, String>;
 struct Flight {
     id: u64,
@@ -178,13 +195,22 @@ struct Flight {
 #[derive(Default)]
 pub struct UserCardRuntime {
     registry: Mutex<Registry>,
-    flights: Mutex<HashMap<String, Flight>>,
+    flights: Mutex<HashMap<FlightKey, Flight>>,
     next: AtomicU64,
 }
 
 impl UserCardRuntime {
     fn next(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn provider_for_window(&self, label: &str) -> Option<ProviderId> {
+        self.registry
+            .lock()
+            .unwrap()
+            .cards
+            .get(label)
+            .map(|card| card.provider.id())
     }
 
     pub fn close_all(&self, app: &AppHandle) {
@@ -240,13 +266,16 @@ impl UserCardRuntime {
             .unwrap()
             .cards
             .get(label)
-            .map(|card| card.target.clone());
-        let Some(target) = target else {
+            .map(|card| (card.provider.clone(), card.target.clone()));
+        let Some((provider, target)) = target else {
             return;
         };
-        let Some(cached) =
-            engine.cached_user(target.user_id.as_deref(), &target.login, &target.channel_id)
-        else {
+        let Some(cached) = engine.cached_user_for(
+            provider.id(),
+            target.user_id.as_deref(),
+            &target.login,
+            &target.channel_id,
+        ) else {
             return;
         };
         let changed = {
@@ -263,6 +292,7 @@ impl UserCardRuntime {
             let old = card.state.clone();
             card.target.user_id = Some(cached.user.user_id.clone());
             card.target.login = cached.user.login.clone();
+            card.state.profile_url = provider.user_profile_url(&cached.user.login);
             card.state.user = cached.user;
             card.state.profile_image_url = cached.profile_image_url;
             card.state.badges = cached.badges;
@@ -303,14 +333,16 @@ impl UserCardRuntime {
     fn lookup(
         &self,
         app: AppHandle,
+        provider: Arc<dyn ChatProvider>,
         target: UserCardTarget,
         engine: Arc<ChatEngine>,
     ) -> watch::Receiver<Option<LookupResult>> {
-        let key = format!(
-            "{:p}:{}",
-            Arc::as_ptr(&engine),
-            target.user_id.as_deref().unwrap_or(&target.login)
-        );
+        let key = FlightKey {
+            session: Arc::as_ptr(&engine) as usize,
+            provider: provider.id(),
+            user_id: target.user_id.clone(),
+            login: target.user_id.is_none().then(|| target.login.clone()),
+        };
         let mut flights = self.flights.lock().unwrap();
         if let Some(flight) = flights.get(&key) {
             return flight.sender.subscribe();
@@ -325,15 +357,15 @@ impl UserCardRuntime {
             },
         );
         tauri::async_runtime::spawn(async move {
-            let started = engine.user_cache_clock();
+            let started = engine.user_cache_clock_for(provider.id());
             let result = tokio::select! {
                 _ = sender.closed() => None,
-                result = fetch_profile(&app, &target) => Some(result),
+                result = provider.fetch_user_profile(&app, target.user_id.as_deref(), &target.login) => Some(result),
             };
             if let Some(result) = result {
                 if engine.active() {
                     if let Ok(Some(profile)) = &result {
-                        engine.observe_user_profile(profile.clone(), started);
+                        engine.observe_user_profile_for(provider.id(), profile.clone(), started);
                     }
                     sender.send_replace(Some(result));
                 }
@@ -349,7 +381,7 @@ impl UserCardRuntime {
 
     fn refresh(&self, app: AppHandle, label: String, engine: Arc<ChatEngine>) {
         let request = self.next();
-        let target = {
+        let (provider, target) = {
             let mut registry = self.registry.lock().unwrap();
             let Some(card) = registry.cards.get_mut(&label) else {
                 return;
@@ -357,10 +389,10 @@ impl UserCardRuntime {
             card.request = request;
             card.state.profile_status = ProfileStatus::Loading;
             card.state.error = None;
-            card.target.clone()
+            (card.provider.clone(), card.target.clone())
         };
         self.publish(&app, &label);
-        let mut receiver = self.lookup(app.clone(), target, engine.clone());
+        let mut receiver = self.lookup(app.clone(), provider, target, engine.clone());
         let owner = label.clone();
         let task = tauri::async_runtime::spawn(async move {
             let result = loop {
@@ -415,37 +447,6 @@ impl UserCardRuntime {
     }
 }
 
-async fn fetch_profile(app: &AppHandle, target: &UserCardTarget) -> LookupResult {
-    let _request = app
-        .state::<NetworkRuntime>()
-        .request_guard(app, "twitch")
-        .await;
-    let manager = app.state::<TokenManager>();
-    let snapshot = manager
-        .active_snapshot()
-        .await
-        .ok_or("Sign in again to load this profile.")?;
-    let snapshot = manager
-        .ready_token_for_session(&snapshot.identity)
-        .await
-        .map_err(|_| "Could not authenticate with Twitch. Try again.".to_string())?;
-    let client = app.state::<twitch_api::HelixClient<'static, reqwest::Client>>();
-    let result = if let Some(id) = &target.user_id {
-        client.get_user_from_id(id.as_str(), &snapshot.token).await
-    } else {
-        client
-            .get_user_from_login(target.login.as_str(), &snapshot.token)
-            .await
-    };
-    result
-        .map(|user| user.map(UserProfile::from))
-        .map_err(|error| {
-            let failure = crate::network::Failure::helix(error);
-            tracing::warn!(category = failure.category, "user profile lookup failed");
-            "Could not load this profile from Twitch. Try again.".into()
-        })
-}
-
 fn user_card_title(display_name: &str, login: &str, channel_login: &str) -> String {
     let name = if display_name.is_empty() {
         login
@@ -453,14 +454,6 @@ fn user_card_title(display_name: &str, login: &str, channel_login: &str) -> Stri
         display_name
     };
     format!("{name} #{channel_login}")
-}
-
-fn valid_login(login: &str) -> bool {
-    !login.is_empty()
-        && login.len() <= 25
-        && login
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn fit_position(x: f64, y: f64, width: f64, height: f64, area: (f64, f64, f64, f64)) -> (i32, i32) {
@@ -648,8 +641,9 @@ pub async fn open_user_card(
     target.login = target.login.trim().to_ascii_lowercase();
     target.channel_login = target.channel_login.trim().to_ascii_lowercase();
     target.user_id = target.user_id.filter(|id| !id.is_empty());
-    if !valid_login(&target.login)
-        || !valid_login(&target.channel_login)
+    let (engine, provider) = app.state::<ChatRuntime>().provider(&target.provider)?;
+    if !provider.valid_user_login(&target.login)
+        || !provider.valid_user_login(&target.channel_login)
         || target.channel_id.is_empty()
         || [
             target.anchor.x,
@@ -662,11 +656,13 @@ pub async fn open_user_card(
     {
         return Err("This user reference is incomplete.".into());
     }
-    let engine = app.state::<ChatRuntime>().current()?;
     let runtime = app.state::<UserCardRuntime>();
-    if let Some(cached) =
-        engine.cached_user(target.user_id.as_deref(), &target.login, &target.channel_id)
-    {
+    if let Some(cached) = engine.cached_user_for(
+        provider.id(),
+        target.user_id.as_deref(),
+        &target.login,
+        &target.channel_id,
+    ) {
         target.user_id = Some(cached.user.user_id);
         target.login = cached.user.login;
         target.display_name = cached.user.display_name;
@@ -682,7 +678,7 @@ pub async fn open_user_card(
     let label = format!("user-card-{activation}");
     let existing = {
         let mut registry = runtime.registry.lock().unwrap();
-        if let Some(existing) = registry.find(&target) {
+        if let Some(existing) = registry.find(provider.id(), &target) {
             let card = registry.cards.get_mut(&existing).unwrap();
             card.target = target.clone();
             card.activation = activation;
@@ -694,7 +690,10 @@ pub async fn open_user_card(
             registry.cards.insert(
                 label.clone(),
                 Card {
+                    provider: provider.clone(),
                     state: UserCardState {
+                        provider: provider.id().as_str().into(),
+                        profile_url: provider.user_profile_url(&target.login),
                         user: ObservedUser {
                             user_id: target.user_id.clone().unwrap_or_default(),
                             login: target.login.clone(),

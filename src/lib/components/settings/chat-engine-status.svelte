@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { listen } from '@tauri-apps/api/event';
-	import { commands, type EngineStatus } from '$lib/bindings';
+	import { commands, type EngineStatus, type ProviderEngineStatus } from '$lib/bindings';
+	const provider = 'twitch';
 	let status = $state<EngineStatus | null>(null);
 	let error = $state('');
 	onMount(() => {
@@ -11,10 +12,10 @@
 		let unlisten: (() => void) | undefined;
 		void (async () => {
 			try {
-				const cleanup = await listen<EngineStatus>('chat_engine_status', (event) => {
-					if (!closed) {
+				const cleanup = await listen<ProviderEngineStatus>('chat_engine_status', (event) => {
+					if (!closed && event.payload.provider === provider) {
 						received = true;
-						status = event.payload;
+						status = event.payload.status;
 					}
 				});
 				if (closed) {
@@ -22,8 +23,11 @@
 					return;
 				}
 				unlisten = cleanup;
-				const initial = await commands.getChatEngineStatus();
-				if (!closed && !received) status = initial;
+				const initial = await commands.getChatEngineStatus(provider);
+				if (!closed && !received) {
+					if (initial.status === 'ok') status = initial.data;
+					else error = initial.error;
+				}
 			} catch (cause) {
 				if (!closed) error = String(cause);
 			}

@@ -133,7 +133,12 @@ fn identical_native_ids_are_isolated_in_history_and_live_feeds() {
         submit(&fixture, "Fixture name"),
         IngestOutcome::Rejected
     ));
-    assert_eq!(engine.mention_notifications().len(), 1);
+    assert_eq!(
+        engine
+            .mention_notifications_for(crate::chat::ProviderId::TWITCH)
+            .len(),
+        1
+    );
     assert_eq!(
         engine
             .state
@@ -203,14 +208,21 @@ fn identical_native_ids_are_isolated_in_history_and_live_feeds() {
             if users.iter().any(|user| user.user_id == "author-id" && user.display_name == name))
         );
     }
-    assert_eq!(engine.history("room").len(), 2);
+    assert_eq!(
+        engine
+            .history_for(crate::chat::ProviderId::TWITCH, "room")
+            .len(),
+        2
+    );
     engine.shutdown();
     let replacement = ChatEngine::new(ChatSettings::default());
     assert!(matches!(
         submit(&fixture, "Fixture name"),
         IngestOutcome::Rejected
     ));
-    assert!(replacement.history("room").is_empty());
+    assert!(replacement
+        .history_for(crate::chat::ProviderId::TWITCH, "room")
+        .is_empty());
 }
 
 #[test]

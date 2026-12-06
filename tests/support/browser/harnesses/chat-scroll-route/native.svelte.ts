@@ -2,7 +2,7 @@
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 
 export const settings = $state(structuredClone(DEFAULT_APP_SETTINGS));
-export const page = { params: { id: 'fixture' } };
+export const page = { params: { provider: 'twitch', id: 'fixture' } };
 export const authState = {
 	obj: { phase: 'authorized', token: { login: 'fixture', user_id: '1' } }
 };

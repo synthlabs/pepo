@@ -3,8 +3,8 @@ import { commands, type ChatRoomInfo, type SystemMessageInput } from '$lib/bindi
 export type SystemMessageDraft = Pick<SystemMessageInput, 'segments'> &
 	Partial<Pick<SystemMessageInput, 'message_id' | 'ts' | 'icon'>>;
 
-export function postSystemMessage(room: ChatRoomInfo, draft: SystemMessageDraft) {
-	return commands.postSystemMessage(room, {
+export function postSystemMessage(provider: string, room: ChatRoomInfo, draft: SystemMessageDraft) {
+	return commands.postSystemMessage(provider, room, {
 		message_id: draft.message_id ?? crypto.randomUUID(),
 		ts: draft.ts ?? new Date().toISOString(),
 		segments: draft.segments,

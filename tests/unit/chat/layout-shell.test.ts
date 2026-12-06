@@ -3,7 +3,10 @@ import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 
 const appLayout = readFileSync(path.resolve('src/routes/app/+layout.svelte'), 'utf8');
-const chatPage = readFileSync(path.resolve('src/routes/app/chat/[id]/+page.svelte'), 'utf8');
+const chatPage = readFileSync(
+	path.resolve('src/routes/app/chat/[provider]/[id]/+page.svelte'),
+	'utf8'
+);
 
 describe('chat layout containment', () => {
 	test('provides a definite, non-growing app-shell height chain', () => {

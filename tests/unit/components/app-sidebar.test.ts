@@ -91,9 +91,13 @@ beforeEach(() => {
 	if (storeHarness.cache) {
 		storeHarness.cache.ready = true;
 		storeHarness.cache.obj = {
-			channels: {},
-			load_state: 'idle',
-			last_refreshed_at: null
+			providers: {
+				twitch: {
+					channels: {},
+					load_state: 'idle',
+					last_refreshed_at: null
+				}
+			}
 		};
 	}
 	vi.stubGlobal('matchMedia', () => ({
@@ -146,39 +150,43 @@ function followingLinks(): HTMLAnchorElement[] {
 describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 	it('renders persisted followed channels immediately on mount without waiting on RPCs', async () => {
 		storeHarness.cache!.obj = {
-			channels: {
-				zeta: makeChannel({ broadcaster_id: '2', login: 'zeta', display_name: 'Zeta' }),
-				maya: makeChannel({
-					broadcaster_id: '1',
-					login: 'maya',
-					display_name: 'Maya',
-					is_live: true,
-					stream: {
-						game_id: 'g',
-						game_name: 'Game',
-						id: 's1',
-						language: 'en',
-						is_mature: false,
-						started_at: '2026-01-01T00:00:00Z',
-						tags: [],
-						thumbnail_url: '',
-						title: 'Live stream',
-						user_id: '1',
-						user_name: 'Maya',
-						user_login: 'maya',
-						viewer_count: 120
-					}
-				})
-			},
-			load_state: 'loading',
-			last_refreshed_at: 1700000000000
+			providers: {
+				twitch: {
+					channels: {
+						zeta: makeChannel({ broadcaster_id: '2', login: 'zeta', display_name: 'Zeta' }),
+						maya: makeChannel({
+							broadcaster_id: '1',
+							login: 'maya',
+							display_name: 'Maya',
+							is_live: true,
+							stream: {
+								game_id: 'g',
+								game_name: 'Game',
+								id: 's1',
+								language: 'en',
+								is_mature: false,
+								started_at: '2026-01-01T00:00:00Z',
+								tags: [],
+								thumbnail_url: '',
+								title: 'Live stream',
+								user_id: '1',
+								user_name: 'Maya',
+								user_login: 'maya',
+								viewer_count: 120
+							}
+						})
+					},
+					load_state: 'loading',
+					last_refreshed_at: 1700000000000
+				}
+			}
 		};
 
 		await render();
 
 		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual([
-			'/app/chat/maya',
-			'/app/chat/zeta'
+			'/app/chat/twitch/maya',
+			'/app/chat/twitch/zeta'
 		]);
 		expect(document.querySelector('[data-sidebar-following-state]')).toBeNull();
 	});
@@ -187,18 +195,26 @@ describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 		const network = new NetworkStatusController();
 		const showSpy = vi.spyOn(network, 'show');
 		storeHarness.cache!.obj = {
-			channels: {},
-			load_state: 'loading',
-			last_refreshed_at: null
+			providers: {
+				twitch: {
+					channels: {},
+					load_state: 'loading',
+					last_refreshed_at: null
+				}
+			}
 		};
 
 		await render(network);
 		expect(document.querySelector('[data-sidebar-following-state="loading"]')).not.toBeNull();
 
 		storeHarness.cache!.obj = {
-			channels: {},
-			load_state: 'error',
-			last_refreshed_at: null
+			providers: {
+				twitch: {
+					channels: {},
+					load_state: 'error',
+					last_refreshed_at: null
+				}
+			}
 		};
 		await flushUi();
 		expect(document.querySelector('[data-sidebar-following-state="error"]')).not.toBeNull();
@@ -211,40 +227,52 @@ describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 		expect(showSpy).toHaveBeenCalledWith(button);
 
 		storeHarness.cache!.obj = {
-			channels: {
-				maya: makeChannel({ login: 'maya', display_name: 'Maya' })
-			},
-			load_state: 'ready',
-			last_refreshed_at: 1700000000000
+			providers: {
+				twitch: {
+					channels: {
+						maya: makeChannel({ login: 'maya', display_name: 'Maya' })
+					},
+					load_state: 'ready',
+					last_refreshed_at: 1700000000000
+				}
+			}
 		};
 		await flushUi();
 
 		expect(document.querySelector('[data-sidebar-following-state]')).toBeNull();
-		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/maya']);
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/twitch/maya']);
 	});
 
 	it('keeps cached followed channels visible when a background refresh fails', async () => {
 		storeHarness.cache!.obj = {
-			channels: {
-				maya: makeChannel({ login: 'maya', display_name: 'Maya' })
-			},
-			load_state: 'error',
-			last_refreshed_at: 1700000000000
+			providers: {
+				twitch: {
+					channels: {
+						maya: makeChannel({ login: 'maya', display_name: 'Maya' })
+					},
+					load_state: 'error',
+					last_refreshed_at: 1700000000000
+				}
+			}
 		};
 
 		await render();
-		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/maya']);
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/twitch/maya']);
 		expect(document.querySelector('[data-sidebar-following-state="error"]')).toBeNull();
 	});
 
 	it('reacts to follow/unfollow, metadata updates, search, and empty state', async () => {
 		storeHarness.cache!.obj = {
-			channels: {
-				korean: makeChannel({ broadcaster_id: '1', login: 'korean', display_name: '마야' }),
-				maya: makeChannel({ broadcaster_id: '2', login: 'maya', display_name: 'Maya' })
-			},
-			load_state: 'ready',
-			last_refreshed_at: 1700000000000
+			providers: {
+				twitch: {
+					channels: {
+						korean: makeChannel({ broadcaster_id: '1', login: 'korean', display_name: '마야' }),
+						maya: makeChannel({ broadcaster_id: '2', login: 'maya', display_name: 'Maya' })
+					},
+					load_state: 'ready',
+					last_refreshed_at: 1700000000000
+				}
+			}
 		};
 
 		await render();
@@ -252,7 +280,9 @@ describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 		searchInput.value = '마야';
 		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
 		await flushUi();
-		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/korean']);
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual([
+			'/app/chat/twitch/korean'
+		]);
 
 		searchInput.value = 'nomatch';
 		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -264,60 +294,72 @@ describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 		await flushUi();
 
 		storeHarness.cache!.obj = {
-			channels: {
-				maya: makeChannel({
-					broadcaster_id: '2',
-					login: 'maya',
-					display_name: 'Maya Updated',
-					profile_image_url: 'https://example.com/updated.png'
-				})
-			},
-			load_state: 'ready',
-			last_refreshed_at: 1700000001000
+			providers: {
+				twitch: {
+					channels: {
+						maya: makeChannel({
+							broadcaster_id: '2',
+							login: 'maya',
+							display_name: 'Maya Updated',
+							profile_image_url: 'https://example.com/updated.png'
+						})
+					},
+					load_state: 'ready',
+					last_refreshed_at: 1700000001000
+				}
+			}
 		};
 		await flushUi();
 		expect(followingLinks()).toHaveLength(1);
 		expect(followingLinks()[0].textContent).toContain('Maya Updated');
 
 		storeHarness.cache!.obj = {
-			channels: {},
-			load_state: 'ready',
-			last_refreshed_at: 1700000002000
+			providers: {
+				twitch: {
+					channels: {},
+					load_state: 'ready',
+					last_refreshed_at: 1700000002000
+				}
+			}
 		};
 		await flushUi();
 		expect(document.querySelector('[data-sidebar-following-state="empty"]')).not.toBeNull();
 	});
 
 	it('shows only the active non-followed route in the extra group and navigates cleanly on search submit', async () => {
-		mocks.page.url = new URL('http://localhost/app/chat/Summit1G');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/Summit1G');
 		storeHarness.cache!.obj = {
-			channels: {
-				maya: makeChannel({ broadcaster_id: '1', login: 'maya', is_followed: true }),
-				summit1g: makeChannel({
-					broadcaster_id: '2',
-					login: 'summit1g',
-					display_name: 'summit1g',
-					is_followed: false,
-					is_joined: true
-				}),
-				other_guest: makeChannel({
-					broadcaster_id: '3',
-					login: 'other_guest',
-					display_name: 'Other Guest',
-					is_followed: false,
-					is_joined: true
-				})
-			},
-			load_state: 'ready',
-			last_refreshed_at: 1700000000000
+			providers: {
+				twitch: {
+					channels: {
+						maya: makeChannel({ broadcaster_id: '1', login: 'maya', is_followed: true }),
+						summit1g: makeChannel({
+							broadcaster_id: '2',
+							login: 'summit1g',
+							display_name: 'summit1g',
+							is_followed: false,
+							is_joined: true
+						}),
+						other_guest: makeChannel({
+							broadcaster_id: '3',
+							login: 'other_guest',
+							display_name: 'Other Guest',
+							is_followed: false,
+							is_joined: true
+						})
+					},
+					load_state: 'ready',
+					last_refreshed_at: 1700000000000
+				}
+			}
 		};
 
 		await render();
 		const extraLinks = Array.from(
 			document.querySelectorAll<HTMLAnchorElement>('[data-sidebar-extra-channel] a')
 		);
-		expect(extraLinks.map((a) => a.getAttribute('href'))).toEqual(['/app/chat/summit1g']);
-		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/maya']);
+		expect(extraLinks.map((a) => a.getAttribute('href'))).toEqual(['/app/chat/twitch/summit1g']);
+		expect(followingLinks().map((a) => a.getAttribute('href'))).toEqual(['/app/chat/twitch/maya']);
 
 		mocks.page.url = new URL('http://localhost/app');
 		await flushUi();
@@ -328,7 +370,7 @@ describe('AppSidebar driven by SyncedState<ChannelCache>', () => {
 		searchInput.dispatchEvent(new Event('input', { bubbles: true }));
 		searchInput.closest('form')!.requestSubmit();
 		await flushUi();
-		expect(mocks.goto).toHaveBeenCalledWith('/app/chat/lirik');
+		expect(mocks.goto).toHaveBeenCalledWith('/app/chat/twitch/lirik');
 	});
 });
 
@@ -406,22 +448,26 @@ describe('AppSidebar active channel indicator', () => {
 
 	it('slides on channel switches across followed and unfollowed groups and snaps on reorders or search', async () => {
 		mockSidebarGeometry();
-		mocks.page.url = new URL('http://localhost/app/chat/alpha');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/alpha');
 		storeHarness.cache!.obj = {
-			channels: {
-				alpha: makeChannel({ broadcaster_id: '1', login: 'alpha', display_name: 'Alpha' }),
-				beta: makeChannel({ broadcaster_id: '2', login: 'beta', display_name: 'Beta' }),
-				gamma: makeChannel({ broadcaster_id: '3', login: 'gamma', display_name: 'Gamma' }),
-				guest: makeChannel({
-					broadcaster_id: '4',
-					login: 'guest',
-					display_name: 'Guest',
-					is_followed: false,
-					is_joined: true
-				})
-			},
-			load_state: 'ready',
-			last_refreshed_at: 1700000000000
+			providers: {
+				twitch: {
+					channels: {
+						alpha: makeChannel({ broadcaster_id: '1', login: 'alpha', display_name: 'Alpha' }),
+						beta: makeChannel({ broadcaster_id: '2', login: 'beta', display_name: 'Beta' }),
+						gamma: makeChannel({ broadcaster_id: '3', login: 'gamma', display_name: 'Gamma' }),
+						guest: makeChannel({
+							broadcaster_id: '4',
+							login: 'guest',
+							display_name: 'Guest',
+							is_followed: false,
+							is_joined: true
+						})
+					},
+					load_state: 'ready',
+					last_refreshed_at: 1700000000000
+				}
+			}
 		};
 
 		await render();
@@ -431,26 +477,26 @@ describe('AppSidebar active channel indicator', () => {
 		expect(indicatorEl().dataset.sliding).toBe('false');
 		expect(indicatorEl().style.transform).toBe('translateY(36px)');
 		expect(indicatorEl().style.height).toBe('40px');
-		expect(document.querySelector('a[href="/app/chat/alpha"]')?.getAttribute('aria-current')).toBe(
-			'page'
-		);
+		expect(
+			document.querySelector('a[href="/app/chat/twitch/alpha"]')?.getAttribute('aria-current')
+		).toBe('page');
 
 		// Switching within Following slides to Gamma.
-		mocks.page.url = new URL('http://localhost/app/chat/gamma');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/gamma');
 		await flushUi();
 		expect(indicatorEl().dataset.state).toBe('visible');
 		expect(indicatorEl().dataset.sliding).toBe('true');
 		expect(indicatorEl().style.transform).toBe('translateY(132px)');
 
 		// Switching to an unfollowed channel slides across the Following header into extra_channel.
-		mocks.page.url = new URL('http://localhost/app/chat/guest');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/guest');
 		await flushUi();
 		expect(indicatorEl().dataset.state).toBe('visible');
 		expect(indicatorEl().dataset.sliding).toBe('true');
 		expect(indicatorEl().style.transform).toBe('translateY(4px)');
 
 		// Switching back to a followed channel slides down across the Following header.
-		mocks.page.url = new URL('http://localhost/app/chat/gamma');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/gamma');
 		await flushUi();
 		expect(indicatorEl().dataset.state).toBe('visible');
 		expect(indicatorEl().dataset.sliding).toBe('true');
@@ -459,14 +505,19 @@ describe('AppSidebar active channel indicator', () => {
 		// Live status reorder moves Gamma to the top of Following without sliding.
 		storeHarness.cache!.obj = {
 			...storeHarness.cache!.obj,
-			channels: {
-				...storeHarness.cache!.obj.channels,
-				gamma: makeChannel({
-					broadcaster_id: '3',
-					login: 'gamma',
-					display_name: 'Gamma',
-					is_live: true
-				})
+			providers: {
+				twitch: {
+					...storeHarness.cache!.obj.providers.twitch!,
+					channels: {
+						...storeHarness.cache!.obj.providers.twitch?.channels,
+						gamma: makeChannel({
+							broadcaster_id: '3',
+							login: 'gamma',
+							display_name: 'Gamma',
+							is_live: true
+						})
+					}
+				}
 			}
 		};
 		await flushUi();
@@ -475,7 +526,7 @@ describe('AppSidebar active channel indicator', () => {
 		expect(indicatorEl().style.transform).toBe('translateY(36px)');
 
 		// Switching to Beta (now index 2 -> 132px) then filtering via search shifts Beta up without sliding.
-		mocks.page.url = new URL('http://localhost/app/chat/beta');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/beta');
 		await flushUi();
 		expect(indicatorEl().dataset.sliding).toBe('true');
 		expect(indicatorEl().style.transform).toBe('translateY(132px)');
@@ -509,7 +560,7 @@ describe('AppSidebar active channel indicator', () => {
 		expect(indicatorEl().dataset.state).toBe('hidden');
 		expect(indicatorEl().style.transform).toBe('translateY(132px)');
 
-		mocks.page.url = new URL('http://localhost/app/chat/alpha');
+		mocks.page.url = new URL('http://localhost/app/chat/twitch/alpha');
 		await flushUi();
 		expect(indicatorEl().dataset.state).toBe('visible');
 		expect(indicatorEl().dataset.sliding).toBe('false');

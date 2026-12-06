@@ -475,12 +475,12 @@ for (const open of [true, false] as const) {
 			await evaluate(
 				`Array.from(document.querySelectorAll('[data-sidebar-following-list] a'), a => a.getAttribute('href'))`
 			),
-			['/app/chat/maya', '/app/chat/zeta'],
+			['/app/chat/twitch/maya', '/app/chat/twitch/zeta'],
 			'live followed channel sorts before offline followed channel'
 		);
 
 		// Follow/unfollow, metadata update, and active non-followed extra channel.
-		await evaluate(`sidebarNative.setPath('/app/chat/summit1g');
+		await evaluate(`sidebarNative.setPath('/app/chat/twitch/summit1g');
 		sidebarNative.setCache({
 			channels: {
 				maya: {
@@ -510,7 +510,7 @@ for (const open of [true, false] as const) {
 			last_refreshed_at: 1700000001000
 		})`);
 		await waitFor(
-			`document.querySelectorAll('[data-sidebar-following-list] a').length === 1 && !!document.querySelector('[data-sidebar-extra-channel] a[href="/app/chat/summit1g"]')`
+			`document.querySelectorAll('[data-sidebar-following-list] a').length === 1 && !!document.querySelector('[data-sidebar-extra-channel] a[href="/app/chat/twitch/summit1g"]')`
 		);
 		assert.equal(
 			await evaluate(
@@ -536,7 +536,7 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 	const { evaluate, page, waitFor } = app;
 
 	await app.viewport(1200, 600);
-	await page.goto('/?harness=sidebar-header&path=/app/chat/alpha', {
+	await page.goto('/?harness=sidebar-header&path=/app/chat/twitch/alpha', {
 		waitUntil: 'domcontentloaded'
 	});
 	await waitFor('!!document.querySelector("[data-sidebar-following-list]")');
@@ -656,43 +656,43 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 			`document.querySelector(${JSON.stringify(selector)}).getAnimations().filter(a => 'transitionProperty' in a && a.playState === 'running').map(a => a.transitionProperty)`
 		);
 
-	assertAligned(await measureAlignment('/app/chat/alpha'), 'initial expanded');
+	assertAligned(await measureAlignment('/app/chat/twitch/alpha'), 'initial expanded');
 
 	// Switch within Following: runs a real transform transition and settles on Gamma.
-	await evaluate(`sidebarNative.setPath('/app/chat/gamma')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/gamma')`);
 	await waitFor(
-		`document.querySelector('a[href="/app/chat/gamma"]')?.getAttribute('aria-current') === 'page'`
+		`document.querySelector('a[href="/app/chat/twitch/gamma"]')?.getAttribute('aria-current') === 'page'`
 	);
 	assert(
 		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
 		'channel switch animates transform'
 	);
 	await app.waitForAnimations('[data-sidebar-active-indicator]');
-	assertAligned(await measureAlignment('/app/chat/gamma'), 'after switch to gamma');
+	assertAligned(await measureAlignment('/app/chat/twitch/gamma'), 'after switch to gamma');
 
 	// Switch to unfollowed extra_channel and back across the Following header.
-	await evaluate(`sidebarNative.setPath('/app/chat/guest')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/guest')`);
 	await waitFor(
-		`!!document.querySelector('[data-sidebar-extra-channel] a[href="/app/chat/guest"]')`
+		`!!document.querySelector('[data-sidebar-extra-channel] a[href="/app/chat/twitch/guest"]')`
 	);
 	assert(
 		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
 		'cross-group switch to extra channel animates transform'
 	);
 	await app.waitForAnimations('[data-sidebar-active-indicator]');
-	assertAligned(await measureAlignment('/app/chat/guest'), 'after switch to extra guest');
+	assertAligned(await measureAlignment('/app/chat/twitch/guest'), 'after switch to extra guest');
 
-	await evaluate(`sidebarNative.setPath('/app/chat/beta')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/beta')`);
 	await waitFor(`!document.querySelector('[data-sidebar-extra-channel]')`);
 	assert(
 		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
 		'cross-group switch back to Following animates transform'
 	);
 	await app.waitForAnimations('[data-sidebar-active-indicator]');
-	assertAligned(await measureAlignment('/app/chat/beta'), 'after switch back to beta');
+	assertAligned(await measureAlignment('/app/chat/twitch/beta'), 'after switch back to beta');
 
 	// Leaving to Home fades/scales out in place without sliding; returning snaps in place and fades in.
-	const betaTop = (await measureAlignment('/app/chat/beta')).indicatorTop;
+	const betaTop = (await measureAlignment('/app/chat/twitch/beta')).indicatorTop;
 	await evaluate(`sidebarNative.setPath('/app')`);
 	await waitFor(
 		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'hidden'`
@@ -714,7 +714,7 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 		'indicator stays in place while fading out'
 	);
 
-	await evaluate(`sidebarNative.setPath('/app/chat/alpha')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/alpha')`);
 	await waitFor(
 		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'visible'`
 	);
@@ -726,23 +726,23 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 	const barFadeIn = await activeTransitions('[data-sidebar-active-indicator-bar]');
 	assert(barFadeIn.includes('opacity'), 'appearing indicator fades opacity in');
 	await app.waitForAnimations('[data-sidebar-active-indicator-bar]');
-	assertAligned(await measureAlignment('/app/chat/alpha'), 'after reappearing on alpha');
+	assertAligned(await measureAlignment('/app/chat/twitch/alpha'), 'after reappearing on alpha');
 
 	// Reordering channels while staying on alpha snaps without sliding.
 	await evaluate(`(() => {
-		const next = JSON.parse(JSON.stringify(sidebarNative.cache.obj));
+		const next = JSON.parse(JSON.stringify(sidebarNative.cache.obj.providers.twitch));
 		next.channels.gamma.is_live = true;
 		sidebarNative.setCache(next);
 	})()`);
 	await waitFor(
-		`document.querySelector('[data-sidebar-following-list] a')?.getAttribute('href') === '/app/chat/gamma'`
+		`document.querySelector('[data-sidebar-following-list] a')?.getAttribute('href') === '/app/chat/twitch/gamma'`
 	);
 	assert.deepEqual(
 		await activeTransitions('[data-sidebar-active-indicator]'),
 		[],
 		'list reorder does not slide'
 	);
-	assertAligned(await measureAlignment('/app/chat/alpha'), 'after live reorder');
+	assertAligned(await measureAlignment('/app/chat/twitch/alpha'), 'after live reorder');
 
 	// Collapse to icon rail, slide while collapsed, and expand back.
 	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
@@ -750,25 +750,25 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 		'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search], [data-sidebar="group-label"], [data-sidebar="menu"]'
 	);
 	await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-	assertAligned(await measureAlignment('/app/chat/alpha'), 'collapsed icon rail');
+	assertAligned(await measureAlignment('/app/chat/twitch/alpha'), 'collapsed icon rail');
 
-	await evaluate(`sidebarNative.setPath('/app/chat/beta')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/beta')`);
 	await waitFor(
-		`document.querySelector('a[href="/app/chat/beta"]')?.getAttribute('aria-current') === 'page'`
+		`document.querySelector('a[href="/app/chat/twitch/beta"]')?.getAttribute('aria-current') === 'page'`
 	);
 	assert(
 		(await activeTransitions('[data-sidebar-active-indicator]')).includes('transform'),
 		'channel switch slides while collapsed'
 	);
 	await app.waitForAnimations('[data-sidebar-active-indicator]');
-	assertAligned(await measureAlignment('/app/chat/beta'), 'after switch while collapsed');
+	assertAligned(await measureAlignment('/app/chat/twitch/beta'), 'after switch while collapsed');
 
 	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
 	await app.waitForAnimations(
 		'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search], [data-sidebar="group-label"], [data-sidebar="menu"]'
 	);
 	await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
-	assertAligned(await measureAlignment('/app/chat/beta'), 'after re-expanding');
+	assertAligned(await measureAlignment('/app/chat/twitch/beta'), 'after re-expanding');
 
 	// Mobile drawer: aligns on open and slides between channels.
 	await app.viewport(375, 600);
@@ -812,11 +812,11 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 				barOpacity: getComputedStyle(bar).opacity
 			};
 		})()`);
-	assertAligned(await measureMobile('/app/chat/beta'), 'mobile sheet open');
+	assertAligned(await measureMobile('/app/chat/twitch/beta'), 'mobile sheet open');
 
-	await evaluate(`sidebarNative.setPath('/app/chat/gamma')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/gamma')`);
 	await waitFor(
-		`document.querySelector('[data-sidebar="sidebar"][data-mobile="true"] a[href="/app/chat/gamma"]')?.getAttribute('aria-current') === 'page'`
+		`document.querySelector('[data-sidebar="sidebar"][data-mobile="true"] a[href="/app/chat/twitch/gamma"]')?.getAttribute('aria-current') === 'page'`
 	);
 	assert(
 		(
@@ -829,22 +829,51 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 	await app.waitForAnimations(
 		'[data-sidebar="sidebar"][data-mobile="true"] [data-sidebar-active-indicator]'
 	);
-	assertAligned(await measureMobile('/app/chat/gamma'), 'mobile sheet after switch');
+	assertAligned(await measureMobile('/app/chat/twitch/gamma'), 'mobile sheet after switch');
 
 	// Reduced motion disables slide and presence transitions completely.
 	await app.viewport(1200, 600);
 	await waitFor('!!document.querySelector("[data-sidebar=panel]")');
 	await page.emulateMedia({ reducedMotion: 'reduce' });
-	await evaluate(`sidebarNative.setPath('/app/chat/alpha')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/twitch/alpha')`);
 	await waitFor(
-		`document.querySelector('a[href="/app/chat/alpha"]')?.getAttribute('aria-current') === 'page'`
+		`document.querySelector('a[href="/app/chat/twitch/alpha"]')?.getAttribute('aria-current') === 'page'`
 	);
 	assert.deepEqual(
 		await activeTransitions('[data-sidebar-active-indicator]'),
 		[],
 		'reduced motion disables slide transition'
 	);
-	assertAligned(await measureAlignment('/app/chat/alpha'), 'reduced motion instant alignment');
+	assertAligned(
+		await measureAlignment('/app/chat/twitch/alpha'),
+		'reduced motion instant alignment'
+	);
+});
+
+test('matching logins link to separate provider rooms and highlight only the active room', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	await page.goto('/?harness=sidebar-header&path=/app/chat/twitch/maya', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(
+		`document.querySelector('a[href="/app/chat/twitch/maya"]')?.getAttribute('aria-current') === 'page'`
+	);
+	await evaluate(
+		`sidebarNative.cache.obj.providers.fixture = JSON.parse(JSON.stringify(sidebarNative.cache.obj.providers.twitch))`
+	);
+	await waitFor(`!!document.querySelector('a[href="/app/chat/fixture/maya"]')`);
+	await evaluate(`sidebarNative.setPath('/app/chat/fixture/maya')`);
+	await waitFor(
+		`document.querySelector('a[href="/app/chat/fixture/maya"]')?.getAttribute('aria-current') === 'page'`
+	);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('a[href="/app/chat/twitch/maya"]')?.getAttribute('aria-current')`
+		),
+		null
+	);
 });
 
 test('sidebar rail stays within panel bounds and compositor layer without overhanging main', async ({

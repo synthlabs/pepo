@@ -11,6 +11,50 @@ fn request(engine: &ChatEngine, revision: u64) -> ChatFeedRequest {
     }
 }
 
+#[test]
+fn matching_room_leases_and_failures_remain_provider_scoped() {
+    let engine = ChatEngine::new(ChatSettings::default());
+    let first = ProviderId::TWITCH;
+    let second = ProviderId::new("fixture");
+    let first_request = ChatFeedRequest {
+        epoch: engine.feed_context("first").epoch,
+        revision: 1,
+    };
+    let second_request = ChatFeedRequest {
+        epoch: engine.feed_context("second").epoch,
+        revision: 1,
+    };
+    let first_feed = engine.subscribe_provider(first, FeedScope::Channel("room".into()));
+    let second_feed = engine.subscribe_provider(second, FeedScope::Channel("room".into()));
+    for (provider, owner, request, feed) in [
+        (first, "first", &first_request, &first_feed),
+        (second, "second", &second_request, &second_feed),
+    ] {
+        assert!(engine.begin_request(owner, request));
+        assert!(engine.attach_room(provider, owner, request, "room".into(), feed.id));
+        assert_eq!(feed.poll().len(), 1);
+    }
+    engine.state.lock().unwrap().fail_room_for(
+        first,
+        "room",
+        "lost connection".into(),
+        Instant::now(),
+    );
+    assert!(matches!(
+        first_feed.poll()[0].event,
+        FeedEvent::Unavailable { .. }
+    ));
+    assert!(second_feed.poll().is_empty());
+    engine.detach("first", &first_request);
+    let state = engine.state.lock().unwrap();
+    assert!(state.providers[&first].membership.foreground.is_empty());
+    assert!(state.providers[&second]
+        .membership
+        .foreground
+        .contains("room"));
+    assert!(state.providers[&second].failures.is_empty());
+}
+
 fn attach(engine: &ChatEngine, request: &ChatFeedRequest, login: &str, feed_id: u64) -> bool {
     engine.begin_request("window", request)
         && engine.attach("window", request, login.into(), feed_id)
@@ -92,43 +136,76 @@ fn failure_replays_per_feed_and_deduplicates_until_recovery() {
     let existing = e.subscribe(FeedScope::Channel("a".into()));
     existing.poll();
     let now = Instant::now();
-    e.state
-        .lock()
-        .unwrap()
-        .fail_room("a", "403 Forbidden".into(), now);
+    e.state.lock().unwrap().fail_room_for(
+        crate::chat::ProviderId::TWITCH,
+        "a",
+        "403 Forbidden".into(),
+        now,
+    );
     assert_eq!(existing.poll().len(), 1);
-    e.state
-        .lock()
-        .unwrap()
-        .fail_room("a", "403 Forbidden".into(), now);
+    e.state.lock().unwrap().fail_room_for(
+        crate::chat::ProviderId::TWITCH,
+        "a",
+        "403 Forbidden".into(),
+        now,
+    );
     assert!(existing.poll().is_empty());
     let reopened = e.subscribe(FeedScope::Channel("a".into()));
     let frames = reopened.poll();
     assert_eq!(frames.len(), 2);
     assert!(matches!(frames[1].event, FeedEvent::Unavailable { .. }));
-    e.state.lock().unwrap().failures.remove("a");
     e.state
         .lock()
         .unwrap()
-        .fail_room("a", "403 Forbidden".into(), now);
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .failures
+        .remove("a");
+    e.state.lock().unwrap().fail_room_for(
+        crate::chat::ProviderId::TWITCH,
+        "a",
+        "403 Forbidden".into(),
+        now,
+    );
     assert_eq!(existing.poll().len(), 1);
-    assert_eq!(e.state.lock().unwrap().failures["a"].attempts, 1);
+    assert_eq!(
+        e.state
+            .lock()
+            .unwrap()
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .failures["a"]
+            .attempts,
+        1
+    );
 }
 
 #[test]
 fn explicit_reopening_expedites_retry_without_resetting_failed_attempts() {
     let e = engine(2);
     let now = Instant::now();
-    e.state
-        .lock()
-        .unwrap()
-        .fail_room("a", "403 Forbidden".into(), now);
+    e.state.lock().unwrap().fail_room_for(
+        crate::chat::ProviderId::TWITCH,
+        "a",
+        "403 Forbidden".into(),
+        now,
+    );
     let feed = e.subscribe(FeedScope::Channel("a".into()));
     let r = request(&e, 1);
     assert!(attach(&e, &r, "a", feed.id));
-    let state = e.state.lock().unwrap();
-    assert!(state.failures["a"].retry_at < now + std::time::Duration::from_secs(5));
-    assert_eq!(state.failures["a"].attempts, 1);
+    let mut state = e.state.lock().unwrap();
+    assert!(
+        state
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .failures["a"]
+            .retry_at
+            < now + std::time::Duration::from_secs(5)
+    );
+    assert_eq!(
+        state
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .failures["a"]
+            .attempts,
+        1
+    );
 }
 
 #[test]
@@ -191,16 +268,29 @@ fn acknowledgements_and_cancellation_are_bound_to_the_issuing_window() {
 async fn failed_resolution_returns_one_error_without_a_lease_or_subscriber() {
     let e = engine(2);
     let r = request(&e, 1);
-    let result = runtime::prepare_feed(&e, "window", &r, "unknown".into(), async {
-        Err("channel not found".into())
-    })
+    let result = runtime::prepare_feed(
+        &e,
+        crate::chat::ProviderId::TWITCH,
+        "window",
+        &r,
+        "unknown".into(),
+        async { Err("channel not found".into()) },
+    )
     .await;
     assert!(matches!(result, Err(error) if error == "channel not found"));
-    let state = e.state.lock().unwrap();
+    let mut state = e.state.lock().unwrap();
     assert!(state.leases.is_empty());
     assert!(state.subscribers.is_empty());
-    assert!(state.membership.foreground.is_empty());
-    assert!(state.membership.lingering.is_empty());
+    assert!(state
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .membership
+        .foreground
+        .is_empty());
+    assert!(state
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .membership
+        .lingering
+        .is_empty());
     assert!(!state.owners["window"].pending);
 }
 
@@ -212,7 +302,15 @@ async fn cancellation_while_resolution_is_pending_cannot_create_a_feed() {
         e.detach("window", &r);
         Ok(ChatRoomInfo::default())
     };
-    let result = runtime::prepare_feed(&e, "window", &r, "a".into(), resolve).await;
+    let result = runtime::prepare_feed(
+        &e,
+        crate::chat::ProviderId::TWITCH,
+        "window",
+        &r,
+        "a".into(),
+        resolve,
+    )
+    .await;
     assert!(matches!(result, Err(error) if error == "subscription canceled"));
     let state = e.state.lock().unwrap();
     assert!(state.leases.is_empty());
@@ -228,26 +326,37 @@ fn closed_unfollowed_rooms_keep_retry_intent_and_back_off_without_reserving_capa
     let now = Instant::now();
     {
         let mut state = e.state.lock().unwrap();
-        state.membership.lingering.insert("visitor".into());
-        state.fail_room("visitor", "403 Forbidden".into(), now);
+        state
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .membership
+            .lingering
+            .insert("visitor".into());
+        state.fail_room_for(
+            crate::chat::ProviderId::TWITCH,
+            "visitor",
+            "403 Forbidden".into(),
+            now,
+        );
     }
     let manager = crate::eventsub::EventSubManager::new();
     let mut coordinator = admission::AdmissionCoordinator::default();
     assert_eq!(
-        runtime::admission_action(&e, &manager, &mut coordinator, now),
+        provider::twitch::admission::admission_action(&e, &manager, &mut coordinator, now),
         (None, 0, 0)
     );
     let retry = now + std::time::Duration::from_secs(5);
     assert_eq!(
-        runtime::admission_action(&e, &manager, &mut coordinator, retry).0,
+        provider::twitch::admission::admission_action(&e, &manager, &mut coordinator, retry).0,
         Some(admission::AdmissionAction::Join("visitor".into()))
     );
-    e.state
-        .lock()
-        .unwrap()
-        .fail_room("visitor", "403 Forbidden".into(), retry);
+    e.state.lock().unwrap().fail_room_for(
+        crate::chat::ProviderId::TWITCH,
+        "visitor",
+        "403 Forbidden".into(),
+        retry,
+    );
     assert_eq!(
-        runtime::admission_action(
+        provider::twitch::admission::admission_action(
             &e,
             &manager,
             &mut coordinator,
@@ -260,11 +369,12 @@ fn closed_unfollowed_rooms_keep_retry_intent_and_back_off_without_reserving_capa
         .state
         .lock()
         .unwrap()
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
         .membership
         .lingering
         .contains("visitor"));
     assert_eq!(
-        runtime::admission_action(
+        provider::twitch::admission::admission_action(
             &e,
             &manager,
             &mut coordinator,
@@ -283,6 +393,7 @@ async fn late_metadata_cannot_replace_a_newer_room_feed() {
     let (complete, resolution) = tokio::sync::oneshot::channel();
     let mut opening = Box::pin(runtime::prepare_feed(
         &e,
+        crate::chat::ProviderId::TWITCH,
         "window",
         &old,
         "a".into(),
@@ -294,10 +405,16 @@ async fn late_metadata_cannot_replace_a_newer_room_feed() {
         broadcaster_login: "b".into(),
         broadcaster_name: "B".into(),
     };
-    let (identity, _feed) =
-        runtime::prepare_feed(&e, "window", &newer, "b".into(), async { Ok(info) })
-            .await
-            .unwrap();
+    let (identity, _feed) = runtime::prepare_feed(
+        &e,
+        crate::chat::ProviderId::TWITCH,
+        "window",
+        &newer,
+        "b".into(),
+        async { Ok(info) },
+    )
+    .await
+    .unwrap();
     complete.send(Ok(ChatRoomInfo::default())).unwrap();
     assert!(matches!(opening.await, Err(error) if error == "subscription canceled"));
     assert!(e.request_active("window", &newer));
@@ -315,14 +432,24 @@ fn retention_is_per_room_and_survives_ui_detach() {
         e.insert(message("a", id));
         e.insert(message("b", id));
     }
-    assert_eq!(e.history("a").len(), 2);
-    assert_eq!(e.history("b").len(), 2);
+    assert_eq!(e.history_for(crate::chat::ProviderId::TWITCH, "a").len(), 2);
+    assert_eq!(e.history_for(crate::chat::ProviderId::TWITCH, "b").len(), 2);
     let feed = e.subscribe(FeedScope::Channel("a".into()));
     let r = request(&e, 1);
     assert!(attach(&e, &r, "a", feed.id));
     e.detach("window", &r);
-    assert_eq!(e.history("a")[0].message_id(), "a-2");
-    assert!(e.state.lock().unwrap().membership.lingering.contains("a"));
+    assert_eq!(
+        e.history_for(crate::chat::ProviderId::TWITCH, "a")[0].message_id(),
+        "a-2"
+    );
+    assert!(e
+        .state
+        .lock()
+        .unwrap()
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .membership
+        .lingering
+        .contains("a"));
 }
 #[test]
 fn duplicate_messages_do_not_publish_twice() {
@@ -352,7 +479,7 @@ fn channel_feed_filters_and_starts_with_snapshot() {
     assert_eq!(message.as_chat().unwrap().channel_sequence, 1);
     assert_eq!(
         serde_json::to_value(message).unwrap(),
-        serde_json::to_value(&e.history("a")[1]).unwrap()
+        serde_json::to_value(&e.history_for(crate::chat::ProviderId::TWITCH, "a")[1]).unwrap()
     );
 }
 #[test]
@@ -434,7 +561,7 @@ fn lag_resets_room_to_retained_history() {
     );
     assert_eq!(
         serde_json::to_value(messages).unwrap(),
-        serde_json::to_value(e.history("a")).unwrap()
+        serde_json::to_value(e.history_for(crate::chat::ProviderId::TWITCH, "a")).unwrap()
     );
 }
 #[test]
@@ -468,12 +595,12 @@ fn immediate_limit_changes_preserve_other_settings() {
         ..Default::default()
     };
     e.configure(settings.clone());
-    assert_eq!(e.history("a").len(), 2);
+    assert_eq!(e.history_for(crate::chat::ProviderId::TWITCH, "a").len(), 2);
     settings.message_limit = 10;
     e.configure(settings);
-    assert_eq!(e.history("a").len(), 2);
+    assert_eq!(e.history_for(crate::chat::ProviderId::TWITCH, "a").len(), 2);
     e.insert(message("a", 11));
-    assert_eq!(e.history("a").len(), 3);
+    assert_eq!(e.history_for(crate::chat::ProviderId::TWITCH, "a").len(), 3);
 }
 #[test]
 fn translations_update_history_and_memory_metrics() {
@@ -488,8 +615,12 @@ fn translations_update_history_and_memory_metrics() {
             translated_text: "translated text".into(),
         },
     };
-    e.translate("a", update);
-    assert!(e.history("a")[0].as_chat().unwrap().translation.is_some());
+    e.translate_for(crate::chat::ProviderId::TWITCH, "a", update);
+    assert!(e.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
+        .as_chat()
+        .unwrap()
+        .translation
+        .is_some());
     assert!(e.metrics().estimated_history_bytes > before);
     assert_eq!(e.metrics().retained_messages, 1);
     e.shutdown();
@@ -515,11 +646,23 @@ fn newer_room_replaces_foreground_without_stale_cleanup_removing_it() {
     attach(&e, &second, "b", b.id);
     e.detach("window", &first);
     assert_eq!(
-        e.state.lock().unwrap().membership.foreground,
+        e.state
+            .lock()
+            .unwrap()
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .membership
+            .foreground,
         HashSet::from(["b".into()])
     );
     e.close_owner("window");
-    assert!(e.state.lock().unwrap().membership.foreground.is_empty());
+    assert!(e
+        .state
+        .lock()
+        .unwrap()
+        .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+        .membership
+        .foreground
+        .is_empty());
 }
 #[test]
 fn shutdown_rejects_late_ingestion_and_clears_subscriptions() {
@@ -646,7 +789,8 @@ fn channel_sequences_ignore_other_rooms_translations_errors_and_duplicates() {
     assert!(e.insert(message("a", 0)));
     assert!(e.insert(message("b", 0)));
     assert!(!e.insert(message("a", 0)));
-    e.translate(
+    e.translate_for(
+        crate::chat::ProviderId::TWITCH,
         "a",
         ChannelMessageTranslationUpdate {
             message_id: "a-0".into(),
@@ -657,34 +801,35 @@ fn channel_sequences_ignore_other_rooms_translations_errors_and_duplicates() {
             },
         },
     );
-    e.state
-        .lock()
-        .unwrap()
-        .unavailable("b", "room unavailable".into());
+    e.state.lock().unwrap().unavailable_for(
+        crate::chat::ProviderId::TWITCH,
+        "b",
+        "room unavailable".into(),
+    );
     assert!(e.insert(message("a", 1)));
     assert!(e.insert(message("b", 1)));
     assert!(e.insert(message("a", 2)));
     assert_eq!(
-        e.history("a")
+        e.history_for(crate::chat::ProviderId::TWITCH, "a")
             .iter()
             .map(|m| m.as_chat().unwrap().channel_sequence)
             .collect::<Vec<_>>(),
         vec![0, 1, 2]
     );
     assert_eq!(
-        e.history("b")
+        e.history_for(crate::chat::ProviderId::TWITCH, "b")
             .iter()
             .map(|m| m.as_chat().unwrap().channel_sequence)
             .collect::<Vec<_>>(),
         vec![0, 1]
     );
-    let a = e.history("a");
+    let a = e.history_for(crate::chat::ProviderId::TWITCH, "a");
     assert_eq!(a[0].index(), 1);
     assert!(a[1].index() > a[0].index() + 1);
     for frame in feed.poll() {
         if let FeedEvent::Message { message } = &frame.event {
             let stored = e
-                .history(message.login())
+                .history_for(crate::chat::ProviderId::TWITCH, message.login())
                 .into_iter()
                 .find(|m| m.message_id() == message.message_id())
                 .unwrap();
@@ -761,7 +906,7 @@ fn channel_sequences_survive_odd_even_trims_limit_changes_and_room_reopening() {
         }
         let expected: Vec<_> = ((7 - limit) as u64..7).collect();
         assert_eq!(
-            e.history("a")
+            e.history_for(crate::chat::ProviderId::TWITCH, "a")
                 .iter()
                 .map(|m| m.as_chat().unwrap().channel_sequence)
                 .collect::<Vec<_>>(),
@@ -787,14 +932,20 @@ fn channel_sequences_survive_odd_even_trims_limit_changes_and_room_reopening() {
             message_limit: 1,
             ..Default::default()
         });
-        assert_eq!(e.history("a")[0].as_chat().unwrap().channel_sequence, 6);
+        assert_eq!(
+            e.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
+                .as_chat()
+                .unwrap()
+                .channel_sequence,
+            6
+        );
         e.configure(ChatSettings {
             message_limit: 4,
             ..Default::default()
         });
         e.insert(message("a", 7));
         assert_eq!(
-            e.history("a")
+            e.history_for(crate::chat::ProviderId::TWITCH, "a")
                 .iter()
                 .map(|m| m.as_chat().unwrap().channel_sequence)
                 .collect::<Vec<_>>(),
@@ -815,17 +966,29 @@ fn subscription_eviction_preserves_channel_sequence_on_rejoin() {
     {
         let mut state = e.state.lock().unwrap();
         for i in 0..membership::MAX_ROOMS {
-            state.membership.followed.insert(format!("live{i}"), true);
+            state
+                .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+                .membership
+                .followed
+                .insert(format!("live{i}"), true);
         }
         let selected: Vec<_> = state
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
             .membership
             .ranked(crate::types::ChatJoinMode::All)
             .into_iter()
             .take(membership::STEADY_ROOMS)
             .collect();
         assert!(!selected.contains(&"visitor".to_owned()));
-        state.membership.displaced("visitor");
-        assert!(state.membership.lingering.contains("visitor"));
+        state
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .membership
+            .displaced("visitor");
+        assert!(state
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .membership
+            .lingering
+            .contains("visitor"));
     }
     let feed = e.subscribe(FeedScope::Channel("visitor".into()));
     let rejoined = request(&e, 2);
@@ -843,7 +1006,7 @@ fn subscription_eviction_preserves_channel_sequence_on_rejoin() {
     );
     e.insert(message("visitor", 2));
     assert_eq!(
-        e.history("visitor")
+        e.history_for(crate::chat::ProviderId::TWITCH, "visitor")
             .iter()
             .map(|m| m.as_chat().unwrap().channel_sequence)
             .collect::<Vec<_>>(),
@@ -897,7 +1060,8 @@ fn user_history_filters_channel_and_all_scopes_including_referencing_system_noti
     assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m1", "hi room1")));
     assert!(e.insert(chat_from("c1", "room1", "u2", "bob", "m2", "hi bob")));
     assert!(e
-        .insert_system(
+        .insert_system_for(
+            crate::chat::ProviderId::TWITCH,
             room_info("c1", "room1"),
             SystemMessageInput {
                 message_id: "sys-timeout-maya".into(),
@@ -917,7 +1081,8 @@ fn user_history_filters_channel_and_all_scopes_including_referencing_system_noti
         )
         .unwrap());
     assert!(e
-        .insert_system(
+        .insert_system_for(
+            crate::chat::ProviderId::TWITCH,
             room_info("c1", "room1"),
             SystemMessageInput {
                 message_id: "sys-clear".into(),
@@ -930,7 +1095,8 @@ fn user_history_filters_channel_and_all_scopes_including_referencing_system_noti
         )
         .unwrap());
     assert!(e
-        .insert_system(
+        .insert_system_for(
+            crate::chat::ProviderId::TWITCH,
             room_info("c1", "room1"),
             SystemMessageInput {
                 message_id: "sys-ban-bob".into(),
@@ -968,7 +1134,7 @@ fn user_history_filters_channel_and_all_scopes_including_referencing_system_noti
         login: "maya".into(),
     };
     let room1_ids: Vec<_> = e
-        .user_history(&room1_scope, &maya_by_id)
+        .user_history_for(crate::chat::ProviderId::TWITCH, &room1_scope, &maya_by_id)
         .into_iter()
         .map(|entry| entry.message_id().to_owned())
         .collect();
@@ -979,14 +1145,22 @@ fn user_history_filters_channel_and_all_scopes_including_referencing_system_noti
         login: "MAYA".into(),
     };
     let login_ids: Vec<_> = e
-        .user_history(&room1_scope, &maya_by_login)
+        .user_history_for(
+            crate::chat::ProviderId::TWITCH,
+            &room1_scope,
+            &maya_by_login,
+        )
         .into_iter()
         .map(|entry| entry.message_id().to_owned())
         .collect();
     assert_eq!(login_ids, vec!["m1", "sys-timeout-maya", "m4"]);
 
     let all_ids: Vec<_> = e
-        .user_history(&UserHistoryScope::All, &maya_by_id)
+        .user_history_for(
+            crate::chat::ProviderId::TWITCH,
+            &UserHistoryScope::All,
+            &maya_by_id,
+        )
         .into_iter()
         .map(|entry| entry.message_id().to_owned())
         .collect();
@@ -1017,9 +1191,20 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
         revision: 1,
     };
     assert!(e.begin_request("user-card-1", &card_req));
-    assert!(e.attach_user_feed("user-card-1", &card_req, feed.id));
+    assert!(e.attach_user_feed_for(
+        crate::chat::ProviderId::TWITCH,
+        "user-card-1",
+        &card_req,
+        feed.id
+    ));
     assert!(
-        e.state.lock().unwrap().membership.foreground.is_empty(),
+        e.state
+            .lock()
+            .unwrap()
+            .rooms_for_mut(crate::chat::ProviderId::TWITCH)
+            .membership
+            .foreground
+            .is_empty(),
         "user history feeds must not mark a room foreground"
     );
 
@@ -1041,7 +1226,8 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
     feed.acknowledge(frames[0].cursor);
 
     // Non-matching user's translation is filtered out.
-    e.translate(
+    e.translate_for(
+        crate::chat::ProviderId::TWITCH,
         "room1",
         ChannelMessageTranslationUpdate {
             message_id: "m-bob".into(),
@@ -1055,7 +1241,8 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
     assert!(feed.poll().is_empty());
 
     // Matching user's translation is delivered.
-    e.translate(
+    e.translate_for(
+        crate::chat::ProviderId::TWITCH,
         "room1",
         ChannelMessageTranslationUpdate {
             message_id: "m1".into(),

@@ -15,7 +15,7 @@ describe('user card activation', () => {
 		} as DOMRect);
 		native.open.mockResolvedValue({ status: 'ok', data: null });
 		for (const userId of [null, '1']) {
-			await openUserCard({
+			await openUserCard('twitch', {
 				userId,
 				login: 'maya',
 				displayName: '마야',
@@ -24,6 +24,7 @@ describe('user card activation', () => {
 				anchor
 			});
 			expect(native.open).toHaveBeenLastCalledWith({
+				provider: 'twitch',
 				user_id: userId,
 				login: 'maya',
 				display_name: '마야',
@@ -48,7 +49,7 @@ describe('user card activation', () => {
 			() => Promise.reject(new Error('Invoke failed'))
 		]) {
 			native.open.mockImplementationOnce(result);
-			await expect(openUserCard(target)).resolves.toBeUndefined();
+			await expect(openUserCard('twitch', target)).resolves.toBeUndefined();
 			expect(native.capture).toHaveBeenLastCalledWith(expect.anything(), {
 				source: 'user-card.open',
 				title: 'Could not open user card'

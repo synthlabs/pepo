@@ -7,6 +7,8 @@ const preferences = $state(structuredClone(DEFAULT_APP_SETTINGS));
 
 let current: any = {
 	user: { user_id: '1', login: 'maya', display_name: '마야', color: null },
+	provider: 'twitch',
+	profile_url: 'https://www.twitch.tv/maya',
 	profile_image_url: null,
 	channel_id: 'room',
 	channel_login: 'room',

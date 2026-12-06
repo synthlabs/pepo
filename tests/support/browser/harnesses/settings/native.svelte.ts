@@ -11,13 +11,15 @@ if (!sessionStorage.getItem('sidebar-check-started')) {
 
 export const page = $state({
 	url: new URL(location.href),
-	params: (location.pathname.includes('/chat/') ? { id: 'maya' } : {}) as Record<string, string>
+	params: (location.pathname.includes('/chat/')
+		? { provider: 'twitch', id: 'maya' }
+		: {}) as Record<string, string>
 });
 export const resolve = (value: string) => value;
 export const goto = async (value: string, options: { replaceState?: boolean } = {}) => {
 	history[options.replaceState ? 'replaceState' : 'pushState']({}, '', value);
 	page.url = new URL(value, location.origin);
-	page.params = value.includes('/chat/') ? { id: 'maya' } : {};
+	page.params = value.includes('/chat/') ? { provider: 'twitch', id: 'maya' } : {};
 };
 
 document.addEventListener('click', (event) => {
@@ -46,7 +48,7 @@ document.addEventListener('click', (event) => {
 
 window.addEventListener('popstate', () => {
 	page.url = new URL(location.href);
-	page.params = location.pathname.includes('/chat/') ? { id: 'maya' } : {};
+	page.params = location.pathname.includes('/chat/') ? { provider: 'twitch', id: 'maya' } : {};
 });
 
 export const isTauriMobile = false;
@@ -82,21 +84,25 @@ export class SyncedState {
 		}
 		if (key === 'channel_cache') {
 			value = {
-				channels: {
-					maya: {
-						broadcaster_id: '1',
-						login: 'maya',
-						display_name: 'Maya',
-						profile_image_url: '',
-						is_live: false,
-						is_partner: false,
-						is_followed: true,
-						is_joined: false,
-						stream: null
+				providers: {
+					twitch: {
+						channels: {
+							maya: {
+								broadcaster_id: '1',
+								login: 'maya',
+								display_name: 'Maya',
+								profile_image_url: '',
+								is_live: false,
+								is_partner: false,
+								is_followed: true,
+								is_joined: false,
+								stream: null
+							}
+						},
+						load_state: 'ready',
+						last_refreshed_at: 1700000000000
 					}
-				},
-				load_state: 'ready',
-				last_refreshed_at: 1700000000000
+				}
 			};
 		}
 		if (key === 'app_settings') {

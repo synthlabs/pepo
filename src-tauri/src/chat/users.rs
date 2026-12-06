@@ -406,7 +406,8 @@ mod tests {
         let engine = ChatEngine::new(Default::default());
         let feed = engine.subscribe(FeedScope::Channel("room".into()));
         feed.poll();
-        engine.observe_user_profile(
+        engine.observe_user_profile_for(
+            crate::chat::ProviderId::TWITCH,
             UserProfile {
                 user_id: "1".into(),
                 login: "maya".into(),
@@ -419,17 +420,20 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert!(matches!(frames[0].event, FeedEvent::Users));
         assert!(frames[0].cursor > 0);
-        assert!(engine.history("room").is_empty());
+        assert!(engine
+            .history_for(crate::chat::ProviderId::TWITCH, "room")
+            .is_empty());
         assert_eq!(
             engine
-                .cached_user(None, "MAYA", "room")
+                .cached_user_for(crate::chat::ProviderId::TWITCH, None, "MAYA", "room")
                 .unwrap()
                 .user
                 .user_id,
             "1"
         );
         engine.shutdown();
-        engine.observe_user_profile(
+        engine.observe_user_profile_for(
+            crate::chat::ProviderId::TWITCH,
             UserProfile {
                 user_id: "2".into(),
                 login: "late".into(),
@@ -438,8 +442,12 @@ mod tests {
             },
             0,
         );
-        assert!(engine.cached_user(None, "maya", "room").is_none());
-        assert!(engine.cached_user(None, "late", "room").is_none());
+        assert!(engine
+            .cached_user_for(crate::chat::ProviderId::TWITCH, None, "maya", "room")
+            .is_none());
+        assert!(engine
+            .cached_user_for(crate::chat::ProviderId::TWITCH, None, "late", "room")
+            .is_none());
     }
 
     fn message(channel: &str, id: &str, author: &str, name: &str) -> crate::types::ChannelMessage {
@@ -475,9 +483,11 @@ mod tests {
         assert_eq!(foreground_frames[0].cursor, background_frames[0].cursor);
         assert_eq!(
             foreground_frames[0].cursor,
-            engine.history("roomb")[0].index()
+            engine.history_for(crate::chat::ProviderId::TWITCH, "roomb")[0].index()
         );
-        assert!(engine.history("rooma").is_empty());
+        assert!(engine
+            .history_for(crate::chat::ProviderId::TWITCH, "rooma")
+            .is_empty());
         let Some(UserDirectoryUpdate::Delta { upserts, .. }) = &foreground_frames[0].users else {
             panic!("missing delta")
         };
@@ -512,7 +522,7 @@ mod tests {
             }),
         ];
         assert!(engine.insert(mention));
-        let history = engine.history("rooma");
+        let history = engine.history_for(crate::chat::ProviderId::TWITCH, "rooma");
         let Fragment::Mention(mention) = &history[0].as_chat().unwrap().fragments[1] else {
             panic!("missing mention")
         };

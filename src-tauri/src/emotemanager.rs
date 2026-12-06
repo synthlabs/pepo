@@ -5,6 +5,7 @@ use std::{
 
 use tracing::{debug, error};
 
+use crate::chat::ProviderId;
 use crate::emote::{
     cache::{EmoteCacheTrait, MultiCache},
     persist::{SharedEmoteMetadataStore, TauriEmoteMetadataStore},
@@ -21,6 +22,7 @@ type ProviderRef = Arc<dyn EmoteProvider<MultiCache>>;
 // TODO: switch to a RWLock instead of Mutex
 type SharedProviders = Arc<Mutex<Vec<ProviderRef>>>;
 type SharedMap<V> = Arc<Mutex<HashMap<String, V>>>;
+type EphemeralEmotes = HashMap<ProviderId, HashMap<String, super::emote::cache::EmoteCache>>;
 
 #[derive(Clone)]
 pub struct EmoteManager {
@@ -29,6 +31,7 @@ pub struct EmoteManager {
     token_manager: Option<TokenManager>,
     persistence: SharedEmoteMetadataStore,
     name_cache: SharedMap<String>,
+    ephemeral: Arc<Mutex<EphemeralEmotes>>,
     owner: String,
 }
 
@@ -45,6 +48,7 @@ impl EmoteManager {
             token_manager: Some(token_manager),
             persistence: Arc::new(TauriEmoteMetadataStore::new(app_handle)),
             name_cache: Default::default(),
+            ephemeral: Default::default(),
             owner,
         }
     }
@@ -57,6 +61,7 @@ impl EmoteManager {
             token_manager: None,
             persistence,
             name_cache: Default::default(),
+            ephemeral: Default::default(),
             owner: String::new(),
         }
     }
@@ -127,7 +132,9 @@ impl EmoteManager {
                     cached,
                     priority: crate::network::metadata_priority(
                         engine,
-                        channel.as_ref().map(|(login, _)| login.clone()),
+                        channel
+                            .as_ref()
+                            .map(|(login, _)| (crate::chat::ProviderId::TWITCH, login.clone())),
                     ),
                     run: Arc::new(move || {
                         let provider = run_provider.clone();
@@ -172,6 +179,44 @@ impl EmoteManager {
                 );
             }
         }
+    }
+
+    #[allow(dead_code, reason = "available to additional chat provider adapters")]
+    pub fn register_ephemeral_channel(
+        &self,
+        provider: ProviderId,
+        channel: String,
+        emotes: Vec<Emote>,
+    ) {
+        let cache = super::emote::cache::EmoteCache::from_emotes(
+            channel.clone(),
+            provider.as_str().into(),
+            emotes,
+        );
+        self.ephemeral
+            .lock()
+            .unwrap()
+            .entry(provider)
+            .or_default()
+            .insert(channel, cache);
+    }
+
+    #[allow(dead_code, reason = "available to additional chat provider adapters")]
+    pub fn get_ephemeral_cache(
+        &self,
+        provider: ProviderId,
+        channel: &str,
+    ) -> Option<super::emote::cache::EmoteCache> {
+        self.ephemeral
+            .lock()
+            .unwrap()
+            .get(&provider)?
+            .get(channel)
+            .cloned()
+    }
+
+    pub fn clear_ephemeral(&self) {
+        self.ephemeral.lock().unwrap().clear();
     }
 
     pub fn get_emote_cache(&self, scope: String, emote_settings: &EmoteSettings) -> MultiCache {
@@ -310,6 +355,24 @@ mod tests {
             scope: "Channel".to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn ephemeral_emotes_are_scoped_until_session_cleanup() {
+        let manager = EmoteManager::with_persistence_for_test(MemoryEmoteMetadataStore::new(NOW));
+        let first = ProviderId::new("first");
+        let second = ProviderId::new("second");
+        manager.register_ephemeral_channel(first, "1234".into(), vec![emote("First")]);
+        manager.register_ephemeral_channel(second, "1234".into(), vec![emote("Second")]);
+        let cache = manager.get_ephemeral_cache(first, "1234").unwrap();
+        assert!(cache.has_emote("First".into()));
+        assert!(!cache.has_emote("Second".into()));
+        assert!(!manager
+            .get_emote_cache("1234".into(), &EmoteSettings::default())
+            .has_emote("First".into()));
+        manager.clear_ephemeral();
+        assert!(manager.get_ephemeral_cache(first, "1234").is_none());
+        assert!(manager.get_ephemeral_cache(second, "1234").is_none());
     }
 
     fn bttv_only_settings() -> EmoteSettings {

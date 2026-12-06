@@ -39,7 +39,7 @@
 
 	const historyTargetKey = $derived(
 		cardState
-			? `${cardState.channel_id}:${cardState.channel_login}:${cardState.user.user_id}:${cardState.user.login}`
+			? `${cardState.provider}:${cardState.channel_id}:${cardState.channel_login}:${cardState.user.user_id}:${cardState.user.login}`
 			: null
 	);
 
@@ -92,6 +92,7 @@
 		const feed = openUserHistoryFeed(
 			{
 				type: 'channel',
+				provider: state.provider,
 				channel_id: state.channel_id,
 				channel_login: state.channel_login
 			},
@@ -263,9 +264,12 @@
 				void perform(async () => unwrap(await commands.refreshUserCard()));
 			}}
 			onprofile={() => {
-				void perform(() => openUrl(`https://www.twitch.tv/${cardState!.user.login}`));
+				const url = cardState?.profile_url;
+				if (url) void perform(() => openUrl(url));
 			}}
-			onactivate={openUserCard}
+			onactivate={(target) => {
+				if (cardState) void openUserCard(cardState.provider, target);
+			}}
 			onhistoryretry={() => {
 				if (cardState && historyTargetKey) {
 					void startHistoryFeed(cardState, historyTargetKey);

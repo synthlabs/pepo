@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SearchFixture from '../../support/unit/fixtures/search-form.svelte';
 
 vi.mock('$app/state', () => ({
-	page: { url: new URL('http://localhost/app/chat/maya') }
+	page: { url: new URL('http://localhost/app/chat/twitch/maya') }
 }));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 

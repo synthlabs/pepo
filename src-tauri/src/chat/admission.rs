@@ -320,7 +320,9 @@ mod tests {
         );
         rooms.membership.foreground.remove("aaa");
         rooms.membership.lingering.insert("aaa".into());
-        assert!(!rooms.membership.would_admit("aaa", ChatJoinMode::All));
+        assert!(!rooms
+            .membership
+            .would_admit("aaa", ChatJoinMode::All, STEADY_ROOMS));
         rooms.physical.insert("aaa".into());
         rooms.complete.insert("aaa".into());
         assert_eq!(

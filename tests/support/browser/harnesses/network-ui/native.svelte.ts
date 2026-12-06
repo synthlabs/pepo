@@ -1,13 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
 export const params = new URLSearchParams(location.search);
 export const page = $state({
-	url: new URL('/app/chat/maya', location.origin),
-	params: { id: 'maya' } as Record<string, string>
+	url: new URL('/app/chat/twitch/maya', location.origin),
+	params: { provider: 'twitch', id: 'maya' } as Record<string, string>
 });
 export const resolve = (value: string) => value;
 export const goto = async (value: string) => {
 	page.url = new URL(value, location.origin);
-	page.params = value.includes('/chat/') ? { id: 'maya' } : {};
+	page.params = value.includes('/chat/') ? { provider: 'twitch', id: 'maya' } : {};
 };
 export const isTauriMobile = false;
 export const native: any = (window.networkFixture = {
@@ -34,21 +34,25 @@ export class SyncedState {
 					}
 				: key === 'channel_cache'
 					? {
-							channels: {
-								maya: {
-									broadcaster_id: '1',
-									login: 'maya',
-									display_name: 'Maya',
-									profile_image_url: '',
-									is_live: false,
-									is_partner: false,
-									is_followed: true,
-									is_joined: true,
-									stream: null
+							providers: {
+								twitch: {
+									channels: {
+										maya: {
+											broadcaster_id: '1',
+											login: 'maya',
+											display_name: 'Maya',
+											profile_image_url: '',
+											is_live: false,
+											is_partner: false,
+											is_followed: true,
+											is_joined: true,
+											stream: null
+										}
+									},
+									load_state: 'ready',
+									last_refreshed_at: 1700000000000
 								}
-							},
-							load_state: 'ready',
-							last_refreshed_at: 1700000000000
+							}
 						}
 					: structuredClone(fallback ?? {});
 	}
@@ -72,13 +76,16 @@ export const commands = {
 		native.retries.push(id);
 	},
 	getChatEngineStatus: async () => ({
-		connected: true,
-		joined: 1,
-		eligible: 1,
-		lingering: 0,
-		pending: 0,
-		limited: 0,
-		failures: []
+		status: 'ok',
+		data: {
+			connected: true,
+			joined: 1,
+			eligible: 1,
+			lingering: 0,
+			pending: 0,
+			limited: 0,
+			failures: []
+		}
 	}),
 	logout: async () => ({ status: 'ok' })
 };

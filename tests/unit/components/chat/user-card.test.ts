@@ -6,6 +6,8 @@ import UserCard from '$lib/components/chat/user-card.svelte';
 export function cardState(patch: Partial<UserCardState> = {}): UserCardState {
 	return {
 		user: { user_id: '1', login: 'maya', display_name: '마야', color: '#123456' },
+		provider: 'twitch',
+		profile_url: 'https://www.twitch.tv/maya',
 		profile_image_url: null,
 		channel_id: 'room',
 		channel_login: 'room',
@@ -50,7 +52,7 @@ describe('user card', () => {
 			expect(onpin).toHaveBeenCalledWith(true);
 			(target.querySelector('[aria-label="Close user card"]') as HTMLButtonElement).click();
 			expect(onclose).toHaveBeenCalledOnce();
-			(target.querySelector('[aria-label="Open in Twitch"]') as HTMLButtonElement).click();
+			(target.querySelector('[aria-label="Open profile"]') as HTMLButtonElement).click();
 			expect(onprofile).toHaveBeenCalledOnce();
 		} finally {
 			await unmount(component);
@@ -90,13 +92,11 @@ describe('user card', () => {
 						button.getAttribute('aria-label')
 					)
 				).toEqual([
-					'Open in Twitch',
+					'Open profile',
 					...(closeOnUnfocus ? ['Pin user card'] : []),
 					...(chrome === 'compact' ? ['Close user card'] : [])
 				]);
-				const profile = controls.querySelector(
-					'[aria-label="Open in Twitch"]'
-				) as HTMLButtonElement;
+				const profile = controls.querySelector('[aria-label="Open profile"]') as HTMLButtonElement;
 				expect(profile.textContent).toBe('');
 				expect(profile.getAttribute('data-tauri-drag-region')).toBe('false');
 				expect(target.querySelector('[data-user-card-details] button')).toBeNull();
@@ -132,7 +132,7 @@ describe('user card', () => {
 			try {
 				flushSync();
 				expect(target.textContent).toContain('@maya');
-				expect(target.querySelector('[aria-label="Open in Twitch"]')).not.toBeNull();
+				expect(target.querySelector('[aria-label="Open profile"]')).not.toBeNull();
 				expect(target.querySelector('[aria-label="Pin user card"]')).toBeNull();
 				expect(target.querySelector('[aria-label="Channel badges"]')).toBeNull();
 				expect(target.textContent).not.toContain('No badges observed');

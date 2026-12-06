@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
 import { commands as realCommands } from '../../../../../src/lib/bindings';
 
-export const page = $state({ url: new URL(location.href), params: { id: 'maya' } });
+export const page = $state({
+	url: new URL(location.href),
+	params: { provider: 'twitch', id: 'maya' }
+});
 export const native: any = (window.chatNative = {
 	calls: [],
 	requests: [],
@@ -35,7 +38,7 @@ export const native: any = (window.chatNative = {
 		this.feed.onmessage({ cursor: 1, event: { type: 'unavailable', error: message } });
 	},
 	navigate(id: string) {
-		page.params = { id };
+		page.params = { provider: 'twitch', id };
 	},
 	resolve(index: number, result: { status: string; error?: unknown; data?: unknown }) {
 		if (result.status === 'error') this.requests[index].reject(result.error);
@@ -70,10 +73,11 @@ export const commands = {
 	endBackgroundRequest: async () => {},
 	getChatFeedContext: async () => ({ status: 'ok', data: { epoch: 'submit-page' } }),
 	subscribeChat: async (
-		channel: string,
+		room: { provider: string; login: string },
 		_request: unknown,
 		sink: { onmessage: (msg: any) => void }
 	) => {
+		const channel = room.login;
 		native.joins.push(channel);
 		native.feed = sink;
 		sink.onmessage({ cursor: 0, event: { type: 'snapshot', messages: [] } });

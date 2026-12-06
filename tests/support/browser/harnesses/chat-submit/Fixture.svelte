@@ -1,6 +1,6 @@
 <script lang="ts">
 	import Root from '../../../../../src/routes/+layout.svelte';
-	import Chat from '../../../../../src/routes/app/chat/[id]/+page.svelte';
+	import Chat from '../../../../../src/routes/app/chat/[provider]/[id]/+page.svelte';
 	import { page, native } from './native.svelte';
 	import { appErrors } from '$lib/errors/controller';
 	import { getNormalizedAppSettings, updateAppSettings } from '$lib/stores/settings.svelte';

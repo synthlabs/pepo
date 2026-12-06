@@ -9,15 +9,19 @@
 	import NavUser from '$lib/components/nav-user.svelte';
 	import SidebarControls from '$lib/components/sidebar-controls.svelte';
 	import { Separator } from '$lib/components/ui/separator/index.ts';
-	import { commands, type AuthPhase, type ChannelStatus } from '$lib/bindings.ts';
+	import { commands, type AuthPhase } from '$lib/bindings.ts';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
 	import { ActiveChannelIndicator } from '$lib/sidebar/active-indicator.svelte';
 	import {
+		chatRoomPath,
+		directoryLoadState,
+		DEFAULT_CHAT_PROVIDER,
 		getActiveExtraChannel,
 		getFollowedChannels,
 		getFollowingSectionState,
 		normalizeChannelLogin,
-		routeChannelLogin
+		routeChannel,
+		type QualifiedChannel
 	} from '$lib/sidebar/channels';
 	import { authState } from '$lib/stores/auth.svelte';
 	import { channelCache } from '$lib/stores/channel-cache.svelte';
@@ -34,12 +38,13 @@
 	let search = $state('');
 	let followed_channels = $derived(getFollowedChannels(channelCache.obj));
 	let filtered_channels = $derived(getFollowedChannels(channelCache.obj, search));
-	let current_channel = $derived(routeChannelLogin(page.url.pathname));
-	let extra_channel = $derived(getActiveExtraChannel(channelCache.obj, current_channel));
+	let current_room = $derived(routeChannel(page.url.pathname));
+	let current_channel = $derived(current_room ? chatRoomPath(current_room) : null);
+	let extra_channel = $derived(getActiveExtraChannel(channelCache.obj, current_room));
 	let following_state = $derived(
 		getFollowingSectionState({
 			ready: channelCache.ready,
-			loadState: channelCache.obj.load_state,
+			loadState: directoryLoadState(channelCache.obj),
 			followedCount: followed_channels.length,
 			filteredCount: filtered_channels.length
 		})
@@ -48,7 +53,7 @@
 	function joinChannel(login: string) {
 		const normalized = normalizeChannelLogin(login);
 		if (!normalized) return;
-		void goto(resolve(`/app/chat/${normalized}`));
+		void goto(resolve(chatRoomPath({ provider: DEFAULT_CHAT_PROVIDER, login: normalized })));
 	}
 
 	let accounts = $derived(
@@ -141,14 +146,14 @@
 	});
 </script>
 
-{#snippet channelItem(channel: ChannelStatus)}
+{#snippet channelItem(channel: QualifiedChannel)}
 	{@const displayName = channel.display_name || channel.login}
-	{@const isActive = current_channel === channel.login}
+	{@const isActive = current_channel === chatRoomPath(channel)}
 	<Sidebar.MenuItem {isActive}>
 		<Sidebar.MenuButton size="lg" class="p-2">
 			{#snippet child({ props })}
 				<a
-					href={resolve(`/app/chat/${channel.login}`)}
+					href={resolve(chatRoomPath(channel))}
 					aria-current={isActive ? 'page' : undefined}
 					{...props}
 				>
@@ -208,7 +213,7 @@
 							class="px-2 py-1 transition-[padding] duration-200 ease-linear group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-0"
 							data-sidebar-following-list
 						>
-							{#each filtered_channels as item (item.login)}
+							{#each filtered_channels as item (chatRoomPath(item))}
 								{@render channelItem(item)}
 							{/each}
 						</Sidebar.Menu>

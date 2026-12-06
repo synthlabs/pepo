@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { ChannelCache, ChannelStatus, Stream } from '$lib/bindings';
+import type { ChannelCache, ChannelStatus, ProviderChannelCache, Stream } from '$lib/bindings';
 import {
 	getActiveExtraChannel,
 	getFollowedChannels,
 	getFollowingSectionState,
 	normalizeChannelLogin,
-	routeChannelLogin
+	routeChannel
 } from '$lib/sidebar/channels';
 
 function stream(overrides: Partial<Stream> = {}): Stream {
@@ -44,17 +44,16 @@ function channel(overrides: Partial<ChannelStatus> = {}): ChannelStatus {
 
 function cache(
 	channels: Record<string, ChannelStatus>,
-	overrides: Partial<ChannelCache> = {}
+	overrides: Partial<ProviderChannelCache> = {}
 ): ChannelCache {
 	return {
-		channels,
-		load_state: 'ready',
-		last_refreshed_at: 1700000000000,
-		...overrides
+		providers: {
+			twitch: { channels, load_state: 'ready', last_refreshed_at: 1700000000000, ...overrides }
+		}
 	};
 }
 
-describe('normalizeChannelLogin and routeChannelLogin', () => {
+describe('normalizeChannelLogin and routeChannel', () => {
 	it('normalizes whitespace and case', () => {
 		expect(normalizeChannelLogin('  MaYa  ')).toBe('maya');
 		expect(normalizeChannelLogin(null)).toBe('');
@@ -62,15 +61,27 @@ describe('normalizeChannelLogin and routeChannelLogin', () => {
 	});
 
 	it('extracts and normalizes chat route logins', () => {
-		expect(routeChannelLogin('/app/chat/Maya')).toBe('maya');
-		expect(routeChannelLogin('/app/chat/Some%20User')).toBe('some user');
-		expect(routeChannelLogin('/app/chat/%E0%A4%A')).toBe('%e0%a4%a');
-		expect(routeChannelLogin('/app/settings')).toBeNull();
-		expect(routeChannelLogin('/app')).toBeNull();
+		expect(routeChannel('/app/chat/twitch/Maya')).toEqual({ provider: 'twitch', login: 'maya' });
+		expect(routeChannel('/app/chat/fixture/Some%20User')).toEqual({
+			provider: 'fixture',
+			login: 'some user'
+		});
+		expect(routeChannel('/app/chat/twitch/%E0%A4%A')).toBeNull();
+		expect(routeChannel('/app/chat/maya')).toBeNull();
+		expect(routeChannel('/app/settings')).toBeNull();
+		expect(routeChannel('/app')).toBeNull();
 	});
 });
 
 describe('getFollowedChannels', () => {
+	it('keeps matching channel logins from separate providers in the directory', () => {
+		const data = cache({ maya: channel() });
+		data.providers.fixture = cache({ maya: channel() }).providers.twitch!;
+		expect(getFollowedChannels(data).map(({ provider, login }) => [provider, login])).toEqual([
+			['fixture', 'maya'],
+			['twitch', 'maya']
+		]);
+	});
 	it('filters to followed channels only and sorts live by viewers then alphabetically', () => {
 		const data = cache({
 			zeta: channel({ broadcaster_id: '1', login: 'zeta', display_name: 'Zeta' }),
@@ -162,9 +173,11 @@ describe('getActiveExtraChannel', () => {
 			})
 		});
 
-		expect(getActiveExtraChannel(data, 'Summit1G')?.login).toBe('summit1g');
-		expect(getActiveExtraChannel(data, 'maya')).toBeNull();
-		expect(getActiveExtraChannel(data, 'missing')).toBeNull();
+		expect(getActiveExtraChannel(data, { provider: 'twitch', login: 'summit1g' })?.login).toBe(
+			'summit1g'
+		);
+		expect(getActiveExtraChannel(data, { provider: 'twitch', login: 'maya' })).toBeNull();
+		expect(getActiveExtraChannel(data, { provider: 'twitch', login: 'missing' })).toBeNull();
 		expect(getActiveExtraChannel(data, null)).toBeNull();
 	});
 });

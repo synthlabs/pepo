@@ -5,8 +5,9 @@ import {
 	type ChatFeedContext,
 	type ChatFeedRequest,
 	type ChatRoomInfo,
+	type ChatRoomRef,
 	type FeedFrame,
-	type UserHistoryScope,
+	type ChatUserHistoryScope,
 	type UserHistoryTarget
 } from '$lib/bindings';
 
@@ -18,7 +19,7 @@ interface BaseFeedTransport {
 
 export interface RoomFeedTransport extends BaseFeedTransport {
 	subscribe(
-		channel: string,
+		room: ChatRoomRef,
 		request: ChatFeedRequest,
 		receive: (frame: FeedFrame) => void
 	): Promise<ChatRoomInfo>;
@@ -26,7 +27,7 @@ export interface RoomFeedTransport extends BaseFeedTransport {
 
 export interface UserHistoryFeedTransport extends BaseFeedTransport {
 	subscribe(
-		scope: UserHistoryScope,
+		scope: ChatUserHistoryScope,
 		target: UserHistoryTarget,
 		request: ChatFeedRequest,
 		receive: (frame: FeedFrame) => void
@@ -45,8 +46,8 @@ const baseNativeTransport: BaseFeedTransport = {
 
 const nativeRoomTransport: RoomFeedTransport = {
 	...baseNativeTransport,
-	async subscribe(channel, request, receive) {
-		const result = await commands.subscribeChat(channel, request, new Channel<FeedFrame>(receive));
+	async subscribe(room, request, receive) {
+		const result = await commands.subscribeChat(room, request, new Channel<FeedFrame>(receive));
 		if (result.status === 'error') throw new Error(result.error);
 		return result.data;
 	}
@@ -68,6 +69,7 @@ const nativeUserHistoryTransport: UserHistoryFeedTransport = {
 let nextRevision = 0;
 
 function openManagedFeed<T>(
+	provider: string,
 	subscribe: (request: ChatFeedRequest, receive: (frame: FeedFrame) => void) => Promise<T>,
 	receive: (frame: FeedFrame) => void,
 	transport: BaseFeedTransport,
@@ -95,7 +97,7 @@ function openManagedFeed<T>(
 			unsubscribe();
 			throw new Error('subscription canceled');
 		}
-		directory.begin(context.epoch);
+		directory.begin(provider ? context.epoch + ':' + provider : context.epoch);
 		return subscribe(request, (frame) => {
 			if (closed || frame.cursor < cursor) return;
 			if (frame.users) directory.apply(frame.users);
@@ -119,13 +121,14 @@ function openManagedFeed<T>(
 }
 
 export function openRoomFeed(
-	channel: string,
+	room: ChatRoomRef,
 	receive: (frame: FeedFrame) => void,
 	transport: RoomFeedTransport = nativeRoomTransport,
 	directory: UserDirectory = userDirectory
 ) {
 	return openManagedFeed(
-		(request, onFrame) => transport.subscribe(channel, request, onFrame),
+		room.provider,
+		(request, onFrame) => transport.subscribe(room, request, onFrame),
 		receive,
 		transport,
 		directory
@@ -133,13 +136,14 @@ export function openRoomFeed(
 }
 
 export function openUserHistoryFeed(
-	scope: UserHistoryScope,
+	scope: ChatUserHistoryScope,
 	target: UserHistoryTarget,
 	receive: (frame: FeedFrame) => void,
 	transport: UserHistoryFeedTransport = nativeUserHistoryTransport,
 	directory: UserDirectory = userDirectory
 ) {
 	return openManagedFeed(
+		scope.type === 'channel' ? scope.provider : '',
 		(request, onFrame) => transport.subscribe(scope, target, request, onFrame),
 		receive,
 		transport,

@@ -66,6 +66,7 @@ impl SessionNotifications {
         Some(mention)
     }
 
+    #[cfg(test)]
     pub(super) fn mentions(&self, provider: ProviderId) -> Vec<Arc<MentionNotification>> {
         self.mentions.get(&provider).cloned().unwrap_or_default()
     }
@@ -352,11 +353,19 @@ mod tests {
         let first = message("room", "1", "sender", "@MAYA, hi Maya!");
         assert!(ingest(&engine, first.clone(), true).is_none());
         assert!(ingest(&engine, first.clone(), true).is_none());
-        assert_eq!(engine.mention_notifications().len(), 1);
+        assert_eq!(
+            engine
+                .mention_notifications_for(crate::chat::ProviderId::TWITCH)
+                .len(),
+            1
+        );
 
         assert!(ingest(&engine, message("room", "2", "recipient", "@maya"), true).is_none());
         assert!(ingest(&engine, message("closed", "3", "sender", "@maya"), false).is_none());
-        assert_eq!(engine.history("room")[0].message_id(), "2");
+        assert_eq!(
+            engine.history_for(crate::chat::ProviderId::TWITCH, "room")[0].message_id(),
+            "2"
+        );
 
         settings.desktop_mention_notifications = true;
         engine.configure(settings);
@@ -373,7 +382,7 @@ mod tests {
             ),
             Err("native service unavailable")
         );
-        let records = engine.mention_notifications();
+        let records = engine.mention_notifications_for(crate::chat::ProviderId::TWITCH);
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].text, "@MAYA, hi Maya!");
         assert_eq!(records[1].channel_id, "other");
@@ -388,10 +397,15 @@ mod tests {
             broadcaster_user_name: "Other".into(),
             action: crate::chat::moderation::ModerationAction::ChatCleared,
         });
-        assert_eq!(engine.mention_notifications(), records);
+        assert_eq!(
+            engine.mention_notifications_for(crate::chat::ProviderId::TWITCH),
+            records
+        );
         engine.shutdown();
         assert!(ingest(&engine, message("room", "4", "sender", "@maya"), true).is_none());
-        assert!(engine.mention_notifications().is_empty());
+        assert!(engine
+            .mention_notifications_for(crate::chat::ProviderId::TWITCH)
+            .is_empty());
     }
 
     #[test]
@@ -429,16 +443,29 @@ mod tests {
             revision: 1,
         };
         assert!(engine.begin_request("user-card", &user_request));
-        assert!(engine.attach_user_feed("user-card", &user_request, user_feed.id));
+        assert!(engine.attach_user_feed_for(
+            crate::chat::ProviderId::TWITCH,
+            "user-card",
+            &user_request,
+            user_feed.id
+        ));
         engine.detach("window", &request);
         assert!(ingest(&engine, message(room, "3", "sender", "@maya"), true).is_none());
-        assert_eq!(engine.mention_notifications()[2].message_id, "3");
+        assert_eq!(
+            engine.mention_notifications_for(crate::chat::ProviderId::TWITCH)[2].message_id,
+            "3"
+        );
 
         settings.mention_alert_mode = MentionAlertMode::OnlyWhenUnfocused;
         engine.configure(settings);
         let alert = ingest(&engine, message("other", "4", "sender", "@maya"), true).unwrap();
         assert_eq!(alert.deliver(|| true, |_| Err("called")), Ok(()));
         assert_eq!(alert.deliver(|| false, |_| Err("called")), Err("called"));
-        assert_eq!(engine.mention_notifications().len(), 4);
+        assert_eq!(
+            engine
+                .mention_notifications_for(crate::chat::ProviderId::TWITCH)
+                .len(),
+            4
+        );
     }
 }

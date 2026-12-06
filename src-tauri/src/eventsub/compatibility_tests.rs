@@ -108,7 +108,7 @@ fn reported_gif_falls_back_without_losing_text_emotes_or_identity() {
             ingress.submit(deliver(&frame)),
             IngestOutcome::Accepted(None)
         ));
-        let history = engine.history("private_streamer");
+        let history = engine.history_for(crate::chat::ProviderId::TWITCH, "private_streamer");
         let message = history[0].as_chat().unwrap();
         assert!(
             matches!(&message.fragments[1], Fragment::Emote(fragment) if fragment.emote.id == expected)
@@ -153,7 +153,7 @@ fn decoded_badges_and_structured_mentions_reach_the_shared_pipeline() {
             ingress.submit(deliver(&frame)),
             IngestOutcome::Accepted(None)
         ));
-        let history = engine.history("private_streamer");
+        let history = engine.history_for(crate::chat::ProviderId::TWITCH, "private_streamer");
         let message = history[0].as_chat().unwrap();
         assert!(matches!(&message.fragments[0], Fragment::Text(part) if part.text == "🌱 "));
         assert!(
@@ -309,7 +309,9 @@ fn all_reader_removal_streams_reach_the_feed_with_independent_notification_ids()
     assert!(frames[1..]
         .iter()
         .all(|frame| matches!(frame.event, FeedEvent::Moderation { .. })));
-    assert!(engine.history("room").is_empty());
+    assert!(engine
+        .history_for(crate::chat::ProviderId::TWITCH, "room")
+        .is_empty());
     assert_eq!(other.poll().len(), 1);
     engine.shutdown();
 }

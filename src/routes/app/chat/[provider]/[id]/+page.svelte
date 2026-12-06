@@ -26,6 +26,7 @@
 
 	let timeline = $state<ChatTimeline>();
 	let channel_name: string = $derived(page.params.id ?? '');
+	let provider = $derived(page.params.provider ?? '');
 	let chatInput = $state('');
 	const composerDiagnostics = new ComposerDiagnostics();
 	let hasInput = $derived(chatInput.length > 0);
@@ -54,7 +55,7 @@
 	let destroyed = false;
 
 	onMount(async () => {
-		roomFeed = openRoomFeed(channel_name, (frame) => {
+		roomFeed = openRoomFeed({ provider, login: channel_name }, (frame) => {
 			if (frame.event.type === 'unavailable') {
 				showMessageError(frame.event.error);
 				return;
@@ -96,7 +97,12 @@
 		sendPending = true;
 		chatInput = '';
 		try {
-			const result = await commands.sendChatMessage(broadcasterId, message, attempt.diagnostics);
+			const result = await commands.sendChatMessage(
+				provider,
+				broadcasterId,
+				message,
+				attempt.diagnostics
+			);
 			if (result.status === 'error') {
 				attempt.failed(result.error, 'returned');
 				const feedback = captureChatSendError(
@@ -261,7 +267,7 @@
 				{emoteSettings}
 				stageInitialHistory
 				translationLayout={normalizedAppSettings.translation.layout}
-				onactivate={openUserCard}
+				onactivate={(target) => void openUserCard(provider, target)}
 			/>
 		</div>
 		{#if errorState.active}

@@ -219,7 +219,9 @@
 				#{cardState.channel_login}
 			</p>
 			<div class="flex shrink-0 items-center gap-0.5">
-				{@render actionButton('profile', 'Open in Twitch', 'Open in Twitch', onprofile)}
+				{#if cardState.profile_url}
+					{@render actionButton('profile', 'Open profile', 'Open profile', onprofile)}
+				{/if}
 				{#if closeOnUnfocus}
 					{@render actionButton(
 						'pin',

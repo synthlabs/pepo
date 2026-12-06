@@ -1,4 +1,9 @@
-import type { ChannelCache, ChannelCacheLoadState, ChannelStatus } from '$lib/bindings';
+import type {
+	ChannelCache,
+	ChannelCacheLoadState,
+	ChannelStatus,
+	ChatRoomRef
+} from '$lib/bindings';
 
 export type FollowingSectionState = 'channels' | 'no-matches' | 'loading' | 'error' | 'empty';
 
@@ -6,20 +11,41 @@ export function normalizeChannelLogin(login: string | null | undefined): string 
 	return (login ?? '').trim().toLowerCase();
 }
 
-export function routeChannelLogin(pathname: string): string | null {
-	const raw = pathname.match(/^\/app\/chat\/(.+)$/)?.[1];
-	if (!raw) return null;
-	let decoded = raw;
-	try {
-		decoded = decodeURIComponent(raw);
-	} catch {
-		// Fall back to the raw segment if percent-encoding is malformed.
-	}
-	const normalized = normalizeChannelLogin(decoded);
-	return normalized || null;
+export const DEFAULT_CHAT_PROVIDER = 'twitch';
+
+export type QualifiedChannel = ChannelStatus & Pick<ChatRoomRef, 'provider'>;
+
+export function chatRoomPath({ provider, login }: ChatRoomRef): `/app/chat/${string}/${string}` {
+	return `/app/chat/${encodeURIComponent(provider)}/${encodeURIComponent(login)}`;
 }
 
-function compareChannels(a: ChannelStatus, b: ChannelStatus): number {
+export function routeChannel(pathname: string): ChatRoomRef | null {
+	const match = pathname.match(/^\/app\/chat\/([^/]+)\/([^/]+)$/);
+	if (!match) return null;
+	const [, providerSegment, loginSegment] = match;
+	try {
+		const provider = decodeURIComponent(providerSegment);
+		const login = normalizeChannelLogin(decodeURIComponent(loginSegment));
+		return login ? { provider, login } : null;
+	} catch {
+		return null;
+	}
+}
+
+export function channelStatus(cache: ChannelCache, room: ChatRoomRef | null): ChannelStatus | null {
+	if (!room || !Object.hasOwn(cache.providers, room.provider)) return null;
+	const channels = cache.providers[room.provider].channels;
+	return Object.hasOwn(channels, room.login) ? channels[room.login] : null;
+}
+
+export function directoryLoadState(cache: ChannelCache): ChannelCacheLoadState {
+	const states = Object.values(cache.providers).map((snapshot) => snapshot.load_state);
+	if (states.length === 0 || states.includes('idle') || states.includes('loading'))
+		return 'loading';
+	return states.includes('error') ? 'error' : 'ready';
+}
+
+function compareChannels(a: QualifiedChannel, b: QualifiedChannel): number {
 	const aLive = a.is_live ? 1 : 0;
 	const bLive = b.is_live ? 1 : 0;
 	if (aLive !== bLive) return bLive - aLive;
@@ -33,31 +59,32 @@ function compareChannels(a: ChannelStatus, b: ChannelStatus): number {
 	const nameDiff = aName.localeCompare(bName, undefined, { sensitivity: 'base' });
 	if (nameDiff !== 0) return nameDiff;
 
-	return a.login.localeCompare(b.login);
+	return a.login.localeCompare(b.login) || a.provider.localeCompare(b.provider);
 }
 
-export function getFollowedChannels(cache: ChannelCache, search = ''): ChannelStatus[] {
+export function getFollowedChannels(cache: ChannelCache, search = ''): QualifiedChannel[] {
 	const query = search.trim().toLowerCase();
-	const followed = Object.values(cache.channels).filter((channel) => {
-		if (!channel.is_followed) return false;
-		if (!query) return true;
-		return (
-			channel.login.toLowerCase().includes(query) ||
-			channel.display_name.toLowerCase().includes(query)
-		);
-	});
+	const followed = Object.entries(cache.providers)
+		.flatMap(([provider, snapshot]) =>
+			Object.values(snapshot.channels).map((status) => ({ ...status, provider }))
+		)
+		.filter((channel) => {
+			if (!channel.is_followed) return false;
+			if (!query) return true;
+			return (
+				channel.login.toLowerCase().includes(query) ||
+				channel.display_name.toLowerCase().includes(query)
+			);
+		});
 	return followed.toSorted(compareChannels);
 }
 
 export function getActiveExtraChannel(
 	cache: ChannelCache,
-	currentLogin: string | null | undefined
-): ChannelStatus | null {
-	const login = normalizeChannelLogin(currentLogin);
-	if (!login) return null;
-	const status = cache.channels[login];
-	if (!status || status.is_followed) return null;
-	return status;
+	room: ChatRoomRef | null
+): QualifiedChannel | null {
+	const status = channelStatus(cache, room);
+	return room && status && !status.is_followed ? { ...status, provider: room.provider } : null;
 }
 
 export function getFollowingSectionState({

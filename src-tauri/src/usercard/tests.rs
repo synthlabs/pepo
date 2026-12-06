@@ -5,6 +5,7 @@ mod native;
 
 fn target(id: Option<&str>, login: &str, channel: &str) -> UserCardTarget {
     UserCardTarget {
+        provider: "twitch".into(),
         user_id: id.map(str::to_owned),
         login: login.into(),
         display_name: login.into(),
@@ -18,7 +19,10 @@ fn insert(registry: &mut Registry, label: &str, target: UserCardTarget, activati
     registry.cards.insert(
         label.into(),
         Card {
+            provider: Arc::new(crate::chat::provider::twitch::TwitchChatProvider),
             state: UserCardState {
+                provider: target.provider.clone(),
+                profile_url: None,
                 user: ObservedUser {
                     user_id: target.user_id.clone().unwrap_or_default(),
                     login: target.login.clone(),
@@ -65,15 +69,59 @@ fn deduplicates_known_and_unresolved_references_without_conflating_login_owners(
     let mut registry = Registry::default();
     insert(&mut registry, "one", target(None, "maya", "a"), 1);
     assert_eq!(
-        registry.find(&target(Some("1"), "MAYA", "b")).as_deref(),
+        registry
+            .find(ProviderId::TWITCH, &target(Some("1"), "MAYA", "b"))
+            .as_deref(),
         Some("one")
     );
     registry.resolve("one", "1", "maya");
     assert_eq!(
-        registry.find(&target(Some("1"), "renamed", "b")).as_deref(),
+        registry
+            .find(ProviderId::TWITCH, &target(Some("1"), "renamed", "b"))
+            .as_deref(),
         Some("one")
     );
-    assert!(registry.find(&target(Some("2"), "maya", "b")).is_none());
+    assert!(registry
+        .find(ProviderId::TWITCH, &target(Some("2"), "maya", "b"))
+        .is_none());
+}
+
+#[test]
+fn matching_users_in_different_providers_keep_separate_cards() {
+    let mut registry = Registry::default();
+    insert(
+        &mut registry,
+        "twitch-card",
+        target(Some("1"), "maya", "room"),
+        1,
+    );
+    insert(
+        &mut registry,
+        "fixture-card",
+        target(None, "maya", "room"),
+        2,
+    );
+    let card = registry.cards.get_mut("fixture-card").unwrap();
+    card.provider = Arc::new(crate::chat::provider::FixtureProvider);
+    let fixture = card.provider.id();
+
+    assert_eq!(
+        registry
+            .find(fixture, &target(None, "maya", "room"))
+            .as_deref(),
+        Some("fixture-card")
+    );
+    assert_eq!(
+        registry.resolve("fixture-card", "1", "maya").as_deref(),
+        Some("fixture-card")
+    );
+    assert_eq!(
+        registry
+            .find(ProviderId::TWITCH, &target(Some("1"), "maya", "room"))
+            .as_deref(),
+        Some("twitch-card")
+    );
+    assert_eq!(registry.cards.len(), 2);
 }
 
 #[test]

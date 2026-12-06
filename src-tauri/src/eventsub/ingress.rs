@@ -59,12 +59,9 @@ impl IngressContext for TwitchIngressContext {
     }
 
     fn resolve_badge(&self, room: &ChatRoomInfo, badge: &IncomingBadge) -> Option<Badge> {
-        tauri::async_runtime::block_on(
-            self.badges
-                .clone()
-                .get(badge.set_id.clone(), room.broadcaster_id.clone()),
-        )
-        .and_then(|set| set.version(badge.id.clone()))
+        self.badges
+            .get_sync(&badge.set_id, &room.broadcaster_id)
+            .and_then(|set| set.version(badge.id.clone()))
     }
 
     fn mention_recipient(&self) -> Option<&MentionRecipient> {

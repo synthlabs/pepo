@@ -83,7 +83,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 		);
 	}
 }));
-vi.mock('$app/state', () => ({ page: { params: { id: 'timestamps' } } }));
+vi.mock('$app/state', () => ({ page: { params: { provider: 'twitch', id: 'timestamps' } } }));
 vi.mock('$lib/stores/auth.svelte', () => ({
 	authState: { obj: { phase: 'unauthorized', token: null } }
 }));
@@ -105,7 +105,7 @@ vi.mock('$lib/chat/feed', () => ({
 		};
 	}
 }));
-import ChatRoute from '../../../src/routes/app/chat/[id]/+page.svelte';
+import ChatRoute from '../../../src/routes/app/chat/[provider]/[id]/+page.svelte';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 import { settingsState, updateAppSettings } from '$lib/stores/settings.svelte';
 

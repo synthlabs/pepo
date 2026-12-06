@@ -1,13 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
 export const page = $state({
 	url: new URL(location.href),
-	params: { id: 'rooma' } as Record<string, string>
+	params: { provider: 'twitch', id: 'rooma' } as Record<string, string>
 });
 export const resolve = (value: string) => value;
 export const goto = async (value: string) => {
 	history.pushState({}, '', value);
 	page.url = new URL(value, location.origin);
-	page.params = value.includes('/chat/') ? { id: value.split('/').at(-1)! } : {};
+	page.params = value.includes('/chat/')
+		? { provider: 'twitch', id: value.split('/').at(-1)! }
+		: {};
 };
 export const isTauriMobile = false;
 export class Channel {
@@ -163,7 +165,8 @@ native.translate = (channel: string, text: string, id?: string) => {
 	}
 };
 
-native.go = (channel: string | null) => goto(channel ? '/app/chat/' + channel : '/app/settings');
+native.go = (channel: string | null) =>
+	goto(channel ? '/app/chat/twitch/' + channel : '/app/settings');
 native.reset = () => {
 	for (const feed of native.feeds.values()) {
 		feed.onmessage({
@@ -188,32 +191,36 @@ export class SyncedState {
 		}
 		if (key === 'channel_cache') {
 			this.obj = {
-				channels: {
-					rooma: {
-						broadcaster_id: 'rooma',
-						login: 'rooma',
-						display_name: 'Room A',
-						profile_image_url: '',
-						is_live: false,
-						is_partner: false,
-						is_followed: true,
-						is_joined: true,
-						stream: null
-					},
-					roomb: {
-						broadcaster_id: 'roomb',
-						login: 'roomb',
-						display_name: 'Room B',
-						profile_image_url: '',
-						is_live: true,
-						is_partner: false,
-						is_followed: true,
-						is_joined: true,
-						stream: null
+				providers: {
+					twitch: {
+						channels: {
+							rooma: {
+								broadcaster_id: 'rooma',
+								login: 'rooma',
+								display_name: 'Room A',
+								profile_image_url: '',
+								is_live: false,
+								is_partner: false,
+								is_followed: true,
+								is_joined: true,
+								stream: null
+							},
+							roomb: {
+								broadcaster_id: 'roomb',
+								login: 'roomb',
+								display_name: 'Room B',
+								profile_image_url: '',
+								is_live: true,
+								is_partner: false,
+								is_followed: true,
+								is_joined: true,
+								stream: null
+							}
+						},
+						load_state: 'ready',
+						last_refreshed_at: 1700000000000
 					}
-				},
-				load_state: 'ready',
-				last_refreshed_at: 1700000000000
+				}
 			};
 		}
 		if (key === 'app_settings') native.settings = this;
@@ -240,7 +247,12 @@ export const commands = {
 	async getChatFeedContext() {
 		return { status: 'ok', data: { epoch: 'browser-page' } };
 	},
-	async subscribeChat(channel: string, request: unknown, sink: { onmessage: (msg: any) => void }) {
+	async subscribeChat(
+		room: { provider: string; login: string },
+		request: unknown,
+		sink: { onmessage: (msg: any) => void }
+	) {
+		const channel = room.login;
 		if (native.resolutionErrors[channel]) {
 			return { status: 'error', error: native.resolutionErrors[channel] };
 		}
@@ -272,13 +284,16 @@ export const commands = {
 	},
 	async getChatEngineStatus() {
 		return {
-			connected: true,
-			joined: 2,
-			eligible: 2,
-			lingering: 1,
-			pending: 0,
-			limited: 0,
-			failures: []
+			status: 'ok',
+			data: {
+				connected: true,
+				joined: 2,
+				eligible: 2,
+				lingering: 1,
+				pending: 0,
+				limited: 0,
+				failures: []
+			}
 		};
 	},
 	async searchEmotes() {

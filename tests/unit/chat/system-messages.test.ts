@@ -35,11 +35,12 @@ describe('system messages', () => {
 	it('supplies creation metadata and uses the canonical command', async () => {
 		native.post.mockResolvedValueOnce({ status: 'ok', data: true });
 		const before = Date.now();
-		expect(await postSystemMessage(room, { segments: message.segments })).toEqual({
+		expect(await postSystemMessage('twitch', room, { segments: message.segments })).toEqual({
 			status: 'ok',
 			data: true
 		});
-		const [target, input] = native.post.mock.lastCall!;
+		const [provider, target, input] = native.post.mock.lastCall!;
+		expect(provider).toBe('twitch');
 		expect(target).toBe(room);
 		expect(input.message_id).toMatch(/^[\da-f-]{36}$/);
 		expect(Date.parse(input.ts)).toBeGreaterThanOrEqual(before);
@@ -50,8 +51,8 @@ describe('system messages', () => {
 	it('preserves producer metadata and reports command failures', async () => {
 		const error = { status: 'error', error: 'chat engine is not running' };
 		native.post.mockResolvedValueOnce(error);
-		expect(await postSystemMessage(room, { ...message, icon: 'shield' })).toBe(error);
-		expect(native.post.mock.lastCall?.[1]).toEqual({
+		expect(await postSystemMessage('twitch', room, { ...message, icon: 'shield' })).toBe(error);
+		expect(native.post.mock.lastCall?.[2]).toEqual({
 			message_id: message.message_id,
 			ts: message.ts,
 			segments: message.segments,

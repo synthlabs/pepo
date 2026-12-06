@@ -2,10 +2,11 @@ import { commands } from '$lib/bindings';
 import { appErrors } from '$lib/errors/controller';
 import type { UsernameActivation } from './username';
 
-export async function openUserCard(target: UsernameActivation): Promise<void> {
+export async function openUserCard(provider: string, target: UsernameActivation): Promise<void> {
 	const { x, y, width, height } = target.anchor.getBoundingClientRect();
 	try {
 		const result = await commands.openUserCard({
+			provider,
 			user_id: target.userId,
 			login: target.login,
 			display_name: target.displayName,

@@ -4,9 +4,7 @@ import type { ChannelCache } from '$lib/bindings';
 export function createChannelCacheMock() {
 	let ready = $state(true);
 	let obj = $state<ChannelCache>({
-		channels: {},
-		load_state: 'idle',
-		last_refreshed_at: null
+		providers: {}
 	});
 
 	return {

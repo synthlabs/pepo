@@ -897,6 +897,12 @@ pub enum ChannelCacheLoadState {
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 #[serde(default)]
 pub struct ChannelCache {
+    pub providers: HashMap<String, ProviderChannelCache>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
+#[serde(default)]
+pub struct ProviderChannelCache {
     pub channels: HashMap<String, ChannelStatus>,
     pub load_state: ChannelCacheLoadState,
     pub last_refreshed_at: Option<u64>,

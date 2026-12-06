@@ -273,11 +273,15 @@ mod tests {
         let feed = engine.subscribe(FeedScope::Channel("room".into()));
         let other = engine.subscribe(FeedScope::Channel("other".into()));
         assert!(engine.insert(chat("same")));
-        assert!(engine.insert_system(room(), input("same")).unwrap());
-        assert!(!engine.insert_system(room(), input("same")).unwrap());
+        assert!(engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("same"))
+            .unwrap());
+        assert!(!engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("same"))
+            .unwrap());
         assert!(!engine.insert(chat("same")));
         assert!(engine.insert(chat("next")));
-        let history = engine.history("room");
+        let history = engine.history_for(crate::chat::ProviderId::TWITCH, "room");
         assert_eq!(
             history
                 .iter()
@@ -325,23 +329,32 @@ mod tests {
             ..Default::default()
         });
         engine.insert(chat("first"));
-        engine.insert_system(room(), input("one")).unwrap();
-        engine.insert_system(room(), input("two")).unwrap();
-        assert_eq!(engine.history("room").len(), 1);
+        engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("one"))
+            .unwrap();
+        engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("two"))
+            .unwrap();
+        assert_eq!(
+            engine
+                .history_for(crate::chat::ProviderId::TWITCH, "room")
+                .len(),
+            1
+        );
         let bytes = engine.metrics().estimated_history_bytes;
         assert!(bytes > 0);
         let mut renamed = chat("second");
         renamed.broadcaster_user_login = "renamed".into();
         engine.insert(renamed);
         assert_eq!(
-            engine.history("room")[0]
+            engine.history_for(crate::chat::ProviderId::TWITCH, "room")[0]
                 .as_chat()
                 .unwrap()
                 .channel_sequence,
             1
         );
         assert_eq!(
-            engine.history("renamed")[0]
+            engine.history_for(crate::chat::ProviderId::TWITCH, "renamed")[0]
                 .as_chat()
                 .unwrap()
                 .channel_sequence,
@@ -350,15 +363,21 @@ mod tests {
         assert_eq!(engine.metrics().retained_messages, 1);
         engine.shutdown();
         assert_eq!(engine.metrics().estimated_history_bytes, 0);
-        assert!(engine.insert_system(room(), input("ended")).is_err());
+        assert!(engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("ended"))
+            .is_err());
     }
 
     #[test]
     fn translations_ignore_system_entries_even_with_the_same_producer_id() {
         let engine = ChatEngine::new(ChatSettings::default());
-        engine.insert_system(room(), input("shared")).unwrap();
+        engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("shared"))
+            .unwrap();
         engine.insert(chat("shared"));
-        engine.insert_system(room(), input("tail")).unwrap();
+        engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), input("tail"))
+            .unwrap();
         let candidates = engine
             .state
             .lock()
@@ -367,8 +386,11 @@ mod tests {
             .translation_candidates(super::super::ProviderId::TWITCH, "room", 0, 10, true, 1);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].message_id, "shared");
-        let before = serde_json::to_value(&engine.history("room")[0]).unwrap();
-        engine.translate(
+        let before =
+            serde_json::to_value(&engine.history_for(crate::chat::ProviderId::TWITCH, "room")[0])
+                .unwrap();
+        engine.translate_for(
+            crate::chat::ProviderId::TWITCH,
             "room",
             ChannelMessageTranslationUpdate {
                 message_id: "shared".into(),
@@ -379,7 +401,7 @@ mod tests {
                 },
             },
         );
-        let history = engine.history("room");
+        let history = engine.history_for(crate::chat::ProviderId::TWITCH, "room");
         assert_eq!(serde_json::to_value(&history[0]).unwrap(), before);
         assert!(history[1].as_chat().unwrap().translation.is_some());
     }
@@ -393,7 +415,11 @@ mod tests {
         let feed = engine.subscribe(FeedScope::Channel("room".into()));
         for id in 0..=FEED_CAPACITY {
             engine
-                .insert_system(room(), input(&id.to_string()))
+                .insert_system_for(
+                    crate::chat::ProviderId::TWITCH,
+                    room(),
+                    input(&id.to_string()),
+                )
                 .unwrap();
         }
         engine.insert(chat("last"));
@@ -412,19 +438,27 @@ mod tests {
         let engine = ChatEngine::new(ChatSettings::default());
         let mut notice = input("invalid");
         notice.ts = "bad date".into();
-        assert!(engine.insert_system(room(), notice).is_err());
+        assert!(engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), notice)
+            .is_err());
         let mut notice = input("invalid");
         notice.segments.clear();
-        assert!(engine.insert_system(room(), notice).is_err());
+        assert!(engine
+            .insert_system_for(crate::chat::ProviderId::TWITCH, room(), notice)
+            .is_err());
         for url in ["javascript:alert(1)", "file:///tmp/test", "broken"] {
             let mut notice = input("invalid");
             notice.segments = vec![SystemMessageSegment::Link {
                 text: "Details".into(),
                 url: url.into(),
             }];
-            assert!(engine.insert_system(room(), notice).is_err());
+            assert!(engine
+                .insert_system_for(crate::chat::ProviderId::TWITCH, room(), notice)
+                .is_err());
         }
-        assert!(engine.history("room").is_empty());
+        assert!(engine
+            .history_for(crate::chat::ProviderId::TWITCH, "room")
+            .is_empty());
         let settings: ChatSettings = serde_json::from_str("{}").unwrap();
         assert!(!settings.center_system_messages);
     }
