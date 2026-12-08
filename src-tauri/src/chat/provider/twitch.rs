@@ -397,14 +397,7 @@ impl ChatProvider for TwitchChatProvider {
                 .await
                 .filter(|_| engine.active())
                 .ok_or_else(|| attempt.missing_token())?;
-            let user_id = token_guard.user_id.clone();
-            match client
-                .send_chat_message(broadcaster_id, user_id.as_str(), message, &token_guard)
-                .await
-            {
-                Ok(response) => attempt.response(user_id.as_str(), response),
-                Err(error) => Err(attempt.request_error(user_id.as_str(), error)),
-            }
+            attempt.send(client.get_client(), &token_guard).await
         })
     }
 

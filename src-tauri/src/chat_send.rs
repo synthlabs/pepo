@@ -1,8 +1,21 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
-use twitch_api::helix::{chat::SendChatMessageResponse, ClientRequestError, HelixRequestPostError};
+use twitch_api::client::{Request, Response};
+use twitch_api::helix::{
+    chat::{send_chat_message::ChatMessageDropCode, SendChatMessageResponse},
+    ClientRequestError, HelixRequestPostError,
+};
+use twitch_api::{HelixClient, HttpClient};
+
+const COMPARISON_WINDOW: Duration = Duration::from_secs(120);
+const RECENT_SEND_LIMIT: usize = 256;
+static RECENT_SENDS: LazyLock<Mutex<RecentSends>> = LazyLock::new(Mutex::default);
 
 #[derive(Clone, Debug, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +69,160 @@ pub struct ChatSendKeyEvent {
     pub age_ms: f64,
 }
 
+#[derive(Serialize)]
+struct SendResponseMetadata {
+    status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratelimit_limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratelimit_remaining: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratelimit_reset: Option<u64>,
+}
+
+struct SendTransport<'a, C> {
+    inner: &'a C,
+    metadata: &'a OnceLock<SendResponseMetadata>,
+}
+
+impl<'a, C: HttpClient> HttpClient for SendTransport<'a, C> {
+    type Error = C::Error;
+
+    fn req(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = Result<Response, Self::Error>> + Send + use<'a, C> {
+        let response = self.inner.req(request);
+        let metadata = self.metadata;
+        async move {
+            let response = response.await?;
+            metadata.get_or_init(|| {
+                let number = |name| response.headers().get(name)?.to_str().ok()?.parse().ok();
+                SendResponseMetadata {
+                    status: response.status().as_u16(),
+                    ratelimit_limit: number("ratelimit-limit"),
+                    ratelimit_remaining: number("ratelimit-remaining"),
+                    ratelimit_reset: number("ratelimit-reset"),
+                }
+            });
+            Ok(response)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendOutcome {
+    Accepted,
+    Rejected,
+}
+
+impl SendOutcome {
+    fn from_response(response: &SendChatMessageResponse) -> Option<Self> {
+        if response.is_sent {
+            return Some(Self::Accepted);
+        }
+        match response.drop_reason.as_ref()?.code {
+            ChatMessageDropCode::MsgRejected => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MatchKind {
+    Exact,
+    TrailingAsciiSpaces,
+}
+
+#[derive(Serialize)]
+struct SendComparison {
+    rejected_attempt_id: String,
+    accepted_attempt_id: String,
+    accepted_delta_ms: i64,
+    match_kind: MatchKind,
+}
+
+struct RecentSend {
+    completed: Instant,
+    attempt_id: String,
+    broadcaster_id: String,
+    sender_id: String,
+    outcome: SendOutcome,
+    exact: u64,
+    without_trailing_spaces: u64,
+}
+
+#[derive(Default)]
+struct RecentSends {
+    hash: RandomState,
+    sends: VecDeque<RecentSend>,
+}
+
+impl RecentSends {
+    fn observe(
+        &mut self,
+        attempt: &SendAttempt<'_>,
+        sender_id: &str,
+        outcome: SendOutcome,
+        now: Instant,
+    ) -> Vec<SendComparison> {
+        while self
+            .sends
+            .front()
+            .is_some_and(|send| now.duration_since(send.completed) > COMPARISON_WINDOW)
+        {
+            self.sends.pop_front();
+        }
+        let exact = self.hash.hash_one(attempt.message);
+        let without_trailing_spaces = self.hash.hash_one(attempt.message.trim_end_matches(' '));
+        let attempt_id = &attempt.diagnostics.attempt_id;
+        let matches = self
+            .sends
+            .iter()
+            .filter(|send| {
+                send.broadcaster_id == attempt.broadcaster_id
+                    && send.sender_id == sender_id
+                    && send.outcome != outcome
+            })
+            .filter_map(|send| {
+                let match_kind = if send.exact == exact {
+                    MatchKind::Exact
+                } else if send.without_trailing_spaces == without_trailing_spaces {
+                    MatchKind::TrailingAsciiSpaces
+                } else {
+                    return None;
+                };
+                let elapsed_ms = now.duration_since(send.completed).as_millis() as i64;
+                let (rejected, accepted, delta) = match outcome {
+                    SendOutcome::Accepted => (&send.attempt_id, attempt_id, elapsed_ms),
+                    SendOutcome::Rejected => (attempt_id, &send.attempt_id, -elapsed_ms),
+                };
+                Some(SendComparison {
+                    rejected_attempt_id: rejected.clone(),
+                    accepted_attempt_id: accepted.clone(),
+                    accepted_delta_ms: delta,
+                    match_kind,
+                })
+            })
+            .collect();
+
+        if self.sends.len() == RECENT_SEND_LIMIT {
+            self.sends.pop_front();
+        }
+        self.sends.push_back(RecentSend {
+            completed: now,
+            attempt_id: attempt_id.clone(),
+            broadcaster_id: attempt.broadcaster_id.to_owned(),
+            sender_id: sender_id.to_owned(),
+            outcome,
+            exact,
+            without_trailing_spaces,
+        });
+        matches
+    }
+}
+
 pub struct SendAttempt<'a> {
     diagnostics: ChatSendDiagnostics,
     broadcaster_id: &'a str,
@@ -93,12 +260,37 @@ impl<'a> SendAttempt<'a> {
             message,
             started: Instant::now(),
         };
-        info!("chat.send.native_attempt {}", attempt.record(None));
+        info!("chat.send.native_attempt {}", attempt.record(None, None));
         attempt
     }
 
-    fn record(&self, sender_id: Option<&str>) -> serde_json::Value {
-        serde_json::json!({
+    pub async fn send<C: HttpClient<Error = reqwest::Error>>(
+        &self,
+        client: &C,
+        token: &twitch_oauth2::UserToken,
+    ) -> Result<(), ChatSendError> {
+        let metadata = OnceLock::new();
+        let client = HelixClient::with_client(SendTransport {
+            inner: client,
+            metadata: &metadata,
+        });
+        let sender_id = token.user_id.as_str();
+        let result = client
+            .send_chat_message(self.broadcaster_id, sender_id, self.message, token)
+            .await;
+        let http = metadata.get();
+        match result {
+            Ok(response) => self.response(sender_id, response, http),
+            Err(error) => Err(self.request_error(sender_id, error, http)),
+        }
+    }
+
+    fn record(
+        &self,
+        sender_id: Option<&str>,
+        http: Option<&SendResponseMetadata>,
+    ) -> serde_json::Value {
+        let mut record = serde_json::json!({
             "attempt_id": self.diagnostics.attempt_id,
             "channel_login": self.diagnostics.channel_login,
             "broadcaster_id": self.broadcaster_id,
@@ -107,7 +299,11 @@ impl<'a> SendAttempt<'a> {
             "utf16_length": self.message.encode_utf16().count(),
             "scalar_length": self.message.chars().count(),
             "elapsed_ms": self.started.elapsed().as_secs_f64() * 1000.0,
-        })
+        });
+        if let Some(http) = http {
+            record["http"] = serde_json::json!(http);
+        }
+        record
     }
 
     fn failure(
@@ -115,9 +311,10 @@ impl<'a> SendAttempt<'a> {
         sender_id: Option<&str>,
         mut error: ChatSendError,
         outcome: serde_json::Value,
+        http: Option<&SendResponseMetadata>,
     ) -> ChatSendError {
         error.attempt_id = Some(self.diagnostics.attempt_id.clone());
-        let mut record = self.record(sender_id);
+        let mut record = self.record(sender_id, http);
         record["kind"] = serde_json::json!(error.kind);
         record["outcome"] = outcome;
         record["message"] = serde_json::json!(self.message);
@@ -135,34 +332,61 @@ impl<'a> SendAttempt<'a> {
             None,
             ChatSendError::missing_token(),
             serde_json::json!({"stage": "authentication"}),
+            None,
         )
     }
 
-    pub fn response(
+    fn response(
         &self,
         sender_id: &str,
         response: SendChatMessageResponse,
+        http: Option<&SendResponseMetadata>,
     ) -> Result<(), ChatSendError> {
+        let observed = SendOutcome::from_response(&response);
         let outcome = serde_json::json!({
             "is_sent": response.is_sent,
             "message_id": response.message_id,
             "drop_reason": response.drop_reason,
         });
-        match check_response(response) {
+        let result = match check_response(response) {
             Ok(()) => {
-                let mut record = self.record(Some(sender_id));
+                let mut record = self.record(Some(sender_id), http);
                 record["outcome"] = outcome;
                 info!("chat.send.native_result {record}");
                 Ok(())
             }
-            Err(error) => Err(self.failure(Some(sender_id), error, outcome)),
+            Err(error) => Err(self.failure(Some(sender_id), error, outcome, http)),
+        };
+        if let Some(observed) = observed {
+            let matches = RECENT_SENDS
+                .lock()
+                .map(|mut recent| recent.observe(self, sender_id, observed, Instant::now()))
+                .unwrap_or_default();
+            if !matches.is_empty() {
+                let record = serde_json::json!({
+                    "attempt_id": self.diagnostics.attempt_id,
+                    "matches": matches,
+                });
+                info!("chat.send.native_comparison {record}");
+            }
         }
+        result
     }
 
-    pub fn request_error(&self, sender_id: &str, error: RequestError) -> ChatSendError {
+    fn request_error(
+        &self,
+        sender_id: &str,
+        error: RequestError,
+        http: Option<&SendResponseMetadata>,
+    ) -> ChatSendError {
         let outcome =
             serde_json::json!({"stage": "request", "http_status": response_status(&error)});
-        self.failure(Some(sender_id), ChatSendError::from_request(error), outcome)
+        self.failure(
+            Some(sender_id),
+            ChatSendError::from_request(error),
+            outcome,
+            http,
+        )
     }
 }
 
@@ -299,6 +523,64 @@ mod tests {
         .into()
     }
 
+    fn attempt<'a>(id: &str, broadcaster: &'a str, message: &'a str) -> SendAttempt<'a> {
+        SendAttempt::new(
+            broadcaster,
+            message,
+            Some(ChatSendDiagnostics {
+                attempt_id: id.into(),
+                ..Default::default()
+            }),
+        )
+    }
+
+    struct MockTransport<'a> {
+        expected_message: &'a str,
+        reply: Mutex<Option<Result<Response, reqwest::Error>>>,
+    }
+
+    impl<'a> MockTransport<'a> {
+        fn new(message: &'a str, reply: Result<Response, reqwest::Error>) -> Self {
+            Self {
+                expected_message: message,
+                reply: Mutex::new(Some(reply)),
+            }
+        }
+    }
+
+    impl<'a> HttpClient for MockTransport<'a> {
+        type Error = reqwest::Error;
+
+        fn req(
+            &self,
+            request: Request,
+        ) -> impl Future<Output = Result<Response, Self::Error>> + Send + use<'a> {
+            assert_eq!(request.uri().path(), "/helix/chat/messages");
+            assert_eq!(request.method(), "POST");
+            let payload: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+            assert_eq!(
+                payload,
+                serde_json::json!({
+                    "broadcaster_id": "1", "sender_id": "2", "message": self.expected_message,
+                })
+            );
+            std::future::ready(self.reply.lock().unwrap().take().unwrap())
+        }
+    }
+
+    fn mock_token() -> twitch_oauth2::UserToken {
+        twitch_oauth2::UserToken::from_existing_unchecked(
+            "secret-access",
+            None,
+            "client",
+            None,
+            "viewer".into(),
+            "2".into(),
+            Some(vec![twitch_oauth2::Scope::UserWriteChat]),
+            None,
+        )
+    }
+
     #[test]
     fn confirms_delivery_and_preserves_known_or_unknown_refusals() {
         assert!(check_response(response(true, serde_json::Value::Null)).is_ok());
@@ -357,13 +639,97 @@ mod tests {
     }
 
     #[test]
-    fn send_diagnostics_are_correlated_lossless_and_visible_at_info() {
+    fn compares_accepted_and_rejected_payloads_by_account_room_and_time() {
+        use SendOutcome::{Accepted, Rejected};
+
+        let mut history = RecentSends::default();
+        let start = Instant::now();
+        for (id, broadcaster, sender, text) in [
+            ("exact", "1", "2", "Kappa "),
+            ("trimmed", "1", "2", "Kappa"),
+            ("other-room", "3", "2", "Kappa "),
+            ("other-sender", "1", "3", "Kappa "),
+            ("trailing-tab", "1", "2", "Kappa\t"),
+            ("leading-space", "1", "2", " Kappa "),
+            ("trailing-nbsp", "1", "2", "Kappa\u{a0}"),
+            ("different-case", "1", "2", "kappa "),
+        ] {
+            let send = attempt(id, broadcaster, text);
+            assert!(history.observe(&send, sender, Accepted, start).is_empty());
+        }
+
+        let rejected_at = start + COMPARISON_WINDOW;
+        let rejection = attempt("rejected", "1", "Kappa ");
+        let preceding = history.observe(&rejection, "2", Rejected, rejected_at);
+        assert_eq!(
+            serde_json::to_value(preceding).unwrap(),
+            serde_json::json!([
+                {"rejected_attempt_id": "rejected", "accepted_attempt_id": "exact",
+                 "accepted_delta_ms": -120000, "match_kind": "exact"},
+                {"rejected_attempt_id": "rejected", "accepted_attempt_id": "trimmed",
+                 "accepted_delta_ms": -120000, "match_kind": "trailing_ascii_spaces"},
+            ]),
+        );
+
+        let repeat = attempt("repeat", "1", "Kappa");
+        assert!(history
+            .observe(&repeat, "2", Rejected, rejected_at + Duration::from_secs(1))
+            .is_empty());
+        let later = attempt("later", "1", "Kappa ");
+        let following = history.observe(&later, "2", Accepted, rejected_at + COMPARISON_WINDOW);
+        assert_eq!(following.len(), 2);
+        assert_eq!(following[0].rejected_attempt_id, "rejected");
+        assert_eq!(following[0].accepted_attempt_id, "later");
+        assert_eq!(following[0].accepted_delta_ms, 120000);
+        assert!(matches!(following[0].match_kind, MatchKind::Exact));
+        assert_eq!(following[1].rejected_attempt_id, "repeat");
+        assert_eq!(following[1].accepted_delta_ms, 119000);
+        assert!(matches!(
+            following[1].match_kind,
+            MatchKind::TrailingAsciiSpaces
+        ));
+        assert!(history
+            .observe(
+                &later,
+                "2",
+                Accepted,
+                rejected_at + COMPARISON_WINDOW + Duration::from_secs(2)
+            )
+            .is_empty());
+
+        let duplicate = response(
+            false,
+            serde_json::json!({"code": "msg_duplicate", "message": "Duplicate"}),
+        );
+        assert!(SendOutcome::from_response(&duplicate).is_none());
+    }
+
+    #[test]
+    fn evicts_oldest_send_at_the_comparison_capacity() {
+        let mut history = RecentSends::default();
+        let now = Instant::now();
+        let evicted = attempt("first", "1", "Kappa");
+        history.observe(&evicted, "2", SendOutcome::Accepted, now);
+        for _ in 0..RECENT_SEND_LIMIT {
+            let send = attempt("other", "1", "unrelated");
+            history.observe(&send, "2", SendOutcome::Accepted, now);
+        }
+        assert_eq!(history.sends.len(), RECENT_SEND_LIMIT);
+        let rejection = attempt("rejected", "1", "Kappa");
+        assert!(history
+            .observe(&rejection, "2", SendOutcome::Rejected, now)
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_diagnostics_are_correlated_lossless_and_visible_at_info() {
         if crate::logging::run_log_test_in_child(
             "chat_send::tests::send_diagnostics_are_correlated_lossless_and_visible_at_info",
         ) {
             return;
         }
         use std::sync::{Arc, Mutex};
+        use tracing::instrument::WithSubscriber;
         #[derive(Clone)]
         struct Output(Arc<Mutex<Vec<u8>>>);
         impl std::io::Write for Output {
@@ -384,7 +750,14 @@ mod tests {
             .with_writer(move || Output(captured.clone()))
             .finish();
         let payload = "Kappa \u{200b}\n🥳";
-        tracing::subscriber::with_default(subscriber, || {
+        async {
+            let token = mock_token();
+            let accepted = || {
+                Response::new(
+                    r#"{"data":[{"message_id":"abc-123","is_sent":true,"drop_reason":null}]}"#
+                        .into(),
+                )
+            };
             let completion = EmoteCompletionDiagnostics {
                 mode: "colon".into(),
                 method: "keyboard".into(),
@@ -405,8 +778,18 @@ mod tests {
                 }),
             );
             success
-                .response("2", response(true, serde_json::Value::Null))
+                .send(
+                    &MockTransport::new("private-success-message", Ok(accepted())),
+                    &token,
+                )
+                .await
                 .unwrap();
+            for (id, message) in [("typed-emote", "Kappa"), ("completed-emote", "Kappa ")] {
+                attempt(id, "1", message)
+                    .send(&MockTransport::new(message, Ok(accepted())), &token)
+                    .await
+                    .unwrap();
+            }
             let rejection = SendAttempt::new(
                 "1",
                 payload,
@@ -420,35 +803,61 @@ mod tests {
                     key_events: Vec::new(),
                 }),
             );
+            let refusal_body = serde_json::json!({
+                "data": [{"message_id": "", "is_sent": false, "drop_reason": {
+                    "code": "msg_rejected", "message": "Please try again later.",
+                }}],
+            });
+            let refused = tauri::http::Response::builder()
+                .header("Ratelimit-Limit", "800")
+                .header("Ratelimit-Remaining", "7")
+                .header("Ratelimit-Reset", "1781653392")
+                .header("set-cookie", "secret-cookie")
+                .body(refusal_body.to_string().into())
+                .unwrap();
             let error = rejection
-                .response(
-                    "2",
-                    response(
-                        false,
-                        serde_json::json!({
-                            "code": "msg_rejected", "message": "Please try again later."
-                        }),
-                    ),
-                )
+                .send(&MockTransport::new(payload, Ok(refused)), &token)
+                .await
                 .unwrap_err();
             assert_eq!(error.attempt_id.as_deref(), Some("rejection-id"));
             assert_eq!(error.kind, ChatSendErrorKind::Rejected);
             assert!(!error.details.contains(payload));
-            let transport = SendAttempt::new(
-                "1",
-                "failed request",
-                Some(ChatSendDiagnostics {
-                    attempt_id: "request-id".into(),
-                    ..Default::default()
-                }),
-            );
-            assert_eq!(
-                transport
-                    .request_error("2", request_error(401))
-                    .attempt_id
-                    .as_deref(),
-                Some("request-id")
-            );
+            attempt("accepted-after", "1", payload)
+                .send(&MockTransport::new(payload, Ok(accepted())), &token)
+                .await
+                .unwrap();
+
+            let unauthorized = tauri::http::Response::builder()
+                .status(403)
+                .header("ratelimit-remaining", "secret-invalid-header")
+                .body(
+                    r#"{"error":"Unauthorized","status":401,"message":"private diagnostic"}"#
+                        .into(),
+                )
+                .unwrap();
+            let error = attempt("request-id", "1", "failed request")
+                .send(
+                    &MockTransport::new("failed request", Ok(unauthorized)),
+                    &token,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.attempt_id.as_deref(), Some("request-id"));
+            assert_eq!(error.kind, ChatSendErrorKind::Authentication);
+
+            let transport_error = reqwest::Client::new()
+                .get("invalid URL")
+                .build()
+                .unwrap_err();
+            let error = attempt("transport-id", "1", "transport failure")
+                .send(
+                    &MockTransport::new("transport failure", Err(transport_error)),
+                    &token,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.attempt_id.as_deref(), Some("transport-id"));
+            assert_eq!(error.kind, ChatSendErrorKind::Unexpected);
             let absent = SendAttempt::new("1", "no token", None);
             let next = SendAttempt::new("1", "no token", None);
             assert_ne!(absent.diagnostics.attempt_id, next.diagnostics.attempt_id);
@@ -457,12 +866,17 @@ mod tests {
                 absent.missing_token().attempt_id.as_deref(),
                 Some(absent.diagnostics.attempt_id.as_str())
             );
-        });
+        }
+        .with_subscriber(subscriber)
+        .await;
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(!output.contains("private-success-message"));
         assert!(!output.contains("private-success-emote"));
         assert!(!output.contains("secret request body"));
         assert!(!output.contains("private diagnostic"));
+        assert!(!output.contains("secret-access"));
+        assert!(!output.contains("secret-cookie"));
+        assert!(!output.contains("secret-invalid-header"));
         let records: Vec<serde_json::Value> = output
             .lines()
             .map(|line| serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap())
@@ -485,16 +899,49 @@ mod tests {
             ])
         );
         assert_eq!(rejection["outcome"]["drop_reason"]["code"], "msg_rejected");
+        assert_eq!(
+            rejection["http"],
+            serde_json::json!({
+                "status": 200, "ratelimit_limit": 800, "ratelimit_remaining": 7,
+                "ratelimit_reset": 1781653392,
+            })
+        );
         assert_eq!(rejection["sender_id"], "2");
         assert_eq!(
             rejection["composer"]["last_completion"]["emote_name"],
             "Kappa"
         );
+        let http_error = records
+            .iter()
+            .find(|record| {
+                record["attempt_id"] == "request-id" && record["outcome"]["http_status"] == 401
+            })
+            .unwrap();
+        assert_eq!(http_error["http"], serde_json::json!({"status": 403}));
         assert!(records
             .iter()
-            .any(|record| record["attempt_id"] == "request-id"
-                && record["outcome"]["http_status"] == 401));
-        assert_eq!(output.matches("WARN").count(), 3);
+            .any(|record| record["attempt_id"] == "transport-id"
+                && record["outcome"]["stage"] == "request"
+                && record.get("http").is_none()));
+        let comparison = records
+            .iter()
+            .find(|record| record.get("matches").is_some())
+            .unwrap();
+        assert_eq!(comparison["attempt_id"], "accepted-after");
+        let delta = comparison["matches"][0]["accepted_delta_ms"]
+            .as_i64()
+            .unwrap();
+        assert!((0..=120000).contains(&delta));
+        assert_eq!(
+            comparison["matches"],
+            serde_json::json!([{
+                "rejected_attempt_id": "rejection-id",
+                "accepted_attempt_id": "accepted-after",
+                "match_kind": "exact",
+                "accepted_delta_ms": delta,
+            }])
+        );
+        assert_eq!(output.matches("WARN").count(), 4);
     }
 
     #[tokio::test]
