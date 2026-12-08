@@ -599,6 +599,32 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_helix_refusal_preserves_inline_feedback() {
+        let message = "Your message was not sent because it is identical to the previous one you sent, less than 30 seconds ago.";
+        let error = SendAttempt::new(
+            "1",
+            "repeated message",
+            Some(ChatSendDiagnostics {
+                attempt_id: "duplicate-attempt".into(),
+                ..Default::default()
+            }),
+        )
+        .response(
+            "2",
+            response(
+                false,
+                serde_json::json!({"code": "msg_duplicate", "message": message}),
+            ),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind, ChatSendErrorKind::Rejected);
+        assert_eq!(error.message, message);
+        assert_eq!(error.attempt_id.as_deref(), Some("duplicate-attempt"));
+        assert!(error.details.contains("MsgDuplicate"));
+    }
+
+    #[test]
     fn unexplained_refusals_are_technical_failures() {
         for reason in [
             serde_json::Value::Null,

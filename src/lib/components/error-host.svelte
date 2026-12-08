@@ -11,6 +11,7 @@
 	import { Button } from '$lib/components/ui/button';
 	import * as Sheet from '$lib/components/ui/sheet';
 
+	let { captureNative }: { captureNative: boolean } = $props();
 	let snapshot = $state.raw<ErrorSnapshot>({ notifications: [], report: null });
 	let captureWindow = $derived(getNormalizedAppSettings().diagnostics.capture_window_errors);
 
@@ -24,7 +25,9 @@
 	});
 
 	// Reconnects when the setting changes; replayed native records are deduplicated by id.
-	$effect(() => connectErrorCapture(appErrors, captureWindow ? window : undefined));
+	$effect(() =>
+		connectErrorCapture(appErrors, captureWindow ? window : undefined, { captureNative })
+	);
 </script>
 
 {#if snapshot.notifications.length}

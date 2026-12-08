@@ -271,12 +271,7 @@ test('technical error toasts, hover/focus pause, report wizard retry, and invoke
 		),
 		true
 	);
-	assert.equal(
-		await run(
-			'chatNative.logs.every(log => log.options?.keyValues?.["inbound.handled"] === "true")'
-		),
-		true
-	);
+	assert.equal(await run('chatNative.logs.every(log => log.handled)'), true);
 	assert.equal(
 		await run('chatNative.logs.some(log => log.message.includes("report submission failure"))'),
 		true
@@ -661,6 +656,63 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 	await wait(`${INPUT}.value === 'Kappa '`);
 });
 
+test('a Twitch duplicate refusal keeps the composer feedback and logs without a toast', async ({
+	app
+}) => {
+	const { run, wait, submit, settle } = await openChatSubmit(app);
+	const message =
+		'Your message was not sent because it is identical to the previous one you sent, less than 30 seconds ago.';
+	const index = await submit('repeated message');
+	await settle(index, failure('rejected', message, 'ChatMessageDropReason { code: MsgDuplicate }'));
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.trim() === ${JSON.stringify(message)}`
+	);
+	await wait('chatNative.logs.some(log => log.handled && log.message.includes("MsgDuplicate"))');
+	assert.equal(await run('chatNative.captures.length'), 0);
+	assert.equal(await app.page.locator(NOTICE).count(), 0);
+
+	const technical = await submit('unexpected failure');
+	await settle(technical, failure('unexpected'));
+	await wait(`document.querySelectorAll('${NOTICE}').length === 1`);
+	assert.equal(await app.page.getByRole('button', { name: 'Report this' }).count(), 1);
+	assert.equal(await run('chatNative.captures.length'), 0);
+});
+
+test('app-wide native errors stay in the main webview when user cards reopen', async ({ app }) => {
+	await app.page.addInitScript(() => {
+		const label = new URLSearchParams(location.search).get('label');
+		if (label) {
+			Object.defineProperty(window, '__TAURI_INTERNALS__', {
+				value: { metadata: { currentWindow: { label } } }
+			});
+		}
+	});
+	const fixture = '/?harness=chat-submit&replay-native&label=';
+	await app.page.goto(fixture + 'main', { waitUntil: 'domcontentloaded' });
+	await app.waitFor(
+		`document.querySelector('${NOTICE}')?.textContent.includes('previous native failure')`
+	);
+	await app.page.getByRole('button', { name: 'Dismiss' }).click();
+	await app.evaluate(
+		'chatNative.updateSettings({ diagnostics: { capture_window_errors: false } })'
+	);
+	await app.waitFor('chatNative.snapshotRequests === 2');
+	assert.equal(await app.page.locator(NOTICE).count(), 0);
+
+	for (const label of ['user-card-1', 'user-card-2']) {
+		await app.page.goto(fixture + label, { waitUntil: 'domcontentloaded' });
+		await app.waitFor('chatNative.joins.length === 1');
+		await app.evaluate(
+			"chatNative.logError('new native failure'); chatNative.errors.capture(new Error('local card failure'), { source: 'user-card.load' })"
+		);
+		await app.waitFor(
+			`document.querySelector('${NOTICE}')?.textContent.includes('local card failure')`
+		);
+		assert.equal(await app.evaluate('chatNative.snapshotRequests'), 0);
+		assert.equal(await app.page.locator(NOTICE).count(), 1);
+	}
+});
+
 test('native log errors and window error capture toggle', async ({ app }) => {
 	const { run, wait, clickText } = await openChatSubmit(app);
 
@@ -673,9 +725,7 @@ test('native log errors and window error capture toggle', async ({ app }) => {
 	await run(`setTimeout(() => { throw new Error('window boom'); }, 0)`);
 	await wait(`document.querySelector('${NOTICE}')?.textContent.includes('window boom')`);
 	assert.equal(
-		await run(
-			'chatNative.logs.some(log => log.message.includes("window boom") && log.options?.keyValues?.["inbound.handled"] === "true")'
-		),
+		await run('chatNative.logs.some(log => log.message.includes("window boom") && log.handled)'),
 		true,
 		'window error logged as handled'
 	);

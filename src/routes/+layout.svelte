@@ -16,6 +16,7 @@
 
 	let { children } = $props();
 	let normalizedAppSettings = $derived(getNormalizedAppSettings());
+	const isMainWindow = !isTauri || getCurrentWindow().label === 'main';
 
 	const updateAction: UpdateAction =
 		PUBLIC_UPDATE_INSTALL_MODE === 'package-manager'
@@ -45,7 +46,7 @@
 	});
 
 	onMount(() => {
-		if (isTauri && getCurrentWindow().label !== 'main') return;
+		if (!isMainWindow) return;
 		const abort = new AbortController();
 		void (async () => {
 			try {
@@ -78,7 +79,7 @@
 </script>
 
 <Toaster theme={normalizedAppSettings.appearance.theme} position="bottom-right" />
-<ErrorHost />
+<ErrorHost captureNative={isMainWindow} />
 
 <div class="h-full w-full">
 	{@render children?.()}

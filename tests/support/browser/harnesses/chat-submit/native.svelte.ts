@@ -16,6 +16,8 @@ export const native: any = (window.chatNative = {
 	joins: [],
 	searches: [],
 	captured: 0,
+	captures: [],
+	snapshotRequests: 0,
 	failReport: false,
 	failCapabilities: false,
 	emote: {
@@ -125,17 +127,23 @@ export const listen = async (event: string, callback: (event: any) => void) => {
 	return () => callbacks.delete(callback);
 };
 
-export async function error(message: string, options?: { keyValues?: Record<string, string> }) {
-	native.logs.push({ message, options });
-	if (options?.keyValues?.['inbound.handled'] !== 'true') {
-		for (const callback of listeners.get('inbound://error-captured') ?? []) {
-			callback({
-				payload: {
-					id: String(++native.captured),
-					error: { kind: 'error', message, target: 'webview', timestamp: '0' }
-				}
-			});
-		}
+function nativeCapture(message: string) {
+	return {
+		id: String(++native.captured),
+		error: { kind: 'error', message, target: 'webview', timestamp: '0' }
+	};
+}
+
+if (page.url.searchParams.has('replay-native')) {
+	native.captures.push(nativeCapture('previous native failure'));
+}
+
+export async function error(message: string) {
+	native.logs.push({ message, handled: false });
+	const payload = nativeCapture(message);
+	native.captures.push(payload);
+	for (const callback of listeners.get('inbound://error-captured') ?? []) {
+		callback({ payload });
 	}
 }
 
@@ -158,8 +166,14 @@ export async function invoke(command: string, args: any) {
 			return { exists: true, byte_count: 0, preview_text: 'test logs', gzipped_size: 0 };
 		case 'plugin:inbound|preview_config':
 			return null;
+		case 'plugin:window|set_theme':
+			return;
+		case 'plugin:inbound|log_handled':
+			native.logs.push({ message: args.message, handled: true });
+			return;
 		case 'plugin:inbound|captured_errors':
-			return [];
+			native.snapshotRequests++;
+			return native.captures;
 		case 'plugin:inbound|preview_error':
 			return {
 				kind: 'error',
