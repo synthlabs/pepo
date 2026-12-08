@@ -42,14 +42,12 @@ impl IngressContext for TwitchIngressContext {
                     continue;
                 };
                 if !cache.has_emote(text.clone()) {
-                    let owner = self
-                        .emotes
-                        .resolve_user_name(&emote.owner_id)
-                        .unwrap_or_else(|| "Channel".into());
                     self.emotes.insert_twitch_fragment_emote(
                         scope.clone(),
                         text.clone(),
-                        emote_from_reference(text, emote, owner),
+                        emote_from_reference(text, emote, |owner_id| {
+                            self.emotes.resolve_user_name(owner_id)
+                        }),
                         &settings,
                     );
                 }
@@ -140,7 +138,20 @@ pub(crate) fn normalize_parts(fragments: Vec<Fragment>) -> Vec<MessagePart> {
         .collect()
 }
 
-pub(super) fn emote_from_reference(name: &str, emote: &EmoteReference, scope: String) -> Emote {
+pub(super) fn emote_from_reference(
+    name: &str,
+    emote: &EmoteReference,
+    resolve_owner: impl FnOnce(&str) -> Option<String>,
+) -> Emote {
+    let owner_id = emote.owner_id.as_str();
+    let scope = if !owner_id.is_empty()
+        && owner_id != "0"
+        && owner_id.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        resolve_owner(owner_id).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let format = emote.formats.last().map_or("static", String::as_str);
     Emote {
         id: emote.id.clone(),

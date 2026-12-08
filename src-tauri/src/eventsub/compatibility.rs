@@ -154,6 +154,7 @@ fn recover_chat<'a>(
     let event = &mut raw["payload"]["event"];
     let mut fragment_types = BTreeSet::new();
     let mut omitted_fragments = BTreeSet::new();
+    let mut recovered_emote_owner = false;
     if let Some(fragments) = event
         .pointer_mut("/message/fragments")
         .and_then(Value::as_array_mut)
@@ -162,8 +163,20 @@ fn recover_chat<'a>(
             let Some(kind) = fragment.get("type").and_then(Value::as_str) else {
                 continue;
             };
-            if matches!(kind, "text" | "emote" | "cheermote" | "mention") {
-                continue;
+            match kind {
+                "emote" => {
+                    let emote = fragment
+                        .get_mut("emote")
+                        .and_then(Value::as_object_mut)
+                        .filter(|emote| emote.get("owner_id").is_none_or(Value::is_null));
+                    if let Some(emote) = emote {
+                        emote.insert("owner_id".into(), Value::String(String::new()));
+                        recovered_emote_owner = true;
+                    }
+                    continue;
+                }
+                "text" | "cheermote" | "mention" => continue,
+                _ => {}
             }
             fragment_types.insert(protocol_value(kind));
             fragment["type"] = Value::String("text".into());
@@ -184,14 +197,16 @@ fn recover_chat<'a>(
     if unknown_message_type.is_some() {
         event["message_type"] = Value::String("text".into());
     }
-    if fragment_types.is_empty() && unknown_message_type.is_none() {
+    let has_unsupported_content = !fragment_types.is_empty() || unknown_message_type.is_some();
+    if !has_unsupported_content && !recovered_emote_owner {
         return Err(ParseFailure::new(frame, original_error));
     }
 
     // Keep fragment indexes stable until validation so failure paths match the original frame.
-    if event["message"]["text"]
-        .as_str()
-        .is_some_and(|text| text.trim().is_empty())
+    if has_unsupported_content
+        && event["message"]["text"]
+            .as_str()
+            .is_some_and(|text| text.trim().is_empty())
     {
         if let Some(fragments) = event["message"]["fragments"].as_array() {
             let text: String = fragments
@@ -211,29 +226,31 @@ fn recover_chat<'a>(
     else {
         unreachable!("normalization only changes chat content");
     };
-    if let Event::ChannelChatMessageV1(chat) = &mut payload {
-        if let Message::Notification(message) = &mut chat.message {
-            if message.message.text.trim().is_empty() {
-                debug!(
-                    fragment_types = ?fragment_types,
-                    message_type = ?unknown_message_type,
-                    "EventSub chat message omitted: unsupported content has no readable text"
-                );
-                return Ok(DecodedFrame::Ignored);
+    if has_unsupported_content {
+        if let Event::ChannelChatMessageV1(chat) = &mut payload {
+            if let Message::Notification(message) = &mut chat.message {
+                if message.message.text.trim().is_empty() {
+                    debug!(
+                        fragment_types = ?fragment_types,
+                        message_type = ?unknown_message_type,
+                        "EventSub chat message omitted: unsupported content has no readable text"
+                    );
+                    return Ok(DecodedFrame::Ignored);
+                }
+                let mut index = 0;
+                message.message.fragments.retain(|_| {
+                    let keep = !omitted_fragments.contains(&index);
+                    index += 1;
+                    keep
+                });
             }
-            let mut index = 0;
-            message.message.fragments.retain(|_| {
-                let keep = !omitted_fragments.contains(&index);
-                index += 1;
-                keep
-            });
         }
+        debug!(
+            fragment_types = ?fragment_types,
+            message_type = ?unknown_message_type,
+            "EventSub unsupported chat content handled as text"
+        );
     }
-    debug!(
-        fragment_types = ?fragment_types,
-        message_type = ?unknown_message_type,
-        "EventSub unsupported chat content handled as text"
-    );
     Ok(DecodedFrame::Recovered(EventNotification {
         id: metadata.message_id.to_string(),
         ts: metadata.message_timestamp.into_owned(),

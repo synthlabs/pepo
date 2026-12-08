@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { expect } from '@playwright/test';
 import { capturedBaseURL, test, waitForExpression } from '../support/browser/fixtures';
 
 interface RowSnapshot {
@@ -542,6 +543,44 @@ function assertStable(before: RowSnapshot[], after: RowSnapshot[]) {
 	}
 	assert(shared > 0, 'Expected retained messages for stability comparison');
 }
+
+test('Twitch emote tooltips show scope only when available', async ({ app }) => {
+	const cases = [
+		{ name: 'OwnerUnavailable', scope: '', label: 'Twitch' },
+		{ name: 'OwnerResolved', scope: 'Emote Owner', label: 'Twitch · Emote Owner' },
+		{ name: 'GlobalEmote', scope: 'Global', label: 'Twitch · Global' }
+	];
+
+	await app.page.goto('/app/chat/twitch/rooma?harness=chat-engine', {
+		waitUntil: 'domcontentloaded'
+	});
+	await app.waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
+	await app.evaluate(`(() => {
+		for (const { name, scope } of ${JSON.stringify(cases)}) {
+			chatNative.custom('rooma', {
+				text: name,
+				fragments: [{ Emote: { index: 0, emote: {
+					id: name,
+					name,
+					tier: '',
+					emote_type: '',
+					emote_set_id: '0',
+					format: ['static'],
+					scale: ['1.0'],
+					theme_mode: ['dark'],
+					url: '/favicon-32x32.png',
+					provider: 'Twitch',
+					scope
+				} } }]
+			});
+		}
+	})()`);
+
+	for (const { name, label } of cases) {
+		await app.page.getByRole('img', { name, exact: true }).hover();
+		await expect(app.page.locator('[data-tooltip-content]:visible p').nth(1)).toHaveText(label);
+	}
+});
 
 test('channel switches prepend growing history batches between frames without jitter', async ({
 	app

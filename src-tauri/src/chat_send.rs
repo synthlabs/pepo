@@ -615,6 +615,7 @@ mod tests {
                 false,
                 serde_json::json!({"code": "msg_duplicate", "message": message}),
             ),
+            None,
         )
         .unwrap_err();
 

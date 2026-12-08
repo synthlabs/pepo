@@ -20,7 +20,7 @@
 	<div class="flex max-w-[240px] min-w-0 flex-1 basis-48 flex-col gap-0.5 text-left">
 		<p class="leading-snug font-semibold wrap-anywhere">{emote.name}</p>
 		<p class="text-muted-foreground text-xs wrap-anywhere">
-			{emote.provider} · {emote.scope}
+			{emote.provider}{emote.scope ? ` · ${emote.scope}` : ''}
 		</p>
 		{#if showTier && emote.tier}
 			<p class="text-muted-foreground text-xs wrap-anywhere">

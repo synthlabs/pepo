@@ -81,7 +81,7 @@ fn reported_gif_falls_back_without_losing_text_emotes_or_identity() {
     let MessagePart::Emote { text, emote, .. } = &payload.parts[1] else {
         unreachable!()
     };
-    let native = ingress::emote_from_reference(text, emote, "Channel".into());
+    let native = ingress::emote_from_reference(text, emote, |_| Some("Channel".into()));
     let twitch = EmoteCache::from_emotes("123".into(), "Twitch".into(), vec![native.clone()]);
     let preferred = EmoteCache::new("123".into(), "BTTV".into());
     for expected in ["25", "preferred"] {
@@ -115,6 +115,102 @@ fn reported_gif_falls_back_without_losing_text_emotes_or_identity() {
         );
         assert!(
             matches!(&message.fragments[2], Fragment::Text(fragment) if fragment.text == " GIF after")
+        );
+    }
+}
+
+fn assert_emote_owner(
+    mut fragments: Vec<Value>,
+    expected_lookup: Option<&str>,
+    owner: Option<&str>,
+) {
+    fragments.push(json!({"type": "text", "text": " after"}));
+    let mut frame = chat_frame();
+    frame["payload"]["event"]["message"] = json!({
+        "text": "before Kappa after",
+        "fragments": fragments,
+    });
+    let event = deliver(&frame);
+    let IncomingChatEvent::Message(message) = &event else {
+        panic!("expected chat message");
+    };
+    let MessagePart::Emote { text, emote } = &message.parts[1] else {
+        panic!("expected emote fragment");
+    };
+
+    let mut lookup = None;
+    let native = ingress::emote_from_reference(text, emote, |owner_id| {
+        lookup = Some(owner_id.to_owned());
+        owner.map(str::to_owned)
+    });
+    assert_eq!(lookup.as_deref(), expected_lookup);
+
+    let cache = EmoteCache::from_emotes("123".into(), "Twitch".into(), vec![native]);
+    let engine = ChatEngine::new(ChatSettings::default());
+    let ingress = ChatIngress::new(
+        &engine,
+        ProviderId::TWITCH,
+        FixtureContext {
+            caches: vec![cache],
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        ingress.submit(event),
+        IngestOutcome::Accepted(None)
+    ));
+    let history = engine.history_for(ProviderId::TWITCH, "private_streamer");
+    let message = history[0].as_chat().unwrap();
+    let Fragment::Emote(fragment) = &message.fragments[1] else {
+        panic!("expected rendered emote");
+    };
+    assert_eq!(fragment.emote.id, "25");
+    assert_eq!(fragment.emote.provider, "Twitch");
+    assert_eq!(fragment.emote.scope, owner.unwrap_or_default());
+    assert_eq!(
+        fragment.emote.url,
+        "https://static-cdn.jtvnw.net/emoticons/v2/25/static/dark/3.0"
+    );
+}
+
+#[test]
+fn unusable_emote_owner_values_skip_lookup() {
+    for owner_id in ["twitch", "0", "", " 123", "12x", "１２３"] {
+        let mut emote = emote_fragment();
+        emote["emote"]["owner_id"] = json!(owner_id);
+        assert_emote_owner(
+            vec![json!({"type": "text", "text": "before "}), emote],
+            None,
+            None,
+        );
+    }
+}
+
+#[test]
+fn missing_and_null_emote_owners_are_recovered() {
+    for omit_owner in [false, true] {
+        let mut emote = emote_fragment();
+        let fields = emote["emote"].as_object_mut().unwrap();
+        if omit_owner {
+            fields.remove("owner_id");
+        } else {
+            fields.insert("owner_id".into(), Value::Null);
+        }
+
+        let mut fragments = vec![json!({"type": "text", "text": "before "}), emote];
+        assert_emote_owner(fragments.clone(), None, None);
+        fragments.push(json!({"type": "gif", "text": null}));
+        assert_emote_owner(fragments, None, None);
+    }
+}
+
+#[test]
+fn valid_emote_owners_are_looked_up_and_emotes_survive_missing_names() {
+    for owner in [Some("Emote Owner"), None] {
+        assert_emote_owner(
+            vec![json!({"type": "text", "text": "before "}), emote_fragment()],
+            Some("123"),
+            owner,
         );
     }
 }
@@ -352,12 +448,9 @@ fn malformed_known_fields_are_not_hidden_by_compatibility_fallback() {
     frame["payload"]["event"]["message"]["fragments"] = json!([
         {"type": "gif", "text": null}, emote_fragment()
     ]);
-    frame["payload"]["event"]["message"]["fragments"][1]["emote"]
-        .as_object_mut()
-        .unwrap()
-        .remove("owner_id");
+    frame["payload"]["event"]["message"]["fragments"][1]["emote"]["owner_id"] = json!(123);
     let diagnostic = failure(&frame);
-    assert_eq!(diagnostic["reason"], "missing field `owner_id`");
+    assert_eq!(diagnostic["error_kind"], "schema");
     assert!(diagnostic["field_path"]
         .as_str()
         .unwrap()
@@ -386,6 +479,16 @@ fn malformed_known_fields_are_not_hidden_by_compatibility_fallback() {
             "{pointer}"
         );
     }
+    frame["payload"]["event"]["message"]["fragments"][1]["emote"]["owner_id"] = json!({});
+    assert_eq!(failure(&frame)["error_kind"], "schema");
+
+    let mut missing_emote_id = emote_fragment();
+    let fields = missing_emote_id["emote"].as_object_mut().unwrap();
+    fields.remove("id");
+    fields.insert("owner_id".into(), Value::Null);
+    frame["payload"]["event"]["message"]["fragments"] = json!([missing_emote_id]);
+    assert_eq!(failure(&frame)["reason"], "missing field `id`");
+
     let mut bad_text = chat_frame();
     bad_text["payload"]["event"]["message"]["fragments"][0] = json!({"type": "gif", "text": 123});
     assert_eq!(failure(&bad_text)["error_kind"], "schema");
@@ -444,6 +547,17 @@ fn compatibility_does_not_hide_duplicate_known_fields() {
         .expect("duplicate field must remain an error");
     let diagnostic = serde_json::to_value(diagnostic).unwrap();
     assert_eq!(diagnostic["reason"], "duplicate field `source_badges`");
+
+    let mut frame = chat_frame();
+    frame["payload"]["event"]["message"]["fragments"] = json!([emote_fragment()]);
+    let text = frame
+        .to_string()
+        .replace(r#""owner_id":"123""#, r#""owner_id":null,"owner_id":"123""#);
+    let diagnostic = decode(&text)
+        .err()
+        .expect("duplicate emote owner must fail");
+    let diagnostic = serde_json::to_value(diagnostic).unwrap();
+    assert_eq!(diagnostic["reason"], "duplicate field `owner_id`");
 }
 
 #[derive(Clone, Default)]
