@@ -1,9 +1,8 @@
 <script lang="ts">
 	import type { Emote } from '$lib/bindings';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { getChatTooltipHost } from '$lib/chat/tooltip-host.svelte';
 	import { Input } from '$lib/components/ui/input';
 	import { gridTemplateColumns, px } from '$lib/settings';
-	import EmoteTooltip from './+emote-tooltip.svelte';
 
 	interface Props {
 		emotes: Emote[];
@@ -32,6 +31,7 @@
 	}: Props = $props();
 
 	let itemRefs: HTMLButtonElement[] = $state([]);
+	const tooltipHost = getChatTooltipHost();
 
 	$effect(() => {
 		if (visible && itemRefs[selectedIndex]) {
@@ -42,6 +42,7 @@
 
 {#if visible && (showSearch || emotes.length > 0)}
 	<div
+		data-emote-picker
 		class="bg-popover absolute right-0 bottom-full left-0 z-50 overflow-y-auto rounded-lg border p-2 shadow-md"
 		style="max-height: {px(maxHeightPx)};"
 	>
@@ -57,28 +58,46 @@
 		{#if emotes.length > 0}
 			<div class="grid gap-1" style="grid-template-columns: {gridTemplateColumns(columns)};">
 				{#each emotes as emote, i (`${emote.provider}:${emote.id}`)}
-					<Tooltip.Root>
-						<Tooltip.Trigger>
-							<button
-								bind:this={itemRefs[i]}
-								class="hover:bg-accent cursor-pointer rounded p-1 {i === selectedIndex
-									? 'bg-accent'
-									: ''}"
-								onclick={() => onselect(emote)}
-								type="button"
-							>
-								<img
-									class="inline max-w-none"
-									style="height: {px(emoteSizePx)}; min-width: {px(emoteSizePx)};"
-									src={emote.url}
-									alt={emote.name}
-								/>
-							</button>
-						</Tooltip.Trigger>
-						<Tooltip.Content class="p-2">
-							<EmoteTooltip {emote} showTier={false} />
-						</Tooltip.Content>
-					</Tooltip.Root>
+					<button
+						bind:this={itemRefs[i]}
+						data-chat-tooltip-trigger
+						class="hover:bg-accent cursor-pointer rounded p-1 {i === selectedIndex
+							? 'bg-accent'
+							: ''}"
+						onpointerenter={(event) =>
+							tooltipHost?.handleTriggerPointerEnter(event, {
+								kind: 'emote',
+								emote,
+								showTier: false
+							})}
+						onpointermove={(event) =>
+							tooltipHost?.handleTriggerPointerMove(event, {
+								kind: 'emote',
+								emote,
+								showTier: false
+							})}
+						onpointerleave={(event) => tooltipHost?.handleTriggerPointerLeave(event)}
+						onpointerdown={(event) => tooltipHost?.handleTriggerPointerDown(event)}
+						onfocus={(event) =>
+							tooltipHost?.handleTriggerFocus(event, {
+								kind: 'emote',
+								emote,
+								showTier: false
+							})}
+						onblur={(event) => tooltipHost?.handleTriggerBlur(event)}
+						onclick={(event) => {
+							tooltipHost?.handleTriggerClick(event);
+							onselect(emote);
+						}}
+						type="button"
+					>
+						<img
+							class="inline max-w-none"
+							style="height: {px(emoteSizePx)}; min-width: {px(emoteSizePx)};"
+							src={emote.url}
+							alt={emote.name}
+						/>
+					</button>
 				{/each}
 			</div>
 		{:else}

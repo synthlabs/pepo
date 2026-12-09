@@ -640,6 +640,7 @@
 {/snippet}
 
 <div
+	data-chat-timeline
 	class={cn(
 		'h-full overflow-x-hidden [overflow-anchor:none]',
 		hideScrollbar ? 'overflow-y-hidden' : 'overflow-y-auto'

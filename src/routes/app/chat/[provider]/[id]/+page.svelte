@@ -8,6 +8,7 @@
 	import Smile from '@lucide/svelte/icons/smile';
 	import { commands, type ChatRoomInfo, type Emote as EmoteType } from '$lib/bindings.ts';
 	import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
+	import ChatTooltipHost from '$lib/components/chat/chat-tooltip-host.svelte';
 	import EmotePicker from '$lib/components/chat/+emote-picker.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { parseColonMacro } from '$lib/chat/colon-macro';
@@ -259,72 +260,76 @@
 </script>
 
 <Tooltip.Provider delayDuration={200}>
-	<div class="flex h-full min-h-0 w-full flex-col flex-nowrap overflow-hidden">
-		<div class="relative min-h-0 grow">
-			<ChatTimeline
-				bind:this={timeline}
-				{chatSettings}
-				{emoteSettings}
-				stageInitialHistory
-				translationLayout={normalizedAppSettings.translation.layout}
-				onactivate={(target) => void openUserCard(provider, target)}
-			/>
-		</div>
-		{#if errorState.active}
-			<div
-				transition:slide={{ easing: quadInOut, duration: reducedMotion.current ? 0 : 250 }}
-				role="alert"
-				data-chat-input-error
-				class="bg-background flex shrink-0 items-start gap-2 px-3 py-2 text-left text-sm leading-5 text-red-700 dark:text-red-400"
-			>
-				<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-				<span class="min-w-0 wrap-anywhere whitespace-pre-wrap">{errorState.msg}</span>
-			</div>
-		{/if}
-		<div class="relative shrink-0 border-t">
-			<EmotePicker
-				emotes={emoteResults}
-				selectedIndex={selectedEmoteIndex}
-				onselect={insertEmote}
-				visible={emotePickerVisible}
-				showSearch={pickerOpenedByButton}
-				bind:searchQuery={emoteSearchQuery}
-				onSearchKeydown={handleKeydown}
-				columns={emoteSettings.picker_columns}
-				maxHeightPx={emoteSettings.picker_max_height_px}
-				emoteSizePx={emoteSettings.inline_emote_px}
-			/>
-			<form onsubmit={submitForm} aria-busy={sendPending} class="flex items-center">
-				<input
-					bind:value={chatInput}
-					oninput={(event) => composerDiagnostics.inputChanged(event.currentTarget.value)}
-					aria-label="Chat message"
-					maxlength={MAX_MESSAGE_LENGTH}
-					onkeydown={handleKeydown}
-					type="text"
-					class="bg-background placeholder:text-muted-foreground h-full min-w-0 flex-1 p-3 text-sm outline-hidden focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
-					placeholder={username ? `Send message as ${username}` : 'Sign in to chat'}
+	<ChatTooltipHost delayDuration={200}>
+		<div class="flex h-full min-h-0 w-full flex-col flex-nowrap overflow-hidden">
+			<div class="relative min-h-0 grow">
+				<ChatTimeline
+					bind:this={timeline}
+					{chatSettings}
+					{emoteSettings}
+					stageInitialHistory
+					translationLayout={normalizedAppSettings.translation.layout}
+					onactivate={(target) => void openUserCard(provider, target)}
 				/>
-				{#if showCounter}
-					<span
-						aria-live="polite"
-						data-chat-counter
-						class={cn(
-							'shrink-0 px-2 text-xs tabular-nums',
-							chatInput.length >= MAX_MESSAGE_LENGTH ? 'text-destructive' : 'text-muted-foreground'
-						)}
-					>
-						{chatInput.length}/{MAX_MESSAGE_LENGTH}
-					</span>
-				{/if}
-				<button
-					type="button"
-					class="text-muted-foreground hover:text-foreground cursor-pointer p-2"
-					onclick={toggleEmotePicker}
+			</div>
+			{#if errorState.active}
+				<div
+					transition:slide={{ easing: quadInOut, duration: reducedMotion.current ? 0 : 250 }}
+					role="alert"
+					data-chat-input-error
+					class="bg-background flex shrink-0 items-start gap-2 px-3 py-2 text-left text-sm leading-5 text-red-700 dark:text-red-400"
 				>
-					<Smile class="h-5 w-5" />
-				</button>
-			</form>
+					<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 wrap-anywhere whitespace-pre-wrap">{errorState.msg}</span>
+				</div>
+			{/if}
+			<div class="relative shrink-0 border-t">
+				<EmotePicker
+					emotes={emoteResults}
+					selectedIndex={selectedEmoteIndex}
+					onselect={insertEmote}
+					visible={emotePickerVisible}
+					showSearch={pickerOpenedByButton}
+					bind:searchQuery={emoteSearchQuery}
+					onSearchKeydown={handleKeydown}
+					columns={emoteSettings.picker_columns}
+					maxHeightPx={emoteSettings.picker_max_height_px}
+					emoteSizePx={emoteSettings.inline_emote_px}
+				/>
+				<form onsubmit={submitForm} aria-busy={sendPending} class="flex items-center">
+					<input
+						bind:value={chatInput}
+						oninput={(event) => composerDiagnostics.inputChanged(event.currentTarget.value)}
+						aria-label="Chat message"
+						maxlength={MAX_MESSAGE_LENGTH}
+						onkeydown={handleKeydown}
+						type="text"
+						class="bg-background placeholder:text-muted-foreground h-full min-w-0 flex-1 p-3 text-sm outline-hidden focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
+						placeholder={username ? `Send message as ${username}` : 'Sign in to chat'}
+					/>
+					{#if showCounter}
+						<span
+							aria-live="polite"
+							data-chat-counter
+							class={cn(
+								'shrink-0 px-2 text-xs tabular-nums',
+								chatInput.length >= MAX_MESSAGE_LENGTH
+									? 'text-destructive'
+									: 'text-muted-foreground'
+							)}
+						>
+							{chatInput.length}/{MAX_MESSAGE_LENGTH}
+						</span>
+					{/if}
+					<button
+						type="button"
+						class="text-muted-foreground hover:text-foreground cursor-pointer p-2"
+						onclick={toggleEmotePicker}
+					>
+						<Smile class="h-5 w-5" />
+					</button>
+				</form>
+			</div>
 		</div>
-	</div>
+	</ChatTooltipHost>
 </Tooltip.Provider>

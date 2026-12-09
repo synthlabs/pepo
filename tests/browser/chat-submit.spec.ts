@@ -345,7 +345,22 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await wait(`!document.querySelector('img[alt="Kappa"]')`);
 	await type('a'.repeat(10) + ' :kap');
 	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	assert.equal(
+		await run(`document.querySelectorAll('[data-emote-picker] button button').length`),
+		0,
+		'emote picker items must not nest buttons'
+	);
+	assert.equal(
+		await run(`document.querySelectorAll('[data-emote-picker] [data-tooltip-trigger]').length`),
+		0,
+		'emote picker items must use shared tooltip host'
+	);
+	await app.page.locator('[data-emote-picker] button[data-chat-tooltip-trigger]').first().hover();
+	await wait(
+		`document.querySelector('[data-tooltip-content]')?.textContent?.includes('Kappa') && !document.querySelector('[data-tooltip-content]')?.textContent?.includes('Tier:')`
+	);
 	await run(keydown);
+	await wait(`!document.querySelector('[data-tooltip-content]')`);
 	await wait(`${INPUT}.value === ${JSON.stringify('a'.repeat(10) + ' Kappa ')}`);
 	assert.equal(await run('chatNative.calls.length'), callsBeforeEmote, 'Enter picked, not sent');
 	await type('');
@@ -683,7 +698,13 @@ test('app-wide native errors stay in the main webview when user cards reopen', a
 		const label = new URLSearchParams(location.search).get('label');
 		if (label) {
 			Object.defineProperty(window, '__TAURI_INTERNALS__', {
-				value: { metadata: { currentWindow: { label } } }
+				value: {
+					metadata: { currentWindow: { label } },
+					invoke: async (command: string) => {
+						if (command === 'plugin:window|set_theme') return;
+						throw new Error('Unexpected window invoke: ' + command);
+					}
+				}
 			});
 		}
 	});

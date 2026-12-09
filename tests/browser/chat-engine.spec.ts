@@ -582,6 +582,96 @@ test('Twitch emote tooltips show scope only when available', async ({ app }) => 
 	}
 });
 
+test('shared chat tooltip host handles badge/emote hover, hoverable content, keyboard focus, and trim cleanup without per-item bits-ui triggers', async ({
+	app
+}) => {
+	await app.page.goto('/app/chat/twitch/rooma?harness=chat-engine', {
+		waitUntil: 'domcontentloaded'
+	});
+	await app.waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
+	await app.evaluate(`(() => {
+		chatNative.custom('rooma', {
+			text: 'Kappa',
+			badges: [{
+				set_id: 'subscriber',
+				id: '12',
+				info: '12',
+				badge: {
+					set_id: 'subscriber',
+					id: '12',
+					image_url_1x: '/favicon-32x32.png',
+					image_url_2x: '/favicon-32x32.png',
+					image_url_4x: '/favicon-32x32.png',
+					title: '1-Year Subscriber',
+					description: 'Subscribed for 12 months'
+				}
+			}],
+			fragments: [{ Emote: { index: 0, emote: {
+				id: 'kappa-1',
+				name: 'Kappa',
+				tier: '1000',
+				emote_type: '',
+				emote_set_id: '0',
+				format: ['static'],
+				scale: ['1.0'],
+				theme_mode: ['dark'],
+				url: '/favicon-32x32.png',
+				provider: 'Twitch',
+				scope: 'Global'
+			} } }]
+		});
+	})()`);
+
+	await app.waitFor("document.querySelectorAll('[data-chat-tooltip-trigger]').length >= 2");
+	assert.equal(
+		await app.evaluate(
+			"document.querySelectorAll('[data-chat-timeline] [data-tooltip-trigger]').length"
+		),
+		0,
+		'chat timeline badges and emotes must not mount per-item bits-ui tooltip triggers'
+	);
+
+	// Hover badge -> opens badge tooltip with hoverable content preserved.
+	const badgeImg = app.page.getByRole('img', { name: 'Subscribed for 12 months', exact: true });
+	await badgeImg.hover();
+	const tooltip = app.page.locator('[data-tooltip-content]:visible');
+	await expect(tooltip).toContainText('1-Year Subscriber');
+	await expect(tooltip).toContainText('Months subscribed: 12');
+
+	// Moving pointer onto tooltip popup keeps it open.
+	const tooltipBox = await tooltip.boundingBox();
+	assert(tooltipBox, 'Expected visible tooltip bounding box');
+	await app.page.mouse.move(
+		tooltipBox.x + tooltipBox.width / 2,
+		tooltipBox.y + tooltipBox.height / 2
+	);
+	await app.page.waitForTimeout(250);
+	await expect(tooltip).toBeVisible();
+
+	// Moving away closes it.
+	await app.page.mouse.move(5, 5);
+	await expect(tooltip).toHaveCount(0);
+
+	// Keyboard focus opens immediately, wires aria-describedby, and Escape closes it.
+	const badgeButton = app.page.locator(
+		'[data-chat-timeline] button[data-chat-tooltip-trigger]:has(img[alt="Subscribed for 12 months"])'
+	);
+	await badgeButton.focus();
+	await expect(tooltip).toContainText('1-Year Subscriber');
+	const describedBy = await badgeButton.getAttribute('aria-describedby');
+	const tooltipId = await tooltip.getAttribute('id');
+	assert(describedBy && describedBy === tooltipId, 'Active trigger must link aria-describedby');
+	await app.page.keyboard.press('Escape');
+	await expect(tooltip).toHaveCount(0);
+	assert.equal(await badgeButton.getAttribute('aria-describedby'), null);
+
+	// Trimming / resetting the room while an emote tooltip is open closes it cleanly.
+	await app.page.getByRole('img', { name: 'Kappa', exact: true }).hover();
+	await expect(tooltip).toContainText('Kappa');
+	await app.evaluate("chatNative.seed('rooma', 0); chatNative.reset();");
+	await expect(tooltip).toHaveCount(0);
+});
+
 test('channel switches prepend growing history batches between frames without jitter', async ({
 	app
 }) => {

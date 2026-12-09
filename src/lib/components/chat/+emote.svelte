@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { Emote } from '$lib/bindings';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import EmoteTooltip from './+emote-tooltip.svelte';
+	import { getChatTooltipHost } from '$lib/chat/tooltip-host.svelte';
 
 	interface Props {
 		emote: Emote;
@@ -9,22 +8,26 @@
 	}
 
 	let { emote, sizePx = 28 }: Props = $props();
+	const tooltipHost = getChatTooltipHost();
 </script>
 
-<Tooltip.Root>
-	<Tooltip.Trigger>
-		{#snippet child({ props })}
-			<span {...props} class="inline-block cursor-default align-middle leading-none">
-				<img
-					class="block max-w-none"
-					style="height: {sizePx}px; min-width: {sizePx}px;"
-					src={emote.url}
-					alt={emote.name}
-				/>
-			</span>
-		{/snippet}
-	</Tooltip.Trigger>
-	<Tooltip.Content class="p-2">
-		<EmoteTooltip {emote} />
-	</Tooltip.Content>
-</Tooltip.Root>
+<button
+	type="button"
+	data-chat-tooltip-trigger
+	class="inline-block cursor-default border-0 bg-transparent p-0 align-middle leading-none select-text"
+	onpointerenter={(event) =>
+		tooltipHost?.handleTriggerPointerEnter(event, { kind: 'emote', emote })}
+	onpointermove={(event) => tooltipHost?.handleTriggerPointerMove(event, { kind: 'emote', emote })}
+	onpointerleave={(event) => tooltipHost?.handleTriggerPointerLeave(event)}
+	onpointerdown={(event) => tooltipHost?.handleTriggerPointerDown(event)}
+	onfocus={(event) => tooltipHost?.handleTriggerFocus(event, { kind: 'emote', emote })}
+	onblur={(event) => tooltipHost?.handleTriggerBlur(event)}
+	onclick={(event) => tooltipHost?.handleTriggerClick(event)}
+>
+	<img
+		class="block max-w-none"
+		style="height: {sizePx}px; min-width: {sizePx}px;"
+		src={emote.url}
+		alt={emote.name}
+	/>
+</button>
