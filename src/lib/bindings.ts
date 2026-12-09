@@ -278,6 +278,7 @@ export type ChatSettings = {
 	center_system_messages: boolean,
 	show_system_message_background: boolean,
 	moderation_notices_enabled: boolean,
+	retry_rejected_sends: boolean,
 	show_login_for_different_display_name: boolean,
 	use_display_names_in_mentions: boolean,
 	bold_mentions: boolean,

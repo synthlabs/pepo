@@ -392,12 +392,25 @@ impl ChatProvider for TwitchChatProvider {
             let client = app.state::<HelixClient<'static, reqwest::Client>>();
             let token_manager = app.state::<TokenManager>();
 
-            let token_guard = token_manager
-                .active_twitch_token()
+            let snapshot = token_manager
+                .active_snapshot()
                 .await
                 .filter(|_| engine.active())
                 .ok_or_else(|| attempt.missing_token())?;
-            attempt.send(client.get_client(), &token_guard).await
+            let retry_enabled = || {
+                let state = engine.state.lock().unwrap();
+                state.active && state.settings.retry_rejected_sends
+            };
+            let retry_token = retry_enabled().then_some(async {
+                let current = token_manager.active_snapshot().await?;
+                (retry_enabled()
+                    && current.identity.user_id == snapshot.identity.user_id
+                    && current.identity.session == snapshot.identity.session)
+                    .then_some(current.token)
+            });
+            attempt
+                .send(client.get_client(), &snapshot.token, retry_token)
+                .await
         })
     }
 

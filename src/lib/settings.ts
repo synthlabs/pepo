@@ -31,6 +31,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		center_system_messages: false,
 		show_system_message_background: false,
 		moderation_notices_enabled: true,
+		retry_rejected_sends: true,
 		show_login_for_different_display_name: true,
 		use_display_names_in_mentions: false,
 		bold_mentions: true,
@@ -170,6 +171,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					: String(chat.join_mode) === 'single' || chat.join_mode === 'open'
 						? 'open'
 						: 'all',
+			retry_rejected_sends: chat.retry_rejected_sends !== false,
 			moderation_notices_enabled:
 				typeof chat.moderation_notices_enabled === 'boolean'
 					? chat.moderation_notices_enabled

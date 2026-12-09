@@ -429,6 +429,7 @@ pub struct ChatSettings {
     pub center_system_messages: bool,
     pub show_system_message_background: bool,
     pub moderation_notices_enabled: bool,
+    pub retry_rejected_sends: bool,
     pub show_login_for_different_display_name: bool,
     pub use_display_names_in_mentions: bool,
     pub bold_mentions: bool,
@@ -464,6 +465,7 @@ impl Default for ChatSettings {
             center_system_messages: false,
             show_system_message_background: false,
             moderation_notices_enabled: true,
+            retry_rejected_sends: true,
             show_login_for_different_display_name: true,
             use_display_names_in_mentions: false,
             bold_mentions: true,
@@ -1333,6 +1335,17 @@ mod tests {
             let restored: AppSettings = serde_json::from_value(saved).unwrap();
             assert_eq!(restored.chat.show_system_message_background, enabled);
         }
+    }
+
+    #[test]
+    fn chat_send_retry_defaults_on_and_round_trips_opt_out() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"chat":{}}"#).unwrap();
+        assert!(legacy.normalized().chat.retry_rejected_sends);
+
+        let opted_out: AppSettings =
+            serde_json::from_str(r#"{"chat":{"retry_rejected_sends":false}}"#).unwrap();
+        let saved = serde_json::to_value(opted_out.normalized()).unwrap();
+        assert_eq!(saved["chat"]["retry_rejected_sends"], false);
     }
 
     #[test]

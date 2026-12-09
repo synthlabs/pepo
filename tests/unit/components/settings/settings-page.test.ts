@@ -342,6 +342,17 @@ describe('settings page', () => {
 		);
 		expect(native.writes.at(-1)?.chat.moderation_notices_enabled).toBe(false);
 	});
+	it('exposes chat send retry under More options and saves opt-out', async () => {
+		const selector = '#setting-chat-retry_rejected_sends';
+		expect(document.querySelector(selector)).toBeNull();
+		await click('[aria-controls="settings-more-chat"]');
+		expect(element(selector).ariaChecked).toBe('true');
+
+		await click(selector);
+		expect(element(selector).ariaChecked).toBe('false');
+		expect(native.writes.at(-1)?.chat.retry_rejected_sends).toBe(false);
+	});
+
 	it('shows three translation preferences and asks consent before downloading or enabling', async () => {
 		const f = await translationPage();
 		expect(

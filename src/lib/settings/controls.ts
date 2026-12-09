@@ -359,6 +359,14 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...chatMore,
+		id: 'chat.retry_rejected_sends',
+		path: 'chat.retry_rejected_sends',
+		label: 'Retry rejected sends',
+		description: 'Wait one second and resend once when Twitch returns a generic send rejection.',
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
 		id: 'chat.pause_message_gc_while_paused',
 		path: 'chat.pause_message_gc_while_paused',
 		label: 'Keep history while paused',

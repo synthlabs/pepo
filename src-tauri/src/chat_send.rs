@@ -13,6 +13,7 @@ use twitch_api::helix::{
 };
 use twitch_api::{HelixClient, HttpClient};
 
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 const COMPARISON_WINDOW: Duration = Duration::from_secs(120);
 const RECENT_SEND_LIMIT: usize = 256;
 static RECENT_SENDS: LazyLock<Mutex<RecentSends>> = LazyLock::new(Mutex::default);
@@ -223,6 +224,12 @@ impl RecentSends {
     }
 }
 
+struct WireOutcome {
+    result: Result<(), ChatSendError>,
+    comparison: Option<SendOutcome>,
+    can_retry: bool,
+}
+
 pub struct SendAttempt<'a> {
     diagnostics: ChatSendDiagnostics,
     broadcaster_id: &'a str,
@@ -260,7 +267,10 @@ impl<'a> SendAttempt<'a> {
             message,
             started: Instant::now(),
         };
-        info!("chat.send.native_attempt {}", attempt.record(None, None));
+        info!(
+            "chat.send.native_attempt {}",
+            attempt.record(None, None, None)
+        );
         attempt
     }
 
@@ -268,7 +278,36 @@ impl<'a> SendAttempt<'a> {
         &self,
         client: &C,
         token: &twitch_oauth2::UserToken,
+        retry_token: Option<impl Future<Output = Option<twitch_oauth2::UserToken>>>,
     ) -> Result<(), ChatSendError> {
+        let mut outcome = self.send_once(client, token, 1).await;
+        if let Some(retry_token) = retry_token.filter(|_| outcome.can_retry) {
+            tokio::time::sleep(RETRY_DELAY).await;
+            if let Some(retry_token) = retry_token.await {
+                let retry = serde_json::json!({
+                    "attempt_id": self.diagnostics.attempt_id,
+                    "channel_login": self.diagnostics.channel_login,
+                    "broadcaster_id": self.broadcaster_id,
+                    "drop_code": "msg_rejected",
+                    "request_number": 2,
+                });
+                warn!("chat.send.native_retry {retry}");
+                outcome = self.send_once(client, &retry_token, 2).await;
+            }
+        }
+
+        if let Some(comparison) = outcome.comparison {
+            self.observe(token.user_id.as_str(), comparison);
+        }
+        outcome.result
+    }
+
+    async fn send_once<C: HttpClient<Error = reqwest::Error>>(
+        &self,
+        client: &C,
+        token: &twitch_oauth2::UserToken,
+        request_number: u8,
+    ) -> WireOutcome {
         let metadata = OnceLock::new();
         let client = HelixClient::with_client(SendTransport {
             inner: client,
@@ -280,8 +319,12 @@ impl<'a> SendAttempt<'a> {
             .await;
         let http = metadata.get();
         match result {
-            Ok(response) => self.response(sender_id, response, http),
-            Err(error) => Err(self.request_error(sender_id, error, http)),
+            Ok(response) => self.response(sender_id, response, http, request_number),
+            Err(error) => WireOutcome {
+                result: Err(self.request_error(sender_id, error, http, request_number)),
+                comparison: None,
+                can_retry: false,
+            },
         }
     }
 
@@ -289,6 +332,7 @@ impl<'a> SendAttempt<'a> {
         &self,
         sender_id: Option<&str>,
         http: Option<&SendResponseMetadata>,
+        request_number: Option<u8>,
     ) -> serde_json::Value {
         let mut record = serde_json::json!({
             "attempt_id": self.diagnostics.attempt_id,
@@ -303,6 +347,9 @@ impl<'a> SendAttempt<'a> {
         if let Some(http) = http {
             record["http"] = serde_json::json!(http);
         }
+        if let Some(request_number) = request_number {
+            record["request_number"] = serde_json::json!(request_number);
+        }
         record
     }
 
@@ -312,9 +359,10 @@ impl<'a> SendAttempt<'a> {
         mut error: ChatSendError,
         outcome: serde_json::Value,
         http: Option<&SendResponseMetadata>,
+        request_number: Option<u8>,
     ) -> ChatSendError {
         error.attempt_id = Some(self.diagnostics.attempt_id.clone());
-        let mut record = self.record(sender_id, http);
+        let mut record = self.record(sender_id, http, request_number);
         record["kind"] = serde_json::json!(error.kind);
         record["outcome"] = outcome;
         record["message"] = serde_json::json!(self.message);
@@ -333,6 +381,7 @@ impl<'a> SendAttempt<'a> {
             ChatSendError::missing_token(),
             serde_json::json!({"stage": "authentication"}),
             None,
+            None,
         )
     }
 
@@ -341,8 +390,10 @@ impl<'a> SendAttempt<'a> {
         sender_id: &str,
         response: SendChatMessageResponse,
         http: Option<&SendResponseMetadata>,
-    ) -> Result<(), ChatSendError> {
-        let observed = SendOutcome::from_response(&response);
+        request_number: u8,
+    ) -> WireOutcome {
+        let comparison = SendOutcome::from_response(&response);
+        let can_retry = comparison == Some(SendOutcome::Rejected) && response.message_id.is_none();
         let outcome = serde_json::json!({
             "is_sent": response.is_sent,
             "message_id": response.message_id,
@@ -350,27 +401,34 @@ impl<'a> SendAttempt<'a> {
         });
         let result = match check_response(response) {
             Ok(()) => {
-                let mut record = self.record(Some(sender_id), http);
+                let mut record = self.record(Some(sender_id), http, Some(request_number));
                 record["outcome"] = outcome;
                 info!("chat.send.native_result {record}");
                 Ok(())
             }
-            Err(error) => Err(self.failure(Some(sender_id), error, outcome, http)),
-        };
-        if let Some(observed) = observed {
-            let matches = RECENT_SENDS
-                .lock()
-                .map(|mut recent| recent.observe(self, sender_id, observed, Instant::now()))
-                .unwrap_or_default();
-            if !matches.is_empty() {
-                let record = serde_json::json!({
-                    "attempt_id": self.diagnostics.attempt_id,
-                    "matches": matches,
-                });
-                info!("chat.send.native_comparison {record}");
+            Err(error) => {
+                Err(self.failure(Some(sender_id), error, outcome, http, Some(request_number)))
             }
+        };
+        WireOutcome {
+            result,
+            comparison,
+            can_retry,
         }
-        result
+    }
+
+    fn observe(&self, sender_id: &str, outcome: SendOutcome) {
+        let matches = RECENT_SENDS
+            .lock()
+            .map(|mut recent| recent.observe(self, sender_id, outcome, Instant::now()))
+            .unwrap_or_default();
+        if !matches.is_empty() {
+            let record = serde_json::json!({
+                "attempt_id": self.diagnostics.attempt_id,
+                "matches": matches,
+            });
+            info!("chat.send.native_comparison {record}");
+        }
     }
 
     fn request_error(
@@ -378,6 +436,7 @@ impl<'a> SendAttempt<'a> {
         sender_id: &str,
         error: RequestError,
         http: Option<&SendResponseMetadata>,
+        request_number: u8,
     ) -> ChatSendError {
         let outcome =
             serde_json::json!({"stage": "request", "http_status": response_status(&error)});
@@ -386,6 +445,7 @@ impl<'a> SendAttempt<'a> {
             ChatSendError::from_request(error),
             outcome,
             http,
+            Some(request_number),
         )
     }
 }
@@ -534,16 +594,25 @@ mod tests {
         )
     }
 
+    const NO_RETRY: Option<std::future::Ready<Option<twitch_oauth2::UserToken>>> = None;
+
     struct MockTransport<'a> {
         expected_message: &'a str,
-        reply: Mutex<Option<Result<Response, reqwest::Error>>>,
+        replies: Mutex<VecDeque<Result<Response, reqwest::Error>>>,
     }
 
     impl<'a> MockTransport<'a> {
         fn new(message: &'a str, reply: Result<Response, reqwest::Error>) -> Self {
+            Self::with_replies(message, [reply])
+        }
+
+        fn with_replies(
+            message: &'a str,
+            replies: impl IntoIterator<Item = Result<Response, reqwest::Error>>,
+        ) -> Self {
             Self {
                 expected_message: message,
-                reply: Mutex::new(Some(reply)),
+                replies: Mutex::new(replies.into_iter().collect()),
             }
         }
     }
@@ -564,7 +633,7 @@ mod tests {
                     "broadcaster_id": "1", "sender_id": "2", "message": self.expected_message,
                 })
             );
-            std::future::ready(self.reply.lock().unwrap().take().unwrap())
+            std::future::ready(self.replies.lock().unwrap().pop_front().unwrap())
         }
     }
 
@@ -616,7 +685,9 @@ mod tests {
                 serde_json::json!({"code": "msg_duplicate", "message": message}),
             ),
             None,
+            1,
         )
+        .result
         .unwrap_err();
 
         assert_eq!(error.kind, ChatSendErrorKind::Rejected);
@@ -748,7 +819,7 @@ mod tests {
             .is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn send_diagnostics_are_correlated_lossless_and_visible_at_info() {
         if crate::logging::run_log_test_in_child(
             "chat_send::tests::send_diagnostics_are_correlated_lossless_and_visible_at_info",
@@ -808,12 +879,17 @@ mod tests {
                 .send(
                     &MockTransport::new("private-success-message", Ok(accepted())),
                     &token,
+                    NO_RETRY,
                 )
                 .await
                 .unwrap();
             for (id, message) in [("typed-emote", "Kappa"), ("completed-emote", "Kappa ")] {
                 attempt(id, "1", message)
-                    .send(&MockTransport::new(message, Ok(accepted())), &token)
+                    .send(
+                        &MockTransport::new(message, Ok(accepted())),
+                        &token,
+                        NO_RETRY,
+                    )
                     .await
                     .unwrap();
             }
@@ -843,14 +919,18 @@ mod tests {
                 .body(refusal_body.to_string().into())
                 .unwrap();
             let error = rejection
-                .send(&MockTransport::new(payload, Ok(refused)), &token)
+                .send(&MockTransport::new(payload, Ok(refused)), &token, NO_RETRY)
                 .await
                 .unwrap_err();
             assert_eq!(error.attempt_id.as_deref(), Some("rejection-id"));
             assert_eq!(error.kind, ChatSendErrorKind::Rejected);
             assert!(!error.details.contains(payload));
             attempt("accepted-after", "1", payload)
-                .send(&MockTransport::new(payload, Ok(accepted())), &token)
+                .send(
+                    &MockTransport::new(payload, Ok(accepted())),
+                    &token,
+                    NO_RETRY,
+                )
                 .await
                 .unwrap();
 
@@ -866,6 +946,7 @@ mod tests {
                 .send(
                     &MockTransport::new("failed request", Ok(unauthorized)),
                     &token,
+                    Some(async { panic!("HTTP errors must not retry") }),
                 )
                 .await
                 .unwrap_err();
@@ -880,11 +961,32 @@ mod tests {
                 .send(
                     &MockTransport::new("transport failure", Err(transport_error)),
                     &token,
+                    Some(async { panic!("Transport errors must not retry") }),
                 )
                 .await
                 .unwrap_err();
             assert_eq!(error.attempt_id.as_deref(), Some("transport-id"));
             assert_eq!(error.kind, ChatSendErrorKind::Unexpected);
+            let message = "retry diagnostics payload";
+            let retry_transport = MockTransport::with_replies(
+                message,
+                [
+                    Ok(refused_reply("msg_rejected", "", "Try again later")),
+                    Ok(accepted()),
+                ],
+            );
+            let started = tokio::time::Instant::now();
+            attempt("retried-id", "1", message)
+                .send(
+                    &retry_transport,
+                    &token,
+                    Some(std::future::ready(Some(mock_token()))),
+                )
+                .await
+                .unwrap();
+            assert_eq!(started.elapsed(), Duration::from_secs(1));
+            assert!(retry_transport.replies.lock().unwrap().is_empty());
+
             let absent = SendAttempt::new("1", "no token", None);
             let next = SendAttempt::new("1", "no token", None);
             assert_ne!(absent.diagnostics.attempt_id, next.diagnostics.attempt_id);
@@ -968,7 +1070,105 @@ mod tests {
                 "accepted_delta_ms": delta,
             }])
         );
-        assert_eq!(output.matches("WARN").count(), 4);
+        let retry_lines: Vec<_> = output
+            .lines()
+            .filter(|line| line.contains("chat.send.native_retry"))
+            .collect();
+        assert_eq!(retry_lines.len(), 1);
+        assert!(retry_lines[0].contains("WARN"));
+        assert!(!retry_lines[0].contains("retry diagnostics payload"));
+        let retry = records
+            .iter()
+            .filter(|record| record["attempt_id"] == "retried-id")
+            .collect::<Vec<_>>();
+        assert_eq!(retry.len(), 4);
+        assert_eq!(retry[1]["request_number"], 1);
+        assert_eq!(retry[1]["http"]["status"], 200);
+        assert_eq!(retry[2]["request_number"], 2);
+        assert_eq!(retry[2]["drop_code"], "msg_rejected");
+        assert_eq!(retry[3]["request_number"], 2);
+        assert_eq!(retry[3]["outcome"]["is_sent"], true);
+        assert_eq!(retry[3]["http"]["status"], 200);
+        assert_eq!(output.matches("WARN").count(), 6);
+    }
+
+    fn refused_reply(code: &str, message_id: &str, message: &str) -> Response {
+        Response::new(
+            serde_json::json!({
+                "data": [{
+                    "message_id": message_id,
+                    "is_sent": false,
+                    "drop_reason": {"code": code, "message": message},
+                }]
+            })
+            .to_string()
+            .into(),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_returns_the_second_rejection_without_a_third_request() {
+        let message = "two refusals";
+        let transport = MockTransport::with_replies(
+            message,
+            [
+                Ok(refused_reply("msg_rejected", "", "First rejection")),
+                Ok(refused_reply("msg_rejected", "", "Second rejection")),
+            ],
+        );
+        let token = mock_token();
+        let error = attempt("two-refusals", "1", message)
+            .send(
+                &transport,
+                &token,
+                Some(std::future::ready(Some(mock_token()))),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "Second rejection");
+        assert_eq!(error.attempt_id.as_deref(), Some("two-refusals"));
+        assert!(transport.replies.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn skips_retry_for_other_drop_codes_and_responses_with_message_ids() {
+        let token = mock_token();
+        for (code, message_id) in [("msg_duplicate", ""), ("msg_rejected", "message-id")] {
+            let transport = MockTransport::new(code, Ok(refused_reply(code, message_id, "Denied")));
+            let started = tokio::time::Instant::now();
+            let result = attempt(code, "1", code)
+                .send(
+                    &transport,
+                    &token,
+                    Some(async { panic!("Ineligible retry") }),
+                )
+                .await;
+            assert!(result.is_err());
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_the_first_error_if_retry_is_disabled_or_loses_its_session() {
+        let message = "one refusal";
+        let token = mock_token();
+        let retry_policies = [
+            (NO_RETRY, Duration::ZERO),
+            (Some(std::future::ready(None)), Duration::from_secs(1)),
+        ];
+        for (retry, expected_delay) in retry_policies {
+            let transport = MockTransport::new(
+                message,
+                Ok(refused_reply("msg_rejected", "", "Original rejection")),
+            );
+            let started = tokio::time::Instant::now();
+            let error = attempt("skipped-retry", "1", message)
+                .send(&transport, &token, retry)
+                .await
+                .unwrap_err();
+            assert_eq!(error.message, "Original rejection");
+            assert_eq!(started.elapsed(), expected_delay);
+        }
     }
 
     #[tokio::test]
