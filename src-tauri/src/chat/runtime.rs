@@ -507,9 +507,11 @@ pub async fn run_diagnostics(engine: Arc<ChatEngine>) {
                 if !engine.active() { break; }
                 let metrics = engine.metrics();
                 let joined: usize = engine.state.lock().unwrap().providers.values().map(|rooms| rooms.status.joined).sum();
-                tracing::debug!(joined_channels = joined, channels_with_history = metrics.channels_with_history,
+                let estimated_history_gb = metrics.estimated_history_bytes as f64 / 1_000_000_000.0;
+                tracing::info!(joined_channels = joined, channels_with_history = metrics.channels_with_history,
                     retained_messages = metrics.retained_messages, history_limit_per_channel = metrics.history_limit_per_channel,
-                    estimated_history_bytes = metrics.estimated_history_bytes, "chat store summary");
+                    estimated_history_bytes = metrics.estimated_history_bytes,
+                    estimated_history_gb = %format_args!("{estimated_history_gb:.9}"), "chat store summary");
             }
             result = changed.changed() => {
                 if result.is_err() || !engine.active() { break; }

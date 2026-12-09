@@ -711,10 +711,11 @@ async fn diagnostics_logs_every_minute_and_stops_on_logout() {
     use tracing::instrument::WithSubscriber;
     let e = engine(2);
     e.insert(message("a", 1));
+    let bytes = e.metrics().estimated_history_bytes;
     let logs = Arc::new(Mutex::new(Vec::new()));
     let writer = LogWriter(logs.clone());
     let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
+        .with_max_level(tracing::Level::INFO)
         .with_ansi(false)
         .without_time()
         .with_writer(move || writer.clone())
@@ -728,9 +729,11 @@ async fn diagnostics_logs_every_minute_and_stops_on_logout() {
     tokio::task::yield_now().await;
     let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
     assert_eq!(text.matches("chat store summary").count(), 1);
+    assert!(text.trim_start().starts_with("INFO "));
     assert!(text.contains("retained_messages=1"));
     assert!(text.contains("channels_with_history=1"));
-    assert!(text.contains("estimated_history_bytes="));
+    assert!(text.contains(&format!("estimated_history_bytes={bytes}")));
+    assert!(text.contains(&format!("estimated_history_gb=0.{bytes:09}")));
     tokio::time::advance(std::time::Duration::from_secs(60)).await;
     tokio::task::yield_now().await;
     assert_eq!(
@@ -753,7 +756,7 @@ async fn diagnostics_logs_every_minute_and_stops_on_logout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn diagnostics_obeys_debug_level_filtering() {
+async fn diagnostics_logs_zero_gb_for_empty_history() {
     use tracing::instrument::WithSubscriber;
     let e = engine(2);
     let logs = Arc::new(Mutex::new(Vec::new()));
@@ -770,7 +773,9 @@ async fn diagnostics_obeys_debug_level_filtering() {
     tokio::task::yield_now().await;
     e.shutdown();
     task.await.unwrap();
-    assert!(logs.lock().unwrap().is_empty());
+    let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("estimated_history_bytes=0"));
+    assert!(text.contains("estimated_history_gb=0.000000000"));
 }
 
 #[tokio::test]
