@@ -308,6 +308,16 @@ async function createRouteFixture(geometry: ReturnType<typeof trackResizeGeometr
 			await frames();
 			return metadata();
 		},
+		resumeImmediate: async () => {
+			document.querySelector<HTMLElement>('button[aria-label^="Jump to"]')!.click();
+			await tick();
+			return metadata();
+		},
+		waitCount: async (count: number) => {
+			await waitCount(count);
+			await frames();
+			return metadata();
+		},
 		replaceOnResume: async () => {
 			emit(2);
 			native.settings.chat.message_limit = 1;

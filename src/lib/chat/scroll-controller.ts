@@ -445,10 +445,10 @@ export class ChatScrollController {
 			this.resumingToBottom = false;
 		}
 		this.applyPinnedBottomState();
-		void this.queuePinnedBottomAfterRender();
+		void this.queuePinnedBottomAfterRender(true);
 	};
 
-	private queuePinnedBottomAfterRender = async () => {
+	private queuePinnedBottomAfterRender = async (immediate = false) => {
 		if (this.disposed || !this.pinned || this.interacting || this.pinnedRenderPending) return;
 		this.cancelPinnedBottomFlush();
 		this.pinnedRenderPending = true;
@@ -458,7 +458,8 @@ export class ChatScrollController {
 		this.pinnedRenderPending = false;
 		if (this.disposed || !this.pinned || this.interacting) return;
 
-		this.queuePinnedScrollToBottom();
+		if (immediate) this.applyPinnedBottomState();
+		else this.queuePinnedScrollToBottom();
 	};
 
 	private queuePinnedScrollToBottom = () => {

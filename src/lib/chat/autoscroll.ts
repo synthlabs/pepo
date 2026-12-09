@@ -254,14 +254,32 @@ function setScrollTopClamped(container: HTMLElement, scrollTop: number): void {
 
 function findVisibleAnchor(container: HTMLElement, messageSelector: string): ScrollAnchor | null {
 	const containerRect = container.getBoundingClientRect();
-	const messages = Array.from(container.querySelectorAll<HTMLElement>(messageSelector));
+	const messages = container.querySelectorAll<HTMLElement>(messageSelector);
+	if (messages.length === 0) return null;
 
-	for (const message of messages) {
+	// Message rows are in vertical block order, so binary search finds the first intersecting row in O(log n).
+	let low = 0;
+	let high = messages.length - 1;
+	let firstCandidate = messages.length;
+	while (low <= high) {
+		const mid = (low + high) >>> 1;
+		const rect = messages[mid].getBoundingClientRect();
+		if (rect.bottom > containerRect.top) {
+			firstCandidate = mid;
+			high = mid - 1;
+		} else {
+			low = mid + 1;
+		}
+	}
+
+	for (let index = firstCandidate; index < messages.length; index++) {
+		const message = messages[index];
+		const rect = message.getBoundingClientRect();
+		if (rect.top >= containerRect.bottom) return null;
+
 		const key = message.dataset.chatMessageIndex;
 		if (!key) continue;
-
-		const rect = message.getBoundingClientRect();
-		if (rect.bottom > containerRect.top && rect.top < containerRect.bottom) {
+		if (rect.bottom > containerRect.top) {
 			return {
 				key,
 				topOffset: rect.top - containerRect.top
@@ -272,11 +290,25 @@ function findVisibleAnchor(container: HTMLElement, messageSelector: string): Scr
 	return null;
 }
 
+function escapeAttributeValue(value: string): string {
+	return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
 function findAnchorByKey(
 	container: HTMLElement,
 	messageSelector: string,
 	key: string
 ): HTMLElement | null {
-	const messages = Array.from(container.querySelectorAll<HTMLElement>(messageSelector));
-	return messages.find((message) => message.dataset.chatMessageIndex === key) ?? null;
+	if (!messageSelector.includes(',')) {
+		const attr = `[data-chat-message-index="${escapeAttributeValue(key)}"]`;
+		const selector =
+			messageSelector === '[data-chat-message-index]' ? attr : `${messageSelector}${attr}`;
+		return container.querySelector<HTMLElement>(selector);
+	}
+
+	const messages = container.querySelectorAll<HTMLElement>(messageSelector);
+	for (const message of messages) {
+		if (message.dataset.chatMessageIndex === key) return message;
+	}
+	return null;
 }

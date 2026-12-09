@@ -8,7 +8,9 @@ pub fn configure<'a, R: Runtime, M: Manager<R>>(
     #[cfg(target_os = "linux")]
     let builder = builder.theme(Some(tauri::Theme::Dark));
     #[cfg(target_os = "macos")]
-    let builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Transparent)
+        .accept_first_mouse(true);
     builder.background_color(BACKGROUND_COLOR)
 }
 
@@ -21,7 +23,8 @@ pub fn configure_compact<'a, R: Runtime, M: Manager<R>>(
     let builder = builder
         .decorations(true)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+        .hidden_title(true)
+        .accept_first_mouse(true);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
     builder.background_color(BACKGROUND_COLOR)

@@ -388,4 +388,130 @@ describe('shared ChatTimeline component', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('resumes immediately from a large paused backlog and trims excess rows in chunks across frames', async () => {
+		vi.useFakeTimers();
+		originalAnimate = Element.prototype.animate;
+		Element.prototype.animate = vi.fn(() => ({
+			cancel() {},
+			finish() {},
+			onfinish: null
+		})) as unknown as typeof Element.prototype.animate;
+		const frames = new Map<number, FrameRequestCallback>();
+		let nextFrame = 0;
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+			frames.set(++nextFrame, callback);
+			return nextFrame;
+		});
+		vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+			frames.delete(id);
+		});
+		const flushFrame = () => {
+			const pending = [...frames];
+			for (const [id, callback] of pending) {
+				if (!frames.delete(id)) continue;
+				callback(performance.now());
+			}
+		};
+
+		try {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+			const instance = mount(ChatTimeline, {
+				target,
+				props: {
+					chatSettings: {
+						...DEFAULT_APP_SETTINGS.chat,
+						message_limit: 50,
+						message_batch_interval_ms: 250,
+						pause_message_gc_while_paused: true
+					},
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'language_tag',
+					showBadges: false
+				}
+			});
+			mounted = instance;
+
+			const initial = Array.from({ length: 50 }, (_, index) =>
+				chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
+			);
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 50,
+					event: { type: 'snapshot', messages: initial }
+				})
+			);
+			const viewport = target.querySelector<HTMLElement>('[aria-label="Chat messages"]')!;
+			let scrollTop = 600;
+			Object.defineProperties(viewport, {
+				scrollTop: {
+					configurable: true,
+					get: () => scrollTop,
+					set: (value: number) => {
+						scrollTop = Math.max(0, Math.min(value, 2000));
+					}
+				},
+				scrollHeight: { configurable: true, get: () => 2400 },
+				clientHeight: { configurable: true, get: () => 400 }
+			});
+
+			// Pause chat and accumulate 150 excess messages across a paused batch.
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+			scrollTop = 200;
+			viewport.dispatchEvent(new Event('scroll'));
+			await vi.advanceTimersByTimeAsync(251);
+			for (let index = 51; index <= 200; index++) {
+				instance.applyFrame({
+					cursor: index,
+					event: { type: 'message', message: chatEntry(index, `m-${index}`, `msg ${index}`, index) }
+				});
+			}
+			await vi.advanceTimersByTimeAsync(250);
+			flushSync();
+			const rows = () => target.querySelectorAll('[data-chat-message-index]');
+			expect(rows()).toHaveLength(200);
+
+			// Clicking jump to bottom immediately pins and scrolls without trimming all 150 rows first.
+			const jumpButton = target.querySelector<HTMLButtonElement>('button[aria-label^="Jump to"]')!;
+			jumpButton.click();
+			await tick();
+			flushSync();
+			expect(scrollTop).toBe(2000);
+			expect(rows()).toHaveLength(200);
+
+			// First post-paint chunk trims 64 rows (200 -> 136).
+			flushFrame();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(rows()).toHaveLength(136);
+
+			// Second chunk trims 64 rows (136 -> 72).
+			flushFrame();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(rows()).toHaveLength(72);
+
+			// Pausing mid-trim cancels the remaining chunk cleanly.
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+			scrollTop = 1000;
+			viewport.dispatchEvent(new Event('scroll'));
+			flushFrame();
+			await vi.advanceTimersByTimeAsync(500);
+			flushSync();
+			expect(rows()).toHaveLength(72);
+
+			// Resuming again finishes draining the remaining 22 excess rows (72 -> 50).
+			const jumpAgain = target.querySelector<HTMLButtonElement>('button[aria-label^="Jump to"]')!;
+			jumpAgain.click();
+			await tick();
+			flushFrame();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(rows()).toHaveLength(50);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
 });

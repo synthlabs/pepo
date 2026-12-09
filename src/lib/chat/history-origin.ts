@@ -63,3 +63,34 @@ export function measureHistoryOriginSpacer(
 		devicePixelRatio
 	);
 }
+
+export function measurePrefixHistoryOriginSpacer(
+	spacer: HTMLElement | undefined,
+	messageRows: ArrayLike<HTMLElement>,
+	removedCount: number,
+	devicePixelRatio: number
+): number {
+	const currentSpacerHeight = spacer?.getBoundingClientRect().height ?? 0;
+	if (removedCount <= 0) return currentSpacerHeight;
+	if (removedCount >= messageRows.length) return 0;
+
+	const firstRemovedRect = messageRows[0].getBoundingClientRect();
+	const firstRetainedRect = messageRows[removedCount].getBoundingClientRect();
+	if (
+		Number.isFinite(firstRemovedRect.top) &&
+		Number.isFinite(firstRetainedRect.top) &&
+		firstRetainedRect.top >= firstRemovedRect.top
+	) {
+		return getHistoryOriginSpacer(
+			currentSpacerHeight,
+			[firstRetainedRect.top - firstRemovedRect.top],
+			devicePixelRatio
+		);
+	}
+
+	const removedHeights: number[] = [];
+	for (let index = 0; index < removedCount; index++) {
+		removedHeights.push(messageRows[index].getBoundingClientRect().height);
+	}
+	return getHistoryOriginSpacer(currentSpacerHeight, removedHeights, devicePixelRatio);
+}

@@ -32,6 +32,33 @@ describe('session user directory', () => {
 		users.clear();
 		expect(users.get(null, 'maya')).toBeUndefined();
 	});
+
+	it('only increments revision when names, logins, additions, or removals change layout', () => {
+		const users = new UserDirectory();
+		users.begin('session');
+		const initial = users.revision;
+
+		users.clear();
+		expect(users.revision).toBe(initial);
+
+		users.apply({ type: 'delta', upserts: [], removed: ['missing'] });
+		expect(users.revision).toBe(initial);
+
+		users.apply({ type: 'delta', upserts: [maya], removed: [] });
+		const afterAdd = users.revision;
+		expect(afterAdd).toBe(initial + 1);
+
+		// Color-only and duplicate updates do not affect username layout.
+		users.apply({ type: 'delta', upserts: [{ ...maya, color: '#abcdef' }], removed: [] });
+		expect(users.get('1', 'maya')?.color).toBe('#abcdef');
+		expect(users.revision).toBe(afterAdd);
+
+		users.apply({ type: 'delta', upserts: [{ ...maya, display_name: 'Maya' }], removed: [] });
+		expect(users.revision).toBe(afterAdd + 1);
+
+		users.apply({ type: 'delta', upserts: [], removed: ['1'] });
+		expect(users.revision).toBe(afterAdd + 2);
+	});
 });
 
 describe('username formatting', () => {

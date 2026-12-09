@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	getHistoryOriginSpacer,
 	getPrependHistoryOriginSpacer,
-	measureHistoryOriginSpacer
+	measureHistoryOriginSpacer,
+	measurePrefixHistoryOriginSpacer
 } from '$lib/chat/history-origin';
 
 describe('history origin spacer', () => {
@@ -90,5 +91,44 @@ describe('history origin spacer', () => {
 		expect(getPrependHistoryOriginSpacer(0, 27.999999, 1)).toBe(0);
 		expect(getPrependHistoryOriginSpacer(0.75, 0, 1)).toBe(0.75);
 		expect(getPrependHistoryOriginSpacer(0.25, 30.25, 1.234567)).toBe(0);
+	});
+
+	it('measures prefix trim spacer in O(1) using first removed and first retained tops', () => {
+		const spacer = document.createElement('div');
+		spacer.getBoundingClientRect = () => ({ height: 0.5 }) as DOMRect;
+		const rectSpies = Array.from({ length: 200 }, (_, index) =>
+			vi.fn(() => ({ top: 0.5 + index * 30.25, height: 30.25 }) as DOMRect)
+		);
+		const rows = rectSpies.map((spy) => {
+			const row = document.createElement('div');
+			row.getBoundingClientRect = spy;
+			return row;
+		});
+
+		const next = measurePrefixHistoryOriginSpacer(spacer, rows, 100, 1);
+		expect(next).toBeCloseTo(getHistoryOriginSpacer(0.5, [100 * 30.25], 1), 6);
+		expect(rectSpies[0]).toHaveBeenCalledOnce();
+		expect(rectSpies[100]).toHaveBeenCalledOnce();
+		for (let index = 1; index < 100; index++) {
+			expect(rectSpies[index]).not.toHaveBeenCalled();
+		}
+	});
+
+	it('handles boundary counts and falls back to row heights when top is unavailable', () => {
+		const spacer = document.createElement('div');
+		spacer.getBoundingClientRect = () => ({ height: 0.5 }) as DOMRect;
+		const rows = [0, 1, 2].map(() => {
+			const row = document.createElement('div');
+			row.getBoundingClientRect = () => ({ height: 30.25 }) as DOMRect;
+			return row;
+		});
+
+		expect(measurePrefixHistoryOriginSpacer(spacer, rows, 0, 1)).toBe(0.5);
+		expect(measurePrefixHistoryOriginSpacer(spacer, rows, 3, 1)).toBe(0);
+		expect(measurePrefixHistoryOriginSpacer(spacer, rows, 5, 1)).toBe(0);
+		expect(measurePrefixHistoryOriginSpacer(spacer, rows, 2, 1)).toBeCloseTo(
+			getHistoryOriginSpacer(0.5, [30.25, 30.25], 1),
+			6
+		);
 	});
 });

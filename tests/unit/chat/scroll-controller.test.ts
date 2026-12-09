@@ -534,4 +534,21 @@ describe('ChatScrollController', () => {
 		expect(f.writes).toEqual([]);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	it('aligns to the post-render bottom immediately on resume without waiting for the 50ms fallback', async () => {
+		const f = fixture();
+		await f.pause();
+		f.holdRender();
+		f.callbacks.onResume.mockImplementation(() => {
+			f.setHeight(1500);
+		});
+		f.writes.length = 0;
+
+		f.controller.resumeToBottom();
+		expect(f.writes).toEqual([1100]);
+		f.setHeight(1650);
+		await f.render();
+		expect(f.writes).toEqual([1100, 1250]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });

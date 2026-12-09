@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	beginManualScrollInteraction,
 	captureScrollSnapshot,
@@ -553,5 +553,55 @@ describe('autoscroll helpers', () => {
 		expect(scrollState.pendingSnapshot).toBeNull();
 		expect(scrollState.unreadMessageCount).toBe(2);
 		expect(scrollState.deferred).toBe(false);
+	});
+
+	it('finds the first visible anchor via binary search in O(log n) rect reads', () => {
+		const target = createContainer({ scrollTop: 37520, scrollHeight: 50000, clientHeight: 400 });
+		let rectReads = 0;
+		for (let index = 0; index < 1000; index++) {
+			const row = appendMessage(target, String(index), index * 50, 50);
+			const original = row.getBoundingClientRect;
+			row.getBoundingClientRect = () => {
+				rectReads += 1;
+				return original();
+			};
+		}
+
+		const snapshot = captureScrollSnapshot(target.container, MESSAGE_SELECTOR);
+		expect(snapshot.anchor).toEqual({ key: '750', topOffset: -20 });
+		expect(rectReads).toBeLessThan(25);
+	});
+
+	it('handles empty, offscreen, and keyless rows when searching for a visible anchor', () => {
+		const empty = createContainer({ scrollTop: 0, scrollHeight: 400, clientHeight: 400 });
+		expect(captureScrollSnapshot(empty.container, MESSAGE_SELECTOR).anchor).toBeNull();
+
+		const offscreen = createContainer({ scrollTop: 0, scrollHeight: 1000, clientHeight: 200 });
+		appendMessage(offscreen, '1', 300, 50);
+		expect(captureScrollSnapshot(offscreen.container, MESSAGE_SELECTOR).anchor).toBeNull();
+
+		const withKeyless = createContainer({ scrollTop: 100, scrollHeight: 1000, clientHeight: 200 });
+		const keyless = appendMessage(withKeyless, '', 100, 50);
+		delete keyless.dataset.chatMessageIndex;
+		keyless.setAttribute('data-chat-message-index', '');
+		appendMessage(withKeyless, 'visible', 150, 50);
+		expect(captureScrollSnapshot(withKeyless.container, MESSAGE_SELECTOR).anchor).toEqual({
+			key: 'visible',
+			topOffset: 50
+		});
+	});
+
+	it('restores an anchor directly via querySelector without scanning all rows', () => {
+		const target = createContainer({ scrollTop: 300, scrollHeight: 1000, clientHeight: 400 });
+		const anchor = appendMessage(target, 'msg"4\\special', 300, 50);
+		const snapshot = captureScrollSnapshot(target.container, MESSAGE_SELECTOR);
+		const queryAll = vi.spyOn(target.container, 'querySelectorAll');
+
+		target.layouts.set(anchor, { top: 360, height: 50 });
+		const result = restoreScrollAfterRender(target.container, snapshot, MESSAGE_SELECTOR);
+
+		expect(result.anchored).toBe(true);
+		expect(target.getScrollTop()).toBe(360);
+		expect(queryAll).not.toHaveBeenCalled();
 	});
 });

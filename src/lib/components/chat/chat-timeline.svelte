@@ -24,7 +24,7 @@
 	import { showDividerAfter, type HistoryBoundary } from '$lib/chat/history-boundary';
 	import {
 		getPrependHistoryOriginSpacer,
-		measureHistoryOriginSpacer
+		measurePrefixHistoryOriginSpacer
 	} from '$lib/chat/history-origin';
 	import { MessageHistoryScheduler } from '$lib/chat/message-history';
 	import {
@@ -48,6 +48,7 @@
 	const CHAT_MESSAGE_SELECTOR = '[data-chat-message-index]';
 	const MIN_HISTORY_ROW_HEIGHT_PX = 16;
 	const HISTORY_RENDER_BATCHES = [24, 24, 24, 48, 96, 192, 384, 768] as const;
+	const RESUME_TRIM_CHUNK_SIZE = 64;
 
 	let {
 		chatSettings,
@@ -108,13 +109,18 @@
 	);
 	let historyBoundary: HistoryBoundary | null = $state(null);
 	let initialHistoryLoaded = false;
-	let msgs: ChatTimelineEntry[] = $state([]);
+	let msgs: ChatTimelineEntry[] = $state.raw([]);
+	let systemMessageCount = $state(0);
 	let historyStart = $state(0);
 	let historyRenderQueued = false;
 	let historyScheduleGeneration = 0;
 	let historyFrame: number | undefined;
 	let historyBatchTimer: ReturnType<typeof setTimeout> | undefined;
 	let historyBatchIndex = 0;
+	let resumeTrimActive = false;
+	let resumeTrimGeneration = 0;
+	let resumeTrimFrame: number | undefined;
+	let resumeTrimTimer: ReturnType<typeof setTimeout> | undefined;
 	let renderedMessages = $derived(historyStart === 0 ? msgs : msgs.slice(historyStart));
 	let effectiveSystemCentered = $derived(
 		centerSystemMessages ?? chatSettings.center_system_messages
@@ -137,7 +143,8 @@
 			...chatSettings,
 			paused: !autoScrollPinned,
 			interacting: scrollController.interacting,
-			message_count: msgs.length
+			message_count: msgs.length,
+			defer_gc: resumeTrimActive
 		}),
 		append: (messages) => appendMessages(messages),
 		trim: (count) => trimMessageHistory(count)
@@ -149,17 +156,23 @@
 		getThresholdPx: () => chatSettings.autoscroll_threshold_px,
 		onPinnedChange: (pinned) => {
 			autoScrollPinned = pinned;
+			if (!pinned) cancelResumeTrim();
 		},
 		onClearUnread: () => {
 			unreadMessageCount = 0;
 		},
 		onHistoryUpdate: () => {
+			if (!autoScrollPinned || scrollController.interacting) cancelResumeTrim();
 			messageHistory.update();
 			scheduleHistoryTranslations();
 			scheduleOlderHistory();
 		},
 		onResume: () => {
-			messageHistory.resume();
+			cancelResumeTrim();
+			resumeTrimActive = true;
+			messageHistory.resume({ deferGc: true });
+			if (msgs.length > chatSettings.message_limit) scheduleResumeTrim();
+			else resumeTrimActive = false;
 			scheduleHistoryTranslations();
 			scheduleOlderHistory();
 		}
@@ -179,12 +192,15 @@
 		untrack(() => timestamps.configure(timestamp_locale, timestamp_style, show_timestamps));
 	});
 
+	const trackDirectoryLayout = $derived(
+		chatSettings.use_display_names_in_mentions || systemMessageCount > 0
+	);
 	const usernameLayout = $derived(
 		[
 			chatSettings.show_login_for_different_display_name,
 			chatSettings.use_display_names_in_mentions,
 			chatSettings.bold_mentions,
-			userDirectory.revision
+			trackDirectoryLayout ? userDirectory.revision : 0
 		].join(':')
 	);
 	$effect.pre(() => {
@@ -209,6 +225,7 @@
 		window.removeEventListener('focus', timestamps.checkTimeZone);
 		timestamps.dispose();
 		cancelOlderHistory();
+		cancelResumeTrim();
 		if (historyTranslationFrame !== undefined) cancelAnimationFrame(historyTranslationFrame);
 		clearTimeout(historyTranslationTimer);
 		historyTranslationObserver?.disconnect();
@@ -221,6 +238,71 @@
 	$effect(() => {
 		messageHistory.update();
 	});
+
+	function countSystemMessages(entries: readonly ChatTimelineEntry[]): number {
+		let count = 0;
+		for (const entry of entries) {
+			if (entry.kind === 'system') count += 1;
+		}
+		return count;
+	}
+
+	function cancelResumeTrim(): void {
+		resumeTrimGeneration += 1;
+		resumeTrimActive = false;
+		if (resumeTrimFrame !== undefined) cancelAnimationFrame(resumeTrimFrame);
+		clearTimeout(resumeTrimTimer);
+		resumeTrimFrame = undefined;
+		resumeTrimTimer = undefined;
+	}
+
+	function scheduleResumeTrim(): void {
+		if (
+			destroyed ||
+			!resumeTrimActive ||
+			resumeTrimFrame !== undefined ||
+			resumeTrimTimer !== undefined
+		)
+			return;
+		if (!autoScrollPinned || scrollController.interacting) {
+			cancelResumeTrim();
+			return;
+		}
+		const generation = resumeTrimGeneration;
+		resumeTrimFrame = requestAnimationFrame(() => {
+			resumeTrimFrame = undefined;
+			if (
+				generation !== resumeTrimGeneration ||
+				destroyed ||
+				!resumeTrimActive ||
+				!autoScrollPinned ||
+				scrollController.interacting
+			) {
+				if (generation === resumeTrimGeneration) cancelResumeTrim();
+				return;
+			}
+			// Trim between frames so the jump-to-bottom frame paints first.
+			resumeTrimTimer = setTimeout(() => runResumeTrimChunk(generation), 0);
+		});
+	}
+
+	function runResumeTrimChunk(generation: number): void {
+		resumeTrimTimer = undefined;
+		if (generation !== resumeTrimGeneration || destroyed || !resumeTrimActive) return;
+		if (!autoScrollPinned || scrollController.interacting) {
+			cancelResumeTrim();
+			messageHistory.update();
+			return;
+		}
+		const more = messageHistory.collectGarbageStep(RESUME_TRIM_CHUNK_SIZE);
+		if (generation !== resumeTrimGeneration || destroyed) return;
+		if (more) {
+			scheduleResumeTrim();
+		} else {
+			cancelResumeTrim();
+			messageHistory.update();
+		}
+	}
 
 	function cancelOlderHistory(): void {
 		historyScheduleGeneration += 1;
@@ -307,6 +389,7 @@
 				messageHistory.reset();
 				pendingTranslations.clear();
 				cancelOlderHistory();
+				cancelResumeTrim();
 				timestamps.reset();
 				timestamps.receive(frame.timestamp_format, frame.event.messages);
 				const stageHistory = stageInitialHistory && !initialHistoryLoaded;
@@ -316,6 +399,7 @@
 				}
 				const wasPinned = scrollController.beforeReset();
 				msgs = historyTranslations.reset(msgs, frame.event.messages, frame.cursor);
+				systemMessageCount = countSystemMessages(msgs);
 				if (stageHistory) {
 					historySpacerHeight = 0;
 					const initialRows = Math.max(
@@ -342,6 +426,7 @@
 
 	export function clear(): void {
 		cancelOlderHistory();
+		cancelResumeTrim();
 		timestamps.reset();
 		messageHistory.reset();
 		pendingTranslations.clear();
@@ -351,6 +436,7 @@
 		unreadMessageCount = 0;
 		historySpacerHeight = 0;
 		msgs = [];
+		systemMessageCount = 0;
 		scrollController.resumeToBottom();
 		onContentChange?.(0);
 	}
@@ -366,8 +452,11 @@
 
 	const appendMessages = (messages: ChatTimelineEntry[]) => {
 		const shouldRestore = scrollController.beforeContentChange('append');
-
-		msgs.push(...messages.map((message) => attachPendingTranslation(message, pendingTranslations)));
+		const appended = messages.map((message) =>
+			attachPendingTranslation(message, pendingTranslations)
+		);
+		msgs = [...msgs, ...appended];
+		systemMessageCount += countSystemMessages(appended);
 
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
@@ -376,13 +465,21 @@
 
 	const trimMessageHistory = (count: number) => {
 		const shouldRestore = scrollController.beforeContentChange('trim');
-		historySpacerHeight = measureHistoryOriginSpacer(
-			historySpacerDIV,
-			messageListDIV?.querySelectorAll<HTMLElement>(CHAT_MESSAGE_SELECTOR) ?? [],
-			new Set(msgs.slice(0, count).map((message) => String(message.index))),
-			window.devicePixelRatio
-		);
-		msgs.splice(0, count);
+		const renderedRemoved = Math.max(0, count - historyStart);
+		if (renderedRemoved > 0) {
+			historySpacerHeight = measurePrefixHistoryOriginSpacer(
+				historySpacerDIV,
+				messageListDIV?.querySelectorAll<HTMLElement>(CHAT_MESSAGE_SELECTOR) ?? [],
+				renderedRemoved,
+				window.devicePixelRatio
+			);
+		}
+		let removedSystemMessages = 0;
+		for (let index = 0; index < count && index < msgs.length; index++) {
+			if (msgs[index].kind === 'system') removedSystemMessages += 1;
+		}
+		msgs = msgs.slice(count);
+		systemMessageCount -= removedSystemMessages;
 		historyStart = Math.max(0, historyStart - count);
 		historyTranslations.retain(msgs);
 		if (shouldRestore) scrollController.afterContentChange();

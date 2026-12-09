@@ -226,4 +226,64 @@ describe('message history scheduling', () => {
 		expect(messages[0].channel_sequence).toBe(7);
 		expect(pending.size).toBe(0);
 	});
+
+	it('supports deferred chunked cleanup on resume and suppresses competing gc timers', () => {
+		const messages = [1, 2, 3, 4, 5, 6];
+		const state = {
+			...DEFAULT_APP_SETTINGS.chat,
+			message_limit: 3,
+			paused: true,
+			interacting: false,
+			defer_gc: true
+		};
+		const append = vi.fn((batch: number[]) => messages.push(...batch));
+		const trim = vi.fn((count: number) => messages.splice(0, count));
+		const scheduler = new MessageHistoryScheduler<number>({
+			getState: () => ({ ...state, message_count: messages.length }),
+			append,
+			trim
+		});
+
+		scheduler.enqueue(7);
+		state.paused = false;
+		scheduler.resume({ deferGc: true });
+		expect(append).toHaveBeenCalledExactlyOnceWith([7]);
+		expect(trim).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+
+		vi.advanceTimersByTime(1000);
+		expect(trim).not.toHaveBeenCalled();
+
+		expect(scheduler.collectGarbageStep(2)).toBe(true);
+		expect(messages).toEqual([3, 4, 5, 6, 7]);
+		expect(scheduler.collectGarbageStep(2)).toBe(false);
+		expect(messages).toEqual([5, 6, 7]);
+		expect(trim.mock.calls).toEqual([[2], [2]]);
+	});
+
+	it('still trims immediately on deferred resume when pending messages replace the entire limit', () => {
+		const messages = [1, 2, 3];
+		const state = {
+			...DEFAULT_APP_SETTINGS.chat,
+			message_limit: 2,
+			paused: true,
+			interacting: false,
+			defer_gc: true
+		};
+		const append = vi.fn((batch: number[]) => messages.push(...batch));
+		const trim = vi.fn((count: number) => messages.splice(0, count));
+		const scheduler = new MessageHistoryScheduler<number>({
+			getState: () => ({ ...state, message_count: messages.length }),
+			append,
+			trim
+		});
+
+		scheduler.enqueue(4);
+		scheduler.enqueue(5);
+		state.paused = false;
+		scheduler.resume({ deferGc: true });
+		expect(append).toHaveBeenCalledExactlyOnceWith([4, 5]);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(3);
+		expect(messages).toEqual([4, 5]);
+	});
 });

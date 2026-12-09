@@ -326,6 +326,29 @@ for (const scale of [1, 1.1, 1.25, 1.5, 1.75, 2] as const) {
 			assert.equal(resumed.count, 500);
 			assert(Math.abs(resumed.distance) < 1, 'Resume lost bottom');
 
+			// Large paused backlog should jump immediately on click before chunked cleanup finishes.
+			await evaluate('window.routeFixture.pause()');
+			await evaluate('window.routeFixture.emit(300)');
+			const backlogged = await evaluate<RouteMetadata>('window.routeFixture.waitCount(800)');
+			assert.equal(backlogged.count, 800);
+			const immediate = await evaluate<RouteMetadata>('window.routeFixture.resumeImmediate()');
+			assert(
+				Math.abs(immediate.distance) < 1,
+				'Large backlog resume did not jump immediately: ' + JSON.stringify(immediate)
+			);
+			assert(
+				immediate.count > 500,
+				'Large backlog trimmed synchronously before first paint: ' + JSON.stringify(immediate)
+			);
+			const drained = await evaluate<RouteMetadata>('window.routeFixture.waitCount(500)');
+			assert.equal(drained.count, 500);
+			await waitForExpression(page, '!window.routeFixture.metadata().paused', 2000);
+			const settled = await evaluate<RouteMetadata>('window.routeFixture.metadata()');
+			assert(
+				!settled.paused && Math.abs(settled.distance) < 1,
+				'Chunked resume trim lost bottom: ' + JSON.stringify(settled)
+			);
+
 			await checkControllerScroll(evaluate);
 			await checkPinnedResizeGeometry(evaluate);
 
