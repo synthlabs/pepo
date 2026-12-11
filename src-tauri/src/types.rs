@@ -610,11 +610,30 @@ pub enum TimestampStyle {
     Full,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EmoteTabCompletionMode {
+    #[default]
+    Picker,
+    Inline,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EmoteTabNoMatchBehavior {
+    #[default]
+    MoveFocus,
+    StayInInput,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct EmoteSettings {
     pub providers: Vec<EmoteProviderPreference>,
     pub autocomplete_enabled: bool,
+    pub tab_completion_enabled: bool,
+    pub tab_completion_mode: EmoteTabCompletionMode,
+    pub tab_completion_no_match_behavior: EmoteTabNoMatchBehavior,
     pub autocomplete_min_chars: usize,
     pub search_debounce_ms: u64,
     pub autocomplete_result_limit: usize,
@@ -630,6 +649,9 @@ impl Default for EmoteSettings {
         Self {
             providers: EmoteProviderId::default_preferences(),
             autocomplete_enabled: true,
+            tab_completion_enabled: true,
+            tab_completion_mode: EmoteTabCompletionMode::Picker,
+            tab_completion_no_match_behavior: EmoteTabNoMatchBehavior::MoveFocus,
             autocomplete_min_chars: 2,
             search_debounce_ms: 75,
             autocomplete_result_limit: 25,
@@ -1185,6 +1207,15 @@ mod tests {
             ChatTranslationLayout::MessageText
         );
         assert_eq!(settings.emotes.autocomplete_min_chars, 2);
+        assert!(settings.emotes.tab_completion_enabled);
+        assert_eq!(
+            settings.emotes.tab_completion_mode,
+            EmoteTabCompletionMode::Picker
+        );
+        assert_eq!(
+            settings.emotes.tab_completion_no_match_behavior,
+            EmoteTabNoMatchBehavior::MoveFocus
+        );
         assert_eq!(settings.emotes.autocomplete_result_limit, 25);
         assert_eq!(settings.emotes.picker_result_limit, 50);
         assert_eq!(
@@ -1554,6 +1585,48 @@ mod slow_network_settings_tests {
         assert_eq!(
             [1, 2, 3, 4, 5, 6, 1000].map(|attempt| settings.retry_delay(attempt).as_secs()),
             [15, 30, 60, 120, 240, 300, 300]
+        );
+    }
+
+    #[test]
+    fn emote_tab_completion_settings_default_and_round_trip() {
+        let legacy = serde_json::from_value::<EmoteSettings>(serde_json::json!({
+            "autocomplete_enabled": false,
+            "autocomplete_min_chars": 3
+        }))
+        .unwrap()
+        .normalized();
+        assert!(!legacy.autocomplete_enabled);
+        assert_eq!(legacy.autocomplete_min_chars, 3);
+        assert!(legacy.tab_completion_enabled);
+        assert_eq!(legacy.tab_completion_mode, EmoteTabCompletionMode::Picker);
+        assert_eq!(
+            legacy.tab_completion_no_match_behavior,
+            EmoteTabNoMatchBehavior::MoveFocus
+        );
+
+        let configured = serde_json::from_value::<EmoteSettings>(serde_json::json!({
+            "tab_completion_enabled": false,
+            "tab_completion_mode": "inline",
+            "tab_completion_no_match_behavior": "stay_in_input"
+        }))
+        .unwrap()
+        .normalized();
+        assert!(!configured.tab_completion_enabled);
+        assert_eq!(
+            configured.tab_completion_mode,
+            EmoteTabCompletionMode::Inline
+        );
+        assert_eq!(
+            configured.tab_completion_no_match_behavior,
+            EmoteTabNoMatchBehavior::StayInInput
+        );
+        let serialized = serde_json::to_value(&configured).unwrap();
+        assert_eq!(serialized["tab_completion_enabled"], false);
+        assert_eq!(serialized["tab_completion_mode"], "inline");
+        assert_eq!(
+            serialized["tab_completion_no_match_behavior"],
+            "stay_in_input"
         );
     }
 }

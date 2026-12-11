@@ -85,6 +85,9 @@
 								showTier: false
 							})}
 						onblur={(event) => tooltipHost?.handleTriggerBlur(event)}
+						onmousedown={(event) => {
+							if (!showSearch) event.preventDefault();
+						}}
 						onclick={(event) => {
 							tooltipHost?.handleTriggerClick(event);
 							onselect(emote);

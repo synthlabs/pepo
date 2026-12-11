@@ -11,6 +11,12 @@ interface DiagnosticLogger {
 }
 
 type PickerState = Pick<ChatSendKeyEvent, 'picker_visible' | 'result_count' | 'selected_index'>;
+export type EmoteCompletionMode = 'colon' | 'picker' | 'tab_picker' | 'tab_inline';
+
+export interface ComposerCompletionSnapshot {
+	completion: EmoteCompletionDiagnostics | null;
+	completedDraft: string;
+}
 
 export function messageMetrics(message: string) {
 	return {
@@ -63,7 +69,19 @@ export class ComposerDiagnostics {
 		this.keys = this.keys.slice(-16);
 	}
 
-	inserted(emote: Emote, mode: 'colon' | 'picker', method: 'keyboard' | 'mouse', draft: string) {
+	snapshotCompletion(): ComposerCompletionSnapshot {
+		return {
+			completion: this.completion ? { ...this.completion } : null,
+			completedDraft: this.completedDraft
+		};
+	}
+
+	restoreCompletion(snapshot: ComposerCompletionSnapshot) {
+		this.completion = snapshot.completion ? { ...snapshot.completion } : null;
+		this.completedDraft = snapshot.completedDraft;
+	}
+
+	inserted(emote: Emote, mode: EmoteCompletionMode, method: 'keyboard' | 'mouse', draft: string) {
 		this.completion = {
 			mode,
 			method,

@@ -64,6 +64,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 			{ id: 'seventv', enabled: true }
 		],
 		autocomplete_enabled: true,
+		tab_completion_enabled: true,
+		tab_completion_mode: 'picker',
+		tab_completion_no_match_behavior: 'move_focus',
 		autocomplete_min_chars: 2,
 		search_debounce_ms: 75,
 		autocomplete_result_limit: 25,
@@ -261,6 +264,22 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			...DEFAULT_APP_SETTINGS.emotes,
 			...emotes,
 			providers,
+			autocomplete_enabled:
+				typeof emotes.autocomplete_enabled === 'boolean'
+					? emotes.autocomplete_enabled
+					: DEFAULT_APP_SETTINGS.emotes.autocomplete_enabled,
+			tab_completion_enabled:
+				typeof emotes.tab_completion_enabled === 'boolean'
+					? emotes.tab_completion_enabled
+					: DEFAULT_APP_SETTINGS.emotes.tab_completion_enabled,
+			tab_completion_mode:
+				emotes.tab_completion_mode === 'inline'
+					? 'inline'
+					: DEFAULT_APP_SETTINGS.emotes.tab_completion_mode,
+			tab_completion_no_match_behavior:
+				emotes.tab_completion_no_match_behavior === 'stay_in_input'
+					? 'stay_in_input'
+					: DEFAULT_APP_SETTINGS.emotes.tab_completion_no_match_behavior,
 			autocomplete_min_chars: positive(
 				emotes.autocomplete_min_chars,
 				DEFAULT_APP_SETTINGS.emotes.autocomplete_min_chars

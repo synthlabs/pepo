@@ -225,6 +225,54 @@ describe('settings controls', () => {
 			{ id: 'bttv', enabled: false }
 		]);
 	});
+	it('defaults, searches, resets, and persists emote Tab completion controls', async () => {
+		const defaults = {
+			tab_completion_enabled: true,
+			tab_completion_mode: 'picker',
+			tab_completion_no_match_behavior: 'move_focus'
+		} as const;
+		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
+		for (const field of Object.keys(defaults)) {
+			delete (legacy.emotes as unknown as Record<string, unknown>)[field];
+		}
+		expect(normalizeAppSettings(legacy).emotes).toMatchObject(defaults);
+
+		let saved = normalizeAppSettings(legacy);
+		const writer = new SettingsAutosave(
+			async (settings) => {
+				saved = structuredClone(settings);
+				return true;
+			},
+			() => {}
+		);
+		writer.receive(saved);
+
+		const toggleControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'emotes.tab_completion_enabled'
+		)!;
+		expect(toggleControl.more).toBeUndefined();
+		expect(SETTINGS_CONTROLS[SETTINGS_CONTROLS.indexOf(toggleControl) - 1].id).toBe(
+			'emotes.autocomplete_enabled'
+		);
+
+		const changes = {
+			tab_completion_enabled: false,
+			tab_completion_mode: 'inline',
+			tab_completion_no_match_behavior: 'stay_in_input'
+		} as const;
+		for (const [field, value] of Object.entries(changes)) {
+			const control = SETTINGS_CONTROLS.find((item) => item.id === `emotes.${field}`)!;
+			expect(control.category).toBe('emotes');
+			expect(control.more ?? false).toBe(field !== 'tab_completion_enabled');
+			expect(matchingControls(control.label)).toContain(control);
+			expect(await writer.update(controlUpdate(control, value))).toBe(true);
+		}
+		expect(saved.emotes).toMatchObject(changes);
+		for (const category of ['emotes', 'all'] as const) {
+			expect(resetSettingsPatch(category).emotes).toMatchObject(defaults);
+		}
+	});
+
 	it('covers user preferences and the approved advanced network controls', () => {
 		expect(matchingControls('sidebar')).toEqual([]);
 		expect(resetSettingsPatch('app')).not.toHaveProperty('layout');
