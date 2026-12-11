@@ -15,6 +15,8 @@ export const native: any = (window.chatNative = {
 	pauses: [],
 	joins: [],
 	searches: [],
+	mentionSearches: [],
+	mentionFixtures: null,
 	captured: 0,
 	captures: [],
 	snapshotRequests: 0,
@@ -107,6 +109,36 @@ export const commands = {
 		return {
 			status: 'ok',
 			data: String(query).toLowerCase().startsWith('ka') ? [native.emote] : []
+		};
+	},
+	searchMentionUsers: async (
+		provider: string,
+		channelId: string,
+		query: string,
+		excludeUserId: string | null,
+		excludeLogin: string | null,
+		limit: number | null
+	) => {
+		native.mentionSearches.push({
+			provider,
+			channelId,
+			query,
+			excludeUserId,
+			excludeLogin,
+			limit
+		});
+		const items = native.mentionFixtures ?? [];
+		const q = String(query).toLowerCase();
+		const matched = items.filter(
+			(item: { user: { user_id: string; login: string; display_name: string } }) =>
+				item.user.user_id !== excludeUserId &&
+				item.user.login.toLowerCase() !== (excludeLogin ?? '').toLowerCase() &&
+				(item.user.login.toLowerCase().includes(q) ||
+					item.user.display_name.toLowerCase().includes(q))
+		);
+		return {
+			status: 'ok',
+			data: typeof limit === 'number' ? matched.slice(0, limit) : matched
 		};
 	},
 	sendChatMessage: realCommands.sendChatMessage

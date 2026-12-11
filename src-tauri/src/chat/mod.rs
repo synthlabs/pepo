@@ -218,6 +218,47 @@ impl ChatEngine {
         self.wake();
     }
 
+    pub fn observe_room_broadcaster_for(&self, provider: ProviderId, info: &ChatRoomInfo) {
+        let mut state = self.state.lock().unwrap();
+        if !state.active {
+            return;
+        }
+        let Some(update) = state
+            .users
+            .entry(provider)
+            .or_default()
+            .observe_room_broadcaster(info)
+        else {
+            return;
+        };
+        state.cursor += 1;
+        state.publish_event(provider, "", FeedEvent::Users, Some(update), None);
+        drop(state);
+        self.wake();
+    }
+
+    pub fn search_mention_users_for(
+        &self,
+        provider: ProviderId,
+        channel_id: &str,
+        query: &str,
+        exclude_user_id: Option<&str>,
+        exclude_login: Option<&str>,
+        limit: usize,
+    ) -> Vec<users::MentionSuggestion> {
+        let state = self.state.lock().unwrap();
+        if !state.active {
+            return Vec::new();
+        }
+        state
+            .users
+            .get(&provider)
+            .map(|directory| {
+                directory.search_mentions(channel_id, query, exclude_user_id, exclude_login, limit)
+            })
+            .unwrap_or_default()
+    }
+
     pub fn new(settings: ChatSettings) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         Arc::new(Self {

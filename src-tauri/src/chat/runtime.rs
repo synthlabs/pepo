@@ -329,6 +329,7 @@ pub(super) async fn prepare_feed(
             return Err(error);
         }
     };
+    engine.observe_room_broadcaster_for(provider, &info);
     let feed = engine.subscribe_provider(provider, FeedScope::Channel(login.clone()));
     if !engine.attach_room(provider, owner, request, login, feed.id) {
         return Err("subscription canceled".into());
@@ -493,6 +494,36 @@ pub fn get_chat_engine_status(provider: String, app: AppHandle) -> Result<Engine
         .get(&provider.id())
         .map(|rooms| rooms.status.clone())
         .unwrap_or_default())
+}
+
+const DEFAULT_MENTION_RESULT_LIMIT: usize = 10;
+const MAX_MENTION_RESULT_LIMIT: usize = 50;
+
+#[tauri::command]
+#[specta::specta]
+pub fn search_mention_users(
+    provider: String,
+    channel_id: String,
+    query: String,
+    exclude_user_id: Option<String>,
+    exclude_login: Option<String>,
+    limit: Option<usize>,
+    app: AppHandle,
+) -> Result<Vec<super::users::MentionSuggestion>, String> {
+    let Ok((engine, provider)) = app.state::<ChatRuntime>().provider(&provider) else {
+        return Ok(Vec::new());
+    };
+    let limit = limit
+        .unwrap_or(DEFAULT_MENTION_RESULT_LIMIT)
+        .clamp(1, MAX_MENTION_RESULT_LIMIT);
+    Ok(engine.search_mention_users_for(
+        provider.id(),
+        &channel_id,
+        &query,
+        exclude_user_id.as_deref(),
+        exclude_login.as_deref(),
+        limit,
+    ))
 }
 
 pub async fn run_diagnostics(engine: Arc<ChatEngine>) {

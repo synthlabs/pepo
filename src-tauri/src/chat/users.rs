@@ -1,6 +1,10 @@
 use super::timeline::{ChatTimelineEntry, SystemMessageSegment};
-use crate::{message::Fragment, types::BadgeRef};
+use crate::{
+    message::Fragment,
+    types::{BadgeRef, ChatRoomInfo},
+};
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 const USER_LIMIT: usize = 10_000;
@@ -11,6 +15,12 @@ pub struct ObservedUser {
     pub login: String,
     pub display_name: String,
     pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
+pub struct MentionSuggestion {
+    pub user: ObservedUser,
+    pub in_channel: bool,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -28,6 +38,7 @@ pub enum UserDirectoryUpdate {
 struct Entry {
     user: ObservedUser,
     observed: u64,
+    channels: HashMap<String, u64>,
     profile_image_url: Option<String>,
     badges: HashMap<String, Vec<BadgeRef>>,
 }
@@ -106,7 +117,15 @@ impl UserDirectory {
         let (login, name) = newer
             .map(|entry| (entry.user.login.clone(), entry.user.display_name.clone()))
             .unwrap_or((profile.login, profile.display_name));
-        self.record(&profile.user_id, &login, &name, None, true, &mut removed);
+        self.record(
+            &profile.user_id,
+            &login,
+            &name,
+            None,
+            true,
+            None,
+            &mut removed,
+        );
         let entry = self
             .users
             .get_mut(&profile.user_id)
@@ -159,24 +178,130 @@ impl UserDirectory {
         }
     }
 
+    pub fn observe_room_broadcaster(&mut self, info: &ChatRoomInfo) -> Option<UserDirectoryUpdate> {
+        let mut removed = Vec::new();
+        let user = self.record(
+            &info.broadcaster_id,
+            &info.broadcaster_login,
+            &info.broadcaster_name,
+            None,
+            false,
+            Some(&info.broadcaster_id),
+            &mut removed,
+        );
+        removed.retain(|id| !self.users.contains_key(id));
+        if user.is_none() && removed.is_empty() {
+            return None;
+        }
+        Some(UserDirectoryUpdate::Delta {
+            upserts: user.into_iter().collect(),
+            removed,
+        })
+    }
+
+    pub fn search_mentions(
+        &self,
+        channel_id: &str,
+        query: &str,
+        exclude_user_id: Option<&str>,
+        exclude_login: Option<&str>,
+        limit: usize,
+    ) -> Vec<MentionSuggestion> {
+        let query_lower = query.to_lowercase();
+        if query_lower.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let exclude_user_id = exclude_user_id.filter(|id| !id.is_empty());
+        let exclude_login = exclude_login.filter(|login| !login.is_empty());
+
+        let mut matches: Vec<(&Entry, bool, u8, u64)> = self
+            .users
+            .values()
+            .filter_map(|entry| {
+                if exclude_user_id.is_some_and(|id| entry.user.user_id == id)
+                    || exclude_login
+                        .is_some_and(|login| entry.user.login.eq_ignore_ascii_case(login))
+                {
+                    return None;
+                }
+                let display_lower = entry.user.display_name.to_lowercase();
+                let match_tier = if entry.user.login.starts_with(&query_lower)
+                    || display_lower.starts_with(&query_lower)
+                {
+                    0
+                } else if entry.user.login.contains(&query_lower)
+                    || display_lower.contains(&query_lower)
+                {
+                    1
+                } else {
+                    return None;
+                };
+                let channel_recency = (!channel_id.is_empty())
+                    .then(|| entry.channels.get(channel_id).copied())
+                    .flatten();
+                let in_channel = channel_recency.is_some();
+                let recency = channel_recency.unwrap_or(entry.observed);
+                Some((entry, in_channel, match_tier, recency))
+            })
+            .collect();
+
+        matches.sort_by(
+            |(a_entry, a_in, a_tier, a_recency), (b_entry, b_in, b_tier, b_recency)| {
+                (
+                    !*a_in,
+                    *a_tier,
+                    Reverse(*a_recency),
+                    a_entry.user.login.as_str(),
+                )
+                    .cmp(&(
+                        !*b_in,
+                        *b_tier,
+                        Reverse(*b_recency),
+                        b_entry.user.login.as_str(),
+                    ))
+            },
+        );
+        matches.truncate(limit);
+        matches
+            .into_iter()
+            .map(|(entry, in_channel, _, _)| MentionSuggestion {
+                user: entry.user.clone(),
+                in_channel,
+            })
+            .collect()
+    }
+
     pub fn observe(&mut self, entry: &ChatTimelineEntry) -> Option<UserDirectoryUpdate> {
         let mut changed = HashMap::new();
         let mut removed = Vec::new();
-        let mut record =
-            |id: &str, login: &str, name: &str, color: Option<&str>, authoritative: bool| {
-                if let Some(user) = self.record(id, login, name, color, authoritative, &mut removed)
-                {
-                    changed.insert(user.user_id.clone(), user);
-                }
-            };
+        let mut record = |id: &str,
+                          login: &str,
+                          name: &str,
+                          color: Option<&str>,
+                          authoritative: bool,
+                          channel_id: Option<&str>| {
+            if let Some(user) = self.record(
+                id,
+                login,
+                name,
+                color,
+                authoritative,
+                channel_id,
+                &mut removed,
+            ) {
+                changed.insert(user.user_id.clone(), user);
+            }
+        };
         match entry {
             ChatTimelineEntry::Chat(message) => {
+                let channel_id = Some(message.broadcaster_user_id.as_str());
                 record(
                     &message.broadcaster_user_id,
                     &message.broadcaster_user_login,
                     &message.broadcaster_user_name,
                     None,
                     true,
+                    channel_id,
                 );
                 record(
                     &message.chatter_user_id,
@@ -184,6 +309,7 @@ impl UserDirectory {
                     &message.chatter_user_name,
                     Some(&message.color),
                     true,
+                    channel_id,
                 );
                 for fragment in &message.fragments {
                     if let Fragment::Mention(mention) = fragment {
@@ -194,18 +320,21 @@ impl UserDirectory {
                                 mention.display_name.as_deref().unwrap_or(""),
                                 None,
                                 true,
+                                channel_id,
                             );
                         }
                     }
                 }
             }
             ChatTimelineEntry::System(message) => {
+                let channel_id = Some(message.broadcaster_user_id.as_str());
                 record(
                     &message.broadcaster_user_id,
                     &message.broadcaster_user_login,
                     &message.broadcaster_user_name,
                     None,
                     true,
+                    channel_id,
                 );
                 for segment in &message.segments {
                     if let SystemMessageSegment::User {
@@ -214,7 +343,7 @@ impl UserDirectory {
                         display_name,
                     } = segment
                     {
-                        record(user_id, login, display_name, None, false);
+                        record(user_id, login, display_name, None, false, channel_id);
                     }
                 }
             }
@@ -241,6 +370,7 @@ impl UserDirectory {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         id: &str,
@@ -248,6 +378,7 @@ impl UserDirectory {
         name: &str,
         color: Option<&str>,
         authoritative: bool,
+        channel_id: Option<&str>,
         removed: &mut Vec<String>,
     ) -> Option<ObservedUser> {
         if id.is_empty() || login.is_empty() {
@@ -299,15 +430,21 @@ impl UserDirectory {
         self.clock += 1;
         self.recency.insert(self.clock, id.to_owned());
         self.logins.insert(login, id.to_owned());
+        let (profile_image_url, badges, mut channels) = match previous {
+            Some(entry) => (entry.profile_image_url, entry.badges, entry.channels),
+            None => (None, HashMap::new(), HashMap::new()),
+        };
+        if let Some(channel_id) = channel_id.filter(|ch| !ch.is_empty()) {
+            channels.insert(channel_id.to_owned(), self.clock);
+        }
         self.users.insert(
             id.to_owned(),
             Entry {
                 user: user.clone(),
                 observed: self.clock,
-                profile_image_url: previous
-                    .as_ref()
-                    .and_then(|entry| entry.profile_image_url.clone()),
-                badges: previous.map(|entry| entry.badges).unwrap_or_default(),
+                channels,
+                profile_image_url,
+                badges,
             },
         );
         while self.users.len() > self.limit {
@@ -562,14 +699,22 @@ mod tests {
     fn merges_partial_metadata_and_explicit_color_removal() {
         let mut cache = UserDirectory::default();
         let mut removed = vec![];
-        cache.record("1", "maya", "마야", Some("#123456"), true, &mut removed);
-        cache.record("1", "maya", "maya", None, false, &mut removed);
+        cache.record(
+            "1",
+            "maya",
+            "마야",
+            Some("#123456"),
+            true,
+            None,
+            &mut removed,
+        );
+        cache.record("1", "maya", "maya", None, false, None, &mut removed);
         assert_eq!(cache.by_login("MAYA").unwrap().display_name, "마야");
         assert_eq!(
             cache.by_login("maya").unwrap().color.as_deref(),
             Some("#123456")
         );
-        cache.record("1", "maya", "Maya", Some(""), true, &mut removed);
+        cache.record("1", "maya", "Maya", Some(""), true, None, &mut removed);
         assert_eq!(cache.by_login("maya").unwrap().display_name, "Maya");
         assert_eq!(cache.by_login("maya").unwrap().color.as_deref(), Some(""));
     }
@@ -581,15 +726,119 @@ mod tests {
             ..Default::default()
         };
         let mut removed = vec![];
-        cache.record("1", "one", "One", None, true, &mut removed);
-        cache.record("2", "two", "Two", None, true, &mut removed);
-        cache.record("1", "renamed", "Renamed", None, true, &mut removed);
+        cache.record("1", "one", "One", None, true, None, &mut removed);
+        cache.record("2", "two", "Two", None, true, None, &mut removed);
+        cache.record("1", "renamed", "Renamed", None, true, None, &mut removed);
         assert!(cache.by_login("one").is_none());
-        cache.record("3", "three", "Three", None, true, &mut removed);
+        cache.record("3", "three", "Three", None, true, None, &mut removed);
         assert_eq!(removed, ["2"]);
         assert!(cache.by_login("two").is_none());
         assert_eq!(cache.by_login("RENAMED").unwrap().user_id, "1");
-        cache.record("4", "renamed", "Other", None, true, &mut removed);
+        cache.record("4", "renamed", "Other", None, true, None, &mut removed);
         assert_eq!(cache.by_login("renamed").unwrap().user_id, "4");
+    }
+
+    #[test]
+    fn mention_search_ranks_channel_prefix_substring_recency_and_excludes_self() {
+        let mut directory = UserDirectory::default();
+        // Other channel prefix + substring
+        directory.observe(&ChatTimelineEntry::Chat(message(
+            "room_b", "1", "malory", "Malory",
+        )));
+        directory.observe(&ChatTimelineEntry::Chat(message(
+            "room_b", "2", "amara", "Amara",
+        )));
+        // Current channel: older prefix, substring, then newer prefix, then repeat message by older prefix
+        directory.observe(&ChatTimelineEntry::Chat(message(
+            "room_a", "3", "maya", "마야",
+        )));
+        directory.observe(&ChatTimelineEntry::Chat(message(
+            "room_a", "4", "zema", "Zema",
+        )));
+        directory.observe(&ChatTimelineEntry::Chat(message(
+            "room_a", "5", "mark", "Mark",
+        )));
+        // Self user in current channel
+        directory.observe(&ChatTimelineEntry::Chat(message(
+            "room_a", "6", "max", "Max",
+        )));
+        // Repeat message by maya updates channel recency even though metadata did not change
+        assert!(directory
+            .observe(&ChatTimelineEntry::Chat(message(
+                "room_a", "7", "maya", "마야",
+            )))
+            .is_none());
+
+        let results = directory.search_mentions("room_a", "MA", Some("max"), Some("max"), 10);
+        let summary: Vec<(&str, bool)> = results
+            .iter()
+            .map(|item| (item.user.login.as_str(), item.in_channel))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("maya", true),
+                ("mark", true),
+                ("zema", true),
+                ("malory", false),
+                ("amara", false),
+            ]
+        );
+
+        // Localized display name matching
+        let korean = directory.search_mentions("room_a", "마", None, None, 10);
+        assert_eq!(korean.len(), 1);
+        assert_eq!(korean[0].user.login, "maya");
+        assert!(korean[0].in_channel);
+
+        // Self exclusion by login even when user_id is None
+        let exclude_by_login = directory.search_mentions("room_a", "max", None, Some("MAX"), 10);
+        assert!(exclude_by_login.is_empty());
+
+        // Limit cap and empty query
+        assert_eq!(
+            directory
+                .search_mentions("room_a", "ma", Some("max"), None, 2)
+                .len(),
+            2
+        );
+        assert!(directory
+            .search_mentions("room_a", "", None, None, 10)
+            .is_empty());
+    }
+
+    #[test]
+    fn room_broadcaster_seeds_current_channel_without_overwriting_chat_metadata() {
+        let mut directory = UserDirectory::default();
+        let mut msg = message("other", "1", "broadcaster_id", "CustomName");
+        msg.chatter_user_login = "streamer".into();
+        msg.color = "#abcdef".into();
+        directory.observe(&ChatTimelineEntry::Chat(msg));
+
+        let update = directory.observe_room_broadcaster(&ChatRoomInfo {
+            broadcaster_id: "broadcaster_id".into(),
+            broadcaster_login: "streamer".into(),
+            broadcaster_name: "streamer".into(),
+        });
+        assert!(update.is_none());
+
+        let results = directory.search_mentions("broadcaster_id", "str", None, None, 10);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].in_channel);
+        assert_eq!(results[0].user.display_name, "CustomName");
+        assert_eq!(results[0].user.color.as_deref(), Some("#abcdef"));
+
+        // Fresh room broadcaster before anyone speaks
+        let fresh = directory.observe_room_broadcaster(&ChatRoomInfo {
+            broadcaster_id: "new_id".into(),
+            broadcaster_login: "newstreamer".into(),
+            broadcaster_name: "NewStreamer".into(),
+        });
+        assert!(fresh.is_some());
+        let results = directory.search_mentions("new_id", "new", None, None, 10);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].in_channel);
+        assert_eq!(results[0].user.login, "newstreamer");
+        assert_eq!(results[0].user.display_name, "NewStreamer");
     }
 }

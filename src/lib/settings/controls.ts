@@ -96,6 +96,14 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 	{
+		...chatMore,
+		id: 'chat.mention_autocomplete_enabled',
+		path: 'chat.mention_autocomplete_enabled',
+		label: 'Mention autocomplete',
+		description: 'Suggest usernames when typing @ in chat.',
+		kind: 'toggle'
+	},
+	{
 		id: 'chat.desktop_mention_notifications',
 		path: 'chat.desktop_mention_notifications',
 		category: 'chat',

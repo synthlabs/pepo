@@ -54,8 +54,19 @@ async function openChatSubmit(app: BrowserApp, options: { clock?: boolean } = {}
 		);
 		await wait(`${FORM}.getAttribute('aria-busy') === 'false'`);
 	};
-	const pressKey = async (key: 'Enter' | 'Tab' | 'Escape', shift = false) => {
-		const codes = { Enter: 13, Tab: 9, Escape: 27 };
+	const pressKey = async (
+		key: 'Enter' | 'Tab' | 'Escape' | 'ArrowDown' | 'ArrowUp' | 'ArrowLeft' | 'ArrowRight',
+		shift = false
+	) => {
+		const codes = {
+			Enter: 13,
+			Tab: 9,
+			Escape: 27,
+			ArrowLeft: 37,
+			ArrowUp: 38,
+			ArrowRight: 39,
+			ArrowDown: 40
+		};
 		const params = {
 			key,
 			code: key,
@@ -763,4 +774,135 @@ test('native log errors and window error capture toggle', async ({ app }) => {
 	const unexpected = app.errors.filter((text) => !/window (boom|silent)/.test(text));
 	app.errors.length = 0;
 	app.errors.push(...unexpected);
+});
+
+test('@ mention autocomplete: keyboard/mouse selection, mid-sentence insertion, caret rules, settings toggle, and emote coexistence', async ({
+	app
+}) => {
+	const { run, wait, type, pressKey } = await openChatSubmit(app);
+	const typeAt = async (text: string, caret: number) => {
+		await run(
+			`(() => { const input = ${INPUT}; input.focus(); input.value = ${JSON.stringify(text)}; input.setSelectionRange(${caret}, ${caret}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`
+		);
+	};
+
+	await run(
+		`chatNative.mentionFixtures = [
+			{ user: { user_id: '10', login: 'maya', display_name: '마야', color: '#123456' }, in_channel: true },
+			{ user: { user_id: '11', login: 'mark_tv', display_name: 'Mark_TV', color: '#abcdef' }, in_channel: true },
+			{ user: { user_id: '12', login: 'malory', display_name: 'Malory', color: null }, in_channel: false }
+		]`
+	);
+
+	// Bare '@' does not trigger
+	await type('@');
+	await delay(30);
+	assert.equal(await run(`!!document.querySelector('[data-mention-picker]')`), false);
+
+	// 1+ characters opens picker, renders localized display name + login and Other chat badge
+	await type('@m');
+	await wait(`document.querySelectorAll('[data-mention-option]').length === 3`);
+	assert.deepEqual(
+		await run(
+			`Array.from(document.querySelectorAll('[data-mention-option]')).map(el => ({
+				login: el.getAttribute('data-user-login'),
+				text: el.querySelector('span')?.textContent,
+				otherChat: !!el.querySelector('[data-mention-other-chat]'),
+				selected: el.getAttribute('aria-selected')
+			}))`
+		),
+		[
+			{ login: 'maya', text: '마야 (maya)', otherChat: false, selected: 'true' },
+			{ login: 'mark_tv', text: 'Mark_TV', otherChat: false, selected: 'false' },
+			{ login: 'malory', text: 'Malory', otherChat: true, selected: 'false' }
+		]
+	);
+
+	// ArrowDown / ArrowUp move selection and Tab inserts lowercase @login + trailing space
+	await pressKey('ArrowDown');
+	await wait(
+		`document.querySelector('[data-user-login="mark_tv"]')?.getAttribute('aria-selected') === 'true'`
+	);
+	await pressKey('ArrowUp');
+	await wait(
+		`document.querySelector('[data-user-login="maya"]')?.getAttribute('aria-selected') === 'true'`
+	);
+	await pressKey('ArrowDown');
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === '@mark_tv '`);
+	assert.equal(await run(`!!document.querySelector('[data-mention-picker]')`), false);
+	assert.equal(await run(`${INPUT}.selectionStart`), 9);
+	assert.equal(await run('chatNative.calls.length'), 0, 'Tab did not submit chat');
+
+	// Enter also accepts and inserts lowercase @login without submitting
+	await type('hello @ma');
+	await wait(`document.querySelectorAll('[data-mention-option]').length === 3`);
+	await pressKey('Enter');
+	await wait(`${INPUT}.value === 'hello @maya '`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 12);
+	assert.equal(
+		await run('chatNative.calls.length'),
+		0,
+		'Enter accepted mention without submitting'
+	);
+
+	// Mid-sentence insertion before existing space omits duplicate trailing space and positions caret right after @login
+	await typeAt('hi @m world', 5);
+	await wait(`document.querySelectorAll('[data-mention-option]').length === 3`);
+	await pressKey('Enter');
+	await wait(`${INPUT}.value === 'hi @maya world'`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 8);
+
+	// Moving caret back into an existing @word without typing does NOT reopen the popup
+	await run(
+		`(() => { const input = ${INPUT}; input.focus(); input.setSelectionRange(6, 6); input.click(); })()`
+	);
+	await pressKey('ArrowRight');
+	await delay(30);
+	assert.equal(
+		await run(`!!document.querySelector('[data-mention-picker]')`),
+		false,
+		'moving caret into existing @mention does not reopen picker'
+	);
+
+	// Escape dismisses current query; typing a new character reopens
+	await type('@m');
+	await wait(`!!document.querySelector('[data-mention-picker]')`);
+	await pressKey('Escape');
+	await wait(`!document.querySelector('[data-mention-picker]')`);
+	await type('@ma');
+	await wait(`!!document.querySelector('[data-mention-picker]')`);
+
+	// Mouse click inserts and keeps input focused
+	await run(`document.querySelector('[data-user-login="malory"]').click()`);
+	await wait(`${INPUT}.value === '@malory '`);
+	assert.equal(await run(`document.activeElement === ${INPUT}`), true);
+
+	// Over-500-char mention completion shows inline error without mutating draft
+	const longPrefix = 'a'.repeat(496);
+	await type(`${longPrefix} @m`);
+	await wait(`!!document.querySelector('[data-mention-picker]')`);
+	await pressKey('Enter');
+	await wait(`document.querySelector('${INLINE}')?.textContent.includes('500 characters')`);
+	assert.equal(await run(`${INPUT}.value`), `${longPrefix} @m`);
+
+	// Coexistence with :emote autocomplete — no overlapping popups
+	await type(':ka');
+	await wait(`!!document.querySelector('[data-emote-picker]')`);
+	await typeAt('@m :ka', 2);
+	await wait(`!!document.querySelector('[data-mention-picker]')`);
+	assert.equal(
+		await run(`!!document.querySelector('[data-emote-picker]')`),
+		false,
+		'emote picker stays hidden while mention picker is open'
+	);
+
+	// Setting toggle disables and hides mention autocomplete
+	await run('chatNative.updateSettings({ chat: { mention_autocomplete_enabled: false } })');
+	await wait(`!document.querySelector('[data-mention-picker]')`);
+	const searchesBeforeDisable = await run<number>('chatNative.mentionSearches.length');
+	await type('@ma');
+	await delay(30);
+	assert.equal(await run(`!!document.querySelector('[data-mention-picker]')`), false);
+	assert.equal(await run<number>('chatNative.mentionSearches.length'), searchesBeforeDisable);
 });

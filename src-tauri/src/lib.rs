@@ -196,6 +196,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             desktop_notifications::mention_notification_permission,
             desktop_notifications::open_mention_notification_settings,
             search_emotes,
+            chat::runtime::search_mention_users,
             get_network_status,
             begin_background_request,
             end_background_request,

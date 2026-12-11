@@ -24,6 +24,7 @@ export const commands = {
 	mentionNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<MentionNotificationStatus, string>(__TAURI_INVOKE("mention_notification_permission", { sendConfirmation }, options)),
 	openMentionNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_mention_notification_settings", undefined, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
+	searchMentionUsers: (provider: string, channelId: string, query: string, excludeUserId: string | null, excludeLogin: string | null, limit: number | null, options?: InvokeOptions) => typedError<MentionSuggestion[], string>(__TAURI_INVOKE("search_mention_users", { provider, channelId, query, excludeUserId, excludeLogin, limit }, options)),
 	getNetworkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NetworkHealthSnapshot>("get_network_status", undefined, options),
 	beginBackgroundRequest: (provider: string, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("begin_background_request", { provider }, options)),
 	endBackgroundRequest: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("end_background_request", { id }, options),
@@ -282,6 +283,7 @@ export type ChatSettings = {
 	show_login_for_different_display_name: boolean,
 	use_display_names_in_mentions: boolean,
 	bold_mentions: boolean,
+	mention_autocomplete_enabled: boolean,
 	desktop_mention_notifications: boolean,
 	desktop_mention_notification_sound: boolean,
 	mention_alert_mode: MentionAlertMode,
@@ -450,6 +452,11 @@ export type MentionNotificationPermission = "blocked" | "permission_needed" | "a
 export type MentionNotificationStatus = {
 	permission: MentionNotificationPermission,
 	sound_disabled: boolean,
+};
+
+export type MentionSuggestion = {
+	user: ObservedUser,
+	in_channel: boolean,
 };
 
 export type ModerationAction = { type: "message_deleted"; target: ModerationUser; message_id: string } | { type: "user_messages_cleared"; target: ModerationUser } | { type: "chat_cleared" };

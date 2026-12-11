@@ -36,6 +36,7 @@ export const commands = {
 		if (native.feed?.request === request) native.feed = null;
 	},
 	acknowledgeChat: async () => {},
-	searchEmotes: async () => ({ status: 'ok', data: [] })
+	searchEmotes: async () => ({ status: 'ok', data: [] }),
+	searchMentionUsers: async () => ({ status: 'ok', data: [] })
 };
 export default { debug() {}, info() {}, error() {} };

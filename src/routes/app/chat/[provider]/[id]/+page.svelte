@@ -1,17 +1,28 @@
 <script lang="ts">
 	import { slide } from 'svelte/transition';
 	import { quadInOut } from 'svelte/easing';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import Smile from '@lucide/svelte/icons/smile';
-	import { commands, type ChatRoomInfo, type Emote as EmoteType } from '$lib/bindings.ts';
+	import {
+		commands,
+		type ChatRoomInfo,
+		type Emote as EmoteType,
+		type MentionSuggestion
+	} from '$lib/bindings.ts';
 	import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
 	import ChatTooltipHost from '$lib/components/chat/chat-tooltip-host.svelte';
 	import EmotePicker from '$lib/components/chat/+emote-picker.svelte';
+	import MentionPicker from '$lib/components/chat/mention-picker.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { parseColonMacro } from '$lib/chat/colon-macro';
+	import {
+		applyMentionCompletion,
+		parseMentionQuery,
+		type MentionQueryMatch
+	} from '$lib/chat/mention-macro';
 	import { openRoomFeed } from '$lib/chat/feed';
 	import { ComposerDiagnostics } from '$lib/chat/send-diagnostics';
 	import { captureChatSendError } from '$lib/chat/send-errors';
@@ -23,9 +34,12 @@
 
 	const MAX_MESSAGE_LENGTH = 500;
 	const COUNTER_THRESHOLD = 400;
+	const MENTION_MIN_CHARS = 1;
+	const MENTION_RESULT_LIMIT = 10;
 	const reducedMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
 
 	let timeline = $state<ChatTimeline>();
+	let chatInputEl = $state<HTMLInputElement>();
 	let channel_name: string = $derived(page.params.id ?? '');
 	let provider = $derived(page.params.provider ?? '');
 	let chatInput = $state('');
@@ -39,6 +53,9 @@
 	let username = $derived(
 		authState.obj.phase === 'authorized' && authState.obj.token ? authState.obj.token.login : null
 	);
+	let authUserId = $derived(
+		authState.obj.phase === 'authorized' && authState.obj.token ? authState.obj.token.user_id : null
+	);
 	let normalizedAppSettings = $derived(getNormalizedAppSettings());
 	let chatSettings = $derived(normalizedAppSettings.chat);
 	let emoteSettings = $derived(normalizedAppSettings.emotes);
@@ -51,6 +68,14 @@
 	let dismissedQuery = $state('');
 	let emoteSearchQuery = $state('');
 	let searchDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+	// Mention autocomplete state
+	let activeMention = $state<MentionQueryMatch | null>(null);
+	let mentionResults: MentionSuggestion[] = $state([]);
+	let selectedMentionIndex = $state(0);
+	let mentionPickerVisible = $state(false);
+	let dismissedMention = $state<{ start: number; query: string } | null>(null);
+	let mentionRequestId = 0;
 
 	let roomFeed: ReturnType<typeof openRoomFeed> | undefined;
 	let destroyed = false;
@@ -97,6 +122,8 @@
 		const attempt = composerDiagnostics.begin(message, channel, broadcasterId, Logger);
 		sendPending = true;
 		chatInput = '';
+		closeMentionPicker();
+		dismissedMention = null;
 		try {
 			const result = await commands.sendChatMessage(
 				provider,
@@ -209,7 +236,131 @@
 		composerDiagnostics.inserted(emote, mode, method, next);
 	};
 
+	const closeMentionPicker = (clearActive = true) => {
+		mentionRequestId += 1;
+		mentionPickerVisible = false;
+		mentionResults = [];
+		selectedMentionIndex = 0;
+		if (clearActive) activeMention = null;
+	};
+
+	$effect(() => {
+		if (!chatSettings.mention_autocomplete_enabled) {
+			closeMentionPicker();
+			dismissedMention = null;
+		}
+	});
+
+	const handleChatInput = (event: Event) => {
+		const input = event.currentTarget as HTMLInputElement;
+		composerDiagnostics.inputChanged(input.value);
+		if (!chatSettings.mention_autocomplete_enabled) {
+			closeMentionPicker();
+			dismissedMention = null;
+			return;
+		}
+		const start = input.selectionStart;
+		const end = input.selectionEnd;
+		const match =
+			start !== null && start === end
+				? parseMentionQuery(input.value, start, MENTION_MIN_CHARS)
+				: null;
+		if (!match) {
+			closeMentionPicker();
+			dismissedMention = null;
+			return;
+		}
+		if (
+			dismissedMention &&
+			(dismissedMention.start !== match.start || !match.query.startsWith(dismissedMention.query))
+		) {
+			dismissedMention = null;
+		}
+		activeMention = match;
+		if (
+			dismissedMention &&
+			dismissedMention.start === match.start &&
+			dismissedMention.query === match.query
+		) {
+			closeMentionPicker(false);
+			return;
+		}
+		if (pickerOpenedByButton) {
+			emotePickerVisible = false;
+			pickerOpenedByButton = false;
+			emoteSearchQuery = '';
+		}
+		const requestId = ++mentionRequestId;
+		const currentProvider = provider;
+		const broadcasterId = channelInfo.broadcaster_id ?? '';
+		const currentUserId = authUserId;
+		const currentUsername = username;
+		void commands
+			.searchMentionUsers(
+				currentProvider,
+				broadcasterId,
+				match.query,
+				currentUserId,
+				currentUsername,
+				MENTION_RESULT_LIMIT
+			)
+			.then((result) => {
+				if (
+					destroyed ||
+					requestId !== mentionRequestId ||
+					!chatSettings.mention_autocomplete_enabled ||
+					activeMention?.start !== match.start ||
+					activeMention?.end !== match.end ||
+					activeMention?.query !== match.query
+				) {
+					return;
+				}
+				if (result.status === 'ok') {
+					mentionResults = result.data;
+					selectedMentionIndex = 0;
+					mentionPickerVisible = mentionResults.length > 0;
+				} else {
+					mentionResults = [];
+					mentionPickerVisible = false;
+				}
+			})
+			.catch(() => {
+				if (requestId === mentionRequestId && !destroyed) {
+					mentionResults = [];
+					mentionPickerVisible = false;
+				}
+			});
+	};
+
+	const syncOpenMentionCaret = () => {
+		if (!mentionPickerVisible || !activeMention || !chatInputEl) return;
+		const start = chatInputEl.selectionStart;
+		const end = chatInputEl.selectionEnd;
+		if (start === null || start !== end || start !== activeMention.end) {
+			closeMentionPicker();
+		}
+	};
+
+	const insertMention = (suggestion: MentionSuggestion) => {
+		if (!activeMention) return;
+		const next = applyMentionCompletion(chatInput, activeMention, suggestion.user.login);
+		closeMentionPicker();
+		dismissedMention = null;
+		if (next.value.length > MAX_MESSAGE_LENGTH) {
+			showMessageError(`Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`);
+			return;
+		}
+		chatInput = next.value;
+		composerDiagnostics.inputChanged(next.value);
+		void tick().then(() => {
+			if (destroyed || !chatInputEl) return;
+			chatInputEl.focus();
+			chatInputEl.setSelectionRange(next.caret, next.caret);
+		});
+	};
+
 	const toggleEmotePicker = async () => {
+		closeMentionPicker();
 		if (emotePickerVisible && pickerOpenedByButton) {
 			emotePickerVisible = false;
 			pickerOpenedByButton = false;
@@ -237,6 +388,33 @@
 			result_count: emoteResults.length,
 			selected_index: selectedEmoteIndex
 		});
+		if (mentionPickerVisible && mentionResults.length > 0) {
+			if (event.isComposing) return;
+			if (event.key === 'ArrowDown') {
+				event.preventDefault();
+				selectedMentionIndex = (selectedMentionIndex + 1) % mentionResults.length;
+				return;
+			}
+			if (event.key === 'ArrowUp') {
+				event.preventDefault();
+				selectedMentionIndex =
+					(selectedMentionIndex - 1 + mentionResults.length) % mentionResults.length;
+				return;
+			}
+			if (event.key === 'Tab' || event.key === 'Enter') {
+				event.preventDefault();
+				insertMention(mentionResults[selectedMentionIndex]);
+				return;
+			}
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				if (activeMention) {
+					dismissedMention = { start: activeMention.start, query: activeMention.query };
+				}
+				closeMentionPicker(false);
+				return;
+			}
+		}
 		if (!emotePickerVisible) return;
 
 		if (event.key === 'Tab') {
@@ -284,11 +462,18 @@
 				</div>
 			{/if}
 			<div class="relative shrink-0 border-t">
+				<MentionPicker
+					suggestions={mentionResults}
+					selectedIndex={selectedMentionIndex}
+					visible={mentionPickerVisible}
+					showLoginForDifferentDisplayName={chatSettings.show_login_for_different_display_name}
+					onselect={insertMention}
+				/>
 				<EmotePicker
 					emotes={emoteResults}
 					selectedIndex={selectedEmoteIndex}
 					onselect={insertEmote}
-					visible={emotePickerVisible}
+					visible={emotePickerVisible && !mentionPickerVisible}
 					showSearch={pickerOpenedByButton}
 					bind:searchQuery={emoteSearchQuery}
 					onSearchKeydown={handleKeydown}
@@ -298,9 +483,23 @@
 				/>
 				<form onsubmit={submitForm} aria-busy={sendPending} class="flex items-center">
 					<input
+						bind:this={chatInputEl}
 						bind:value={chatInput}
-						oninput={(event) => composerDiagnostics.inputChanged(event.currentTarget.value)}
+						oninput={handleChatInput}
+						onclick={syncOpenMentionCaret}
+						onkeyup={(event) => {
+							if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+								syncOpenMentionCaret();
+							}
+						}}
+						onblur={() => closeMentionPicker()}
+						role={chatSettings.mention_autocomplete_enabled ? 'combobox' : undefined}
 						aria-label="Chat message"
+						aria-autocomplete={chatSettings.mention_autocomplete_enabled ? 'list' : undefined}
+						aria-expanded={chatSettings.mention_autocomplete_enabled
+							? mentionPickerVisible
+							: undefined}
+						aria-controls={mentionPickerVisible ? 'mention-suggestions' : undefined}
 						maxlength={MAX_MESSAGE_LENGTH}
 						onkeydown={handleKeydown}
 						type="text"

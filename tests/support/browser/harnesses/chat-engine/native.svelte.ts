@@ -299,6 +299,9 @@ export const commands = {
 	async searchEmotes() {
 		return { status: 'ok', data: [] };
 	},
+	async searchMentionUsers() {
+		return { status: 'ok', data: [] };
+	},
 	async logout() {
 		return { status: 'ok' };
 	}

@@ -81,11 +81,12 @@ describe('settings controls', () => {
 		for (const category of ['chat', 'all'] as const)
 			expect(resetSettingsPatch(category).chat).toMatchObject(defaults);
 	});
-	it('defaults, searches, resets, and persists the three extra username controls', async () => {
+	it('defaults, searches, resets, and persists the username and mention controls', async () => {
 		const defaults = {
 			show_login_for_different_display_name: true,
 			use_display_names_in_mentions: false,
-			bold_mentions: true
+			bold_mentions: true,
+			mention_autocomplete_enabled: true
 		};
 		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
 		for (const field of Object.keys(defaults))

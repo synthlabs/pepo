@@ -433,6 +433,7 @@ pub struct ChatSettings {
     pub show_login_for_different_display_name: bool,
     pub use_display_names_in_mentions: bool,
     pub bold_mentions: bool,
+    pub mention_autocomplete_enabled: bool,
     pub desktop_mention_notifications: bool,
     pub desktop_mention_notification_sound: bool,
     pub mention_alert_mode: MentionAlertMode,
@@ -469,6 +470,7 @@ impl Default for ChatSettings {
             show_login_for_different_display_name: true,
             use_display_names_in_mentions: false,
             bold_mentions: true,
+            mention_autocomplete_enabled: true,
             desktop_mention_notifications: false,
             desktop_mention_notification_sound: true,
             mention_alert_mode: MentionAlertMode::EveryJoinedChat,
@@ -1091,16 +1093,19 @@ mod tests {
         assert!(defaults.show_login_for_different_display_name);
         assert!(!defaults.use_display_names_in_mentions);
         assert!(defaults.bold_mentions);
+        assert!(defaults.mention_autocomplete_enabled);
         let settings: super::ChatSettings = serde_json::from_value(serde_json::json!({
             "show_login_for_different_display_name": false,
             "use_display_names_in_mentions": true,
-            "bold_mentions": false
+            "bold_mentions": false,
+            "mention_autocomplete_enabled": false
         }))
         .unwrap();
         let saved = serde_json::to_value(settings).unwrap();
         assert_eq!(saved["show_login_for_different_display_name"], false);
         assert_eq!(saved["use_display_names_in_mentions"], true);
         assert_eq!(saved["bold_mentions"], false);
+        assert_eq!(saved["mention_autocomplete_enabled"], false);
     }
 
     #[test]
