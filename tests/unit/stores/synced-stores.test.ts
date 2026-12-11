@@ -2,81 +2,19 @@ import { flushSync, tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, AuthState, ChannelCache } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-
-type SyncSnapshot = { kind: 'snapshot'; value: unknown };
-type MockChannelSink = { onmessage: (message: SyncSnapshot) => void };
+import { createSyncedStoreMock, MockChannel } from '../../support/unit/synced-store-mock';
 
 const harness = vi.hoisted(() => ({
-	nextSubscriberId: 1,
-	subscribeCalls: [] as { name: string; subscriberId: string; channel: MockChannelSink }[],
-	unsubscribeCalls: [] as { name: string; subscriberId: string }[],
-	updateCalls: [] as { name: string; value: unknown; subscriberId?: string }[],
-	channels: new Map<string, Map<string, MockChannelSink>>(),
-	subscribeError: null as unknown,
-	updateHandler: null as
-		((state: { name: string; value: unknown; subscriberId?: string }) => Promise<boolean>) | null,
-	capturedErrors: [] as { error: unknown; options?: { source?: string; title?: string } }[],
-	reset() {
-		this.nextSubscriberId = 1;
-		this.subscribeCalls = [];
-		this.unsubscribeCalls = [];
-		this.updateCalls = [];
-		this.channels = new Map();
-		this.subscribeError = null;
-		this.updateHandler = null;
-		this.capturedErrors = [];
-	},
-	emit(name: string, value: unknown, excludeSubscriberId?: string) {
-		for (const [id, channel] of this.channels.get(name) ?? []) {
-			if (excludeSubscriberId && id === excludeSubscriberId) continue;
-			channel.onmessage({ kind: 'snapshot', value: structuredClone(value) });
-		}
-	}
+	mock: null as ReturnType<typeof createSyncedStoreMock> | null,
+	capturedErrors: [] as { error: unknown; options?: { source?: string; title?: string } }[]
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
-	Channel: class MockChannel<T = SyncSnapshot> {
-		onmessage: (message: T) => void;
-		constructor(onmessage?: (message: T) => void) {
-			this.onmessage = onmessage ?? (() => {});
-		}
-	},
-	invoke: async (
-		command: string,
-		args: {
-			name?: string;
-			subscriberId?: string;
-			channel?: MockChannelSink;
-			state?: { name: string; value: unknown; subscriberId?: string };
-		}
-	) => {
-		if (command === 'subscribe_state' && args.name && args.channel) {
-			if (harness.subscribeError) throw harness.subscribeError;
-			const subscriberId = `sub-${harness.nextSubscriberId++}`;
-			const channels = harness.channels.get(args.name) ?? new Map<string, MockChannelSink>();
-			channels.set(subscriberId, args.channel);
-			harness.channels.set(args.name, channels);
-			harness.subscribeCalls.push({ name: args.name, subscriberId, channel: args.channel });
-			return subscriberId;
-		}
-		if (command === 'unsubscribe_state' && args.name && args.subscriberId) {
-			harness.unsubscribeCalls.push({ name: args.name, subscriberId: args.subscriberId });
-			return harness.channels.get(args.name)?.delete(args.subscriberId) ?? false;
-		}
-		if (command === 'update_state' && args.state) {
-			const payload = {
-				name: args.state.name,
-				value: structuredClone(args.state.value),
-				subscriberId: args.state.subscriberId
-			};
-			harness.updateCalls.push(payload);
-			if (harness.updateHandler) {
-				return harness.updateHandler(payload);
-			}
-			harness.emit(payload.name, payload.value, payload.subscriberId);
-			return true;
-		}
-		throw new Error(`Unexpected command ${command}`);
+	Channel: MockChannel,
+	invoke: async (command: string, args: Record<string, unknown>) => {
+		const result = await harness.mock!.invoke(command, args);
+		if (result === undefined) throw new Error(`Unexpected command ${command}`);
+		return result;
 	}
 }));
 
@@ -95,19 +33,24 @@ async function flushEffects() {
 }
 
 describe('shared synced stores', () => {
-	beforeEach(() => {
+	beforeEach(async () => {
+		if (harness.mock) {
+			const { closeAllSyncedStates } = await import('tauri-svelte-synced-store');
+			await closeAllSyncedStates();
+		}
 		vi.resetModules();
-		harness.reset();
+		harness.mock = createSyncedStoreMock();
+		harness.capturedErrors = [];
 	});
 
-	it('subscribes authState and channelCache once with typed defaults and unsubscribes on close', async () => {
+	it('subscribes authState and channelCache once in delta mode and unsubscribes on release', async () => {
 		const { authState, DEFAULT_AUTH_STATE } = await import('$lib/stores/auth.svelte');
 		const { channelCache, DEFAULT_CHANNEL_CACHE } =
 			await import('$lib/stores/channel-cache.svelte');
 
-		expect(harness.subscribeCalls.map((call) => call.name)).toEqual([
-			'auth_state',
-			'channel_cache'
+		expect(harness.mock!.subscribeCalls.map((call) => [call.name, call.mode])).toEqual([
+			['auth_state', 'delta'],
+			['channel_cache', 'delta']
 		]);
 		expect(authState.ready).toBe(false);
 		expect(authState.obj).toEqual(DEFAULT_AUTH_STATE);
@@ -150,8 +93,8 @@ describe('shared synced stores', () => {
 			}
 		};
 
-		harness.emit('auth_state', nextAuth);
-		harness.emit('channel_cache', nextCache);
+		harness.mock!.emitSnapshot('auth_state', nextAuth);
+		harness.mock!.emitSnapshot('channel_cache', nextCache);
 		await Promise.all([authState.initialized, channelCache.initialized]);
 
 		expect(authState.ready).toBe(true);
@@ -159,8 +102,14 @@ describe('shared synced stores', () => {
 		expect(channelCache.ready).toBe(true);
 		expect(channelCache.obj).toEqual(nextCache);
 
-		await Promise.all([authState.close(), channelCache.close()]);
-		expect(harness.unsubscribeCalls).toEqual([
+		// Delta updates mutate channelCache in-place.
+		harness.mock!.emitDelta('channel_cache', [
+			{ op: 'replace', path: '/providers/twitch/channels/maya/is_live', value: false }
+		]);
+		expect(channelCache.obj.providers.twitch.channels.maya.is_live).toBe(false);
+
+		await Promise.all([authState.release(), channelCache.release()]);
+		expect(harness.mock!.unsubscribeCalls).toEqual([
 			{ name: 'auth_state', subscriberId: 'sub-1' },
 			{ name: 'channel_cache', subscriberId: 'sub-2' }
 		]);
@@ -169,7 +118,7 @@ describe('shared synced stores', () => {
 
 	it('captures initial subscription rejections via appErrors without unhandled rejections', async () => {
 		const syncError = { code: 'unknownKey', message: 'missing store key' };
-		harness.subscribeError = syncError;
+		harness.mock!.subscribeError = syncError;
 
 		const { authState } = await import('$lib/stores/auth.svelte');
 		const { channelCache } = await import('$lib/stores/channel-cache.svelte');
@@ -190,12 +139,12 @@ describe('shared synced stores', () => {
 		]);
 	});
 
-	it('saves settings without self-echo, rolls back appSettings.obj on failure, and preserves newer external snapshots', async () => {
+	it('saves settings via delta, retries once on non-overlapping stale, adopts backend on conflict, and rolls back race-safely on error', async () => {
 		const { appSettings, settingsState, updateAppSettings } =
 			await import('$lib/stores/settings.svelte');
 
 		const initial = structuredClone(DEFAULT_APP_SETTINGS);
-		harness.emit('app_settings', initial);
+		harness.mock!.emitSnapshot('app_settings', initial);
 		await appSettings.initialized;
 		await flushEffects();
 
@@ -203,47 +152,75 @@ describe('shared synced stores', () => {
 		expect(await updateAppSettings({ appearance: { theme: 'light' } })).toBe(true);
 		await flushEffects();
 
-		expect(harness.updateCalls).toHaveLength(1);
-		expect(harness.updateCalls[0].subscriberId).toBe('sub-1');
+		expect(harness.mock!.updateCalls).toHaveLength(1);
+		expect(harness.mock!.updateCalls[0].subscriberId).toBe('sub-1');
+		expect(harness.mock!.updateCalls[0].payload.kind).toBe('delta');
 		expect(settingsState).toMatchObject({ saving: false, result: 'saved' });
 		expect(settingsState.value.appearance.theme).toBe('light');
 		expect(appSettings.obj.appearance.theme).toBe('light');
 
-		// Rejection rolls back both settingsState.value and appSettings.obj when no external snapshot intervened.
-		harness.updateHandler = async () => {
+		// Non-overlapping stale merges remote edit and succeeds on automatic single retry.
+		const remoteNonOverlap: AppSettings = JSON.parse(JSON.stringify(settingsState.value));
+		remoteNonOverlap.chat.message_limit = 650;
+		let attempts = 0;
+		harness.mock!.updateHandler = (_update, helpers) => {
+			attempts += 1;
+			if (attempts === 1) return helpers.stale(remoteNonOverlap);
+			return helpers.commit();
+		};
+		expect(await updateAppSettings({ chat: { show_badges: false } })).toBe(true);
+		await flushEffects();
+		expect(attempts).toBe(2);
+		expect(settingsState.value.chat.show_badges).toBe(false);
+		expect(settingsState.value.chat.message_limit).toBe(650);
+		expect(appSettings.obj.chat.message_limit).toBe(650);
+
+		// Overlapping stale triggers backend-wins conflict and reports error without clobbering remote value.
+		const remoteConflict: AppSettings = JSON.parse(JSON.stringify(settingsState.value));
+		remoteConflict.appearance.theme = 'system';
+		harness.mock!.updateHandler = (_update, helpers) => helpers.stale(remoteConflict);
+		expect(await updateAppSettings({ appearance: { theme: 'dark' } })).toBe(false);
+		await flushEffects();
+		expect(settingsState).toMatchObject({ saving: false, result: 'error' });
+		expect(settingsState.value.appearance.theme).toBe('system');
+		expect(appSettings.obj.appearance.theme).toBe('system');
+
+		// Hard SyncError rejection rolls back both settingsState.value and appSettings.obj when no external update intervened.
+		harness.mock!.updateHandler = async () => {
 			throw { code: 'persistenceFailed', message: 'disk full' };
 		};
 		expect(await updateAppSettings({ appearance: { theme: 'dark' } })).toBe(false);
 		await flushEffects();
 		expect(settingsState).toMatchObject({ saving: false, result: 'error' });
-		expect(settingsState.value.appearance.theme).toBe('light');
-		expect(appSettings.obj.appearance.theme).toBe('light');
+		expect(settingsState.value.appearance.theme).toBe('system');
+		expect(appSettings.obj.appearance.theme).toBe('system');
 
 		// A newer external snapshot arriving while a failing save is in flight is not overwritten on rollback.
-		let finishSave!: (saved: boolean) => void;
-		harness.updateHandler = () =>
-			new Promise<boolean>((resolve) => {
-				finishSave = resolve;
+		let rejectSave!: (error: unknown) => void;
+		harness.mock!.updateHandler = () =>
+			new Promise((_resolve, reject) => {
+				rejectSave = reject;
 			});
-		const failing = updateAppSettings({ chat: { show_badges: false } });
+		const failing = updateAppSettings({ chat: { show_badges: true } });
 		await flushEffects();
 
-		const external: AppSettings = structuredClone(initial);
-		external.appearance.theme = 'light';
-		external.chat.show_badges = true;
+		const external: AppSettings = JSON.parse(JSON.stringify(settingsState.value));
+		external.chat.show_badges = false;
 		external.chat.message_limit = 777;
-		harness.emit('app_settings', external);
+		harness.mock!.emitSnapshot('app_settings', external);
 		await flushEffects();
 
-		finishSave(false);
+		rejectSave({ code: 'persistenceFailed', message: 'disk full' });
 		expect(await failing).toBe(false);
 		await flushEffects();
 
 		expect(appSettings.obj.chat.message_limit).toBe(777);
 		expect(settingsState.value.chat.message_limit).toBe(777);
-		expect(settingsState.value.chat.show_badges).toBe(true);
+		expect(settingsState.value.chat.show_badges).toBe(false);
 
-		await appSettings.close();
-		expect(harness.unsubscribeCalls).toEqual([{ name: 'app_settings', subscriberId: 'sub-1' }]);
+		await appSettings.release();
+		expect(harness.mock!.unsubscribeCalls).toEqual([
+			{ name: 'app_settings', subscriberId: 'sub-1' }
+		]);
 	});
 });

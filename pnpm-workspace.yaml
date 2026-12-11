@@ -3,7 +3,7 @@ packages:
 
 allowBuilds:
   esbuild: true
-  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/46257711944c076154069f9107f6a79df9fc38b9: true
+  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/5108ee753a3c85814882cb43574285fb105196e9: true
 
 minimumReleaseAgeExclude:
   - '@sveltejs/vite-plugin-svelte@7.3.2'

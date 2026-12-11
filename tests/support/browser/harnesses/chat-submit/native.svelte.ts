@@ -53,11 +53,19 @@ export const native: any = (window.chatNative = {
 	}
 });
 
+const sharedStores = new Map<string, SyncedState>();
+
 export class SyncedState {
+	readonly name: string;
+	readonly mode = 'delta' as const;
+	readonly conflictPolicy = 'backend-wins' as const;
 	obj: any = $state({});
-	ready = true;
+	ready = $state(true);
+	revision: number | undefined = $state(1);
 	initialized = Promise.resolve();
+	released = false;
 	constructor(key: string, fallback: any) {
+		this.name = key;
 		this.obj = structuredClone(
 			key === 'auth_state'
 				? { phase: 'authorized', token: { user_id: '2', login: 'jerod', profile_image_url: '' } }
@@ -65,11 +73,34 @@ export class SyncedState {
 		);
 	}
 	async sync() {
-		return true;
+		this.revision = (this.revision ?? 0) + 1;
+		return { status: 'synced' as const, revision: this.revision };
+	}
+	resync() {
+		return Promise.resolve();
 	}
 	close() {
 		return Promise.resolve();
 	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedState(key: string, fallback?: any) {
+	let store = sharedStores.get(key);
+	if (!store) {
+		store = new SyncedState(key, fallback);
+		sharedStores.set(key, store);
+	}
+	return store;
+}
+
+export const useSyncedState = acquireSyncedState;
+
+export async function closeAllSyncedStates() {
+	sharedStores.clear();
 }
 
 export const commands = {

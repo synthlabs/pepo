@@ -19,11 +19,19 @@ export const native: any = (window.networkFixture = {
 	snapshots: 0
 });
 window.__TAURI_INTERNALS__ = {};
+const sharedStores = new Map<string, SyncedState>();
+
 export class SyncedState {
+	readonly name: string;
+	readonly mode = 'delta' as const;
+	readonly conflictPolicy = 'backend-wins' as const;
 	obj: any = $state({});
 	ready = $state(true);
+	revision: number | undefined = $state(1);
 	initialized = Promise.resolve();
+	released = false;
 	constructor(key: string, fallback: any) {
+		this.name = key;
 		this.obj =
 			key === 'auth_state'
 				? {
@@ -57,11 +65,34 @@ export class SyncedState {
 					: structuredClone(fallback ?? {});
 	}
 	async sync() {
-		return true;
+		this.revision = (this.revision ?? 0) + 1;
+		return { status: 'synced' as const, revision: this.revision };
+	}
+	resync() {
+		return Promise.resolve();
 	}
 	close() {
 		return Promise.resolve();
 	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedState(key: string, fallback?: any) {
+	let store = sharedStores.get(key);
+	if (!store) {
+		store = new SyncedState(key, fallback);
+		sharedStores.set(key, store);
+	}
+	return store;
+}
+
+export const useSyncedState = acquireSyncedState;
+
+export async function closeAllSyncedStates() {
+	sharedStores.clear();
 }
 export const commands = {
 	getNetworkStatus: () => {

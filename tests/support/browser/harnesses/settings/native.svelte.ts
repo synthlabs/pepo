@@ -70,11 +70,20 @@ export const appErrors = {
 	capture: (...args: unknown[]) => native.errors.push(args)
 };
 
+const sharedStores = new Map<string, SyncedState>();
+
 export class SyncedState {
+	readonly name: string;
+	readonly mode = 'delta' as const;
+	readonly conflictPolicy = 'backend-wins' as const;
 	obj: any = $state({});
 	ready = $state(false);
+	revision: number | undefined = $state(undefined);
 	initialized: Promise<void>;
+	released = false;
+	private committed: any;
 	constructor(key: string, fallback: any) {
+		this.name = key;
 		let value = structuredClone(fallback ?? {});
 		if (key === 'auth_state') {
 			value = {
@@ -114,11 +123,14 @@ export class SyncedState {
 			if (params.has('theme')) value.appearance.theme = params.get('theme');
 			native.states[key] = this;
 		}
+		this.committed = structuredClone(value);
 		this.obj = value;
 		this.initialized = new Promise((resolveInit) =>
 			setTimeout(
 				() => {
+					this.committed = structuredClone(value);
 					this.obj = structuredClone(value);
+					this.revision = 1;
 					this.ready = true;
 					resolveInit();
 				},
@@ -140,14 +152,42 @@ export class SyncedState {
 			await new Promise((resolveDelay) => setTimeout(resolveDelay, native.delay));
 		}
 		if (reject) throw new Error('Simulated native failure');
-		if (fail) return false;
+		if (fail) {
+			this.obj = structuredClone(this.committed);
+			this.revision = (this.revision ?? 0) + 1;
+			return { status: 'conflict' as const, revision: this.revision, paths: ['/'] };
+		}
 		localStorage.setItem('settings-check', JSON.stringify(value));
+		this.committed = structuredClone(value);
 		this.obj = structuredClone(value);
-		return true;
+		this.revision = (this.revision ?? 0) + 1;
+		return { status: 'synced' as const, revision: this.revision };
+	}
+	resync() {
+		return Promise.resolve();
 	}
 	close() {
 		return Promise.resolve();
 	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedState(key: string, fallback?: any) {
+	let store = sharedStores.get(key);
+	if (!store) {
+		store = new SyncedState(key, fallback);
+		sharedStores.set(key, store);
+	}
+	return store;
+}
+
+export const useSyncedState = acquireSyncedState;
+
+export async function closeAllSyncedStates() {
+	sharedStores.clear();
 }
 
 export const commands = {

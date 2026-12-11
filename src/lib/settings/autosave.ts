@@ -38,6 +38,14 @@ export function applySettingsUpdate(settings: AppSettings, update: SettingsUpdat
 	return applySettingsPatch(settings, typeof update === 'function' ? update(settings) : update);
 }
 
+export interface SettingsSyncOutcome {
+	saved: boolean;
+	revision?: number;
+	confirmed?: AppSettings;
+}
+
+export type SettingsSyncResult = boolean | SettingsSyncOutcome;
+
 interface PendingSave {
 	update: SettingsUpdate;
 	kind: SettingsSaveKind;
@@ -46,23 +54,22 @@ interface PendingSave {
 
 export class SettingsAutosave {
 	private confirmed: AppSettings | undefined;
+	private revision: number | undefined;
 	private pending: PendingSave[] = [];
 	private processing = false;
 	private result: SettingsSaveResult = 'idle';
 	private saveKind: SettingsSaveKind = 'edit';
 	private saveSequence = 0;
-	// Echoes have no revision; remember our snapshots even after their requests settle.
-	private sentSnapshots = new Set<string>();
 
 	constructor(
-		private sync: (settings: AppSettings) => Promise<boolean>,
+		private sync: (settings: AppSettings) => Promise<SettingsSyncResult>,
 		private publish: (snapshot: SettingsSnapshot) => void
 	) {}
 
-	receive(settings: AppSettings): void {
-		const value = normalizeAppSettings(settings);
-		if (this.sentSnapshots.has(JSON.stringify(value))) return;
-		this.confirmed = structuredClone(value);
+	receive(settings: AppSettings, revision?: number): void {
+		if (revision !== undefined && this.revision !== undefined && revision <= this.revision) return;
+		if (revision !== undefined) this.revision = revision;
+		this.confirmed = structuredClone(normalizeAppSettings(settings));
 		this.emit();
 	}
 
@@ -103,14 +110,22 @@ export class SettingsAutosave {
 		while (this.pending.length > 0) {
 			const save = this.pending[0];
 			const outgoing = applySettingsUpdate(this.confirmed, save.update);
-			this.sentSnapshots.add(JSON.stringify(outgoing));
-			let saved: boolean;
+			let outcome: SettingsSyncOutcome;
 			try {
-				saved = (await this.sync(structuredClone(outgoing))) === true;
+				const raw = await this.sync(structuredClone(outgoing));
+				outcome = typeof raw === 'boolean' ? { saved: raw } : raw;
 			} catch {
-				saved = false;
+				outcome = { saved: false };
 			}
-			if (saved) this.confirmed = applySettingsUpdate(this.confirmed, save.update);
+			const saved = outcome.saved === true;
+			if (outcome.revision !== undefined) {
+				this.revision = Math.max(this.revision ?? -1, outcome.revision);
+			}
+			if (outcome.confirmed) {
+				this.confirmed = structuredClone(normalizeAppSettings(outcome.confirmed));
+			} else if (saved) {
+				this.confirmed = applySettingsUpdate(this.confirmed, save.update);
+			}
 			this.result = saved ? 'saved' : 'error';
 			this.saveKind = save.kind;
 			this.saveSequence += 1;

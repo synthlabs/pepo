@@ -1,18 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-import { SettingsAutosave, type SettingsSnapshot } from '$lib/settings/autosave';
+import {
+	SettingsAutosave,
+	type SettingsSnapshot,
+	type SettingsSyncResult
+} from '$lib/settings/autosave';
 
 function fixture() {
 	const requests: {
 		value: AppSettings;
-		resolve: (saved: boolean) => void;
+		resolve: (result: SettingsSyncResult) => void;
 		reject: (error: Error) => void;
 	}[] = [];
 	let state: SettingsSnapshot | undefined;
 	const sync = vi.fn(
 		(value: AppSettings) =>
-			new Promise<boolean>((resolve, reject) => requests.push({ value, resolve, reject }))
+			new Promise<SettingsSyncResult>((resolve, reject) =>
+				requests.push({ value, resolve, reject })
+			)
 	);
 	const writer = new SettingsAutosave(sync, (snapshot) => {
 		state = snapshot;
@@ -24,8 +30,8 @@ function fixture() {
 		get state() {
 			return state!;
 		},
-		initialize() {
-			writer.receive(structuredClone(DEFAULT_APP_SETTINGS));
+		initialize(revision = 1) {
+			writer.receive(structuredClone(DEFAULT_APP_SETTINGS), revision);
 		}
 	};
 }
@@ -62,39 +68,43 @@ describe('settings autosave', () => {
 		expect(test.sync).not.toHaveBeenCalled();
 	});
 
-	it('serializes edits, overlays pending values, and ignores stale echoes before and after acknowledgement', async () => {
+	it('serializes edits, overlays pending values, and ignores stale revisions before and after acknowledgement', async () => {
 		const test = fixture();
-		test.initialize();
+		test.initialize(1);
 		const theme = test.writer.update({ appearance: { theme: 'light' } });
 		const history = test.writer.update({ chat: { message_limit: 900 } });
 		expect(test.requests).toHaveLength(1);
 		expect(test.state.value.appearance.theme).toBe('light');
 		expect(test.state.value.chat.message_limit).toBe(900);
-		test.writer.receive(test.requests[0].value);
+		test.writer.receive(test.requests[0].value, 1);
 		expect(test.state.value.chat.message_limit).toBe(900);
-		test.requests[0].resolve(true);
+		test.requests[0].resolve({ saved: true, revision: 2 });
 		await theme;
 		expect(test.requests).toHaveLength(2);
 		expect(test.requests[1].value.appearance.theme).toBe('light');
 		expect(test.requests[1].value.chat.message_limit).toBe(900);
-		test.requests[1].resolve(true);
+		test.requests[1].resolve({ saved: true, revision: 3 });
 		await history;
-		test.writer.receive(test.requests[0].value);
+		// Stale revision <= 3 is ignored deterministically.
+		test.writer.receive(test.requests[0].value, 2);
 		expect(test.state.value.chat.message_limit).toBe(900);
+		// A genuinely newer revision > 3 is accepted even if it matches a previously sent snapshot.
+		test.writer.receive(test.requests[0].value, 4);
+		expect(test.state.value.chat.message_limit).toBe(DEFAULT_APP_SETTINGS.chat.message_limit);
 		expect(test.state.saving).toBe(false);
 		expect(test.state.result).toBe('saved');
 	});
 
 	it.each(['false', 'rejection'])(
-		'restores an unsuccessful edit on %s and ignores its late echo',
+		'restores an unsuccessful edit on %s and ignores its stale revision echo',
 		async (failure) => {
 			const test = fixture();
-			test.initialize();
+			test.initialize(2);
 			const saved = test.writer.update({ appearance: { theme: 'light' } });
-			if (failure === 'false') test.requests[0].resolve(false);
+			if (failure === 'false') test.requests[0].resolve({ saved: false, revision: 2 });
 			else test.requests[0].reject(new Error('Native save failed'));
 			expect(await saved).toBe(false);
-			test.writer.receive(test.requests[0].value);
+			test.writer.receive(test.requests[0].value, 2);
 			expect(test.state.value.appearance.theme).toBe('dark');
 			expect(test.state.result).toBe('error');
 			expect(test.state.saving).toBe(false);

@@ -3,59 +3,52 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, MentionNotificationStatus } from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 
-type SyncSnapshot = { kind: 'snapshot'; value: AppSettings };
-type MockChannelSink = { onmessage: (message: SyncSnapshot) => void };
+import type { DeliveryMode, StateUpdatePayload } from 'tauri-svelte-synced-store';
+import { createSyncedStoreMock, MockChannel } from '../../../support/unit/synced-store-mock';
 
 const native = vi.hoisted(() => ({
-	nextSubscriberId: 1,
-	channels: new Map<string, Map<string, MockChannelSink>>(),
+	mock: null as ReturnType<typeof createSyncedStoreMock> | null,
 	writes: [] as AppSettings[],
 	save: undefined as ((value: AppSettings, subscriberId?: string) => Promise<boolean>) | undefined,
 	mentionPermission: vi.fn<(confirm: boolean) => Promise<MentionNotificationStatus>>(),
 	openNotificationSettings: vi.fn(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
-		for (const [id, channel] of this.channels.get('app_settings') ?? []) {
-			if (excludeSubscriberId && id === excludeSubscriberId) continue;
-			channel.onmessage({ kind: 'snapshot', value: structuredClone(value) });
-		}
+		this.mock!.emitSnapshot('app_settings', value, excludeSubscriberId);
 	}
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
-	Channel: class MockChannel<T = SyncSnapshot> {
-		onmessage: (message: T) => void;
-		constructor(onmessage?: (message: T) => void) {
-			this.onmessage = onmessage ?? (() => {});
-		}
-	},
+	Channel: MockChannel,
 	invoke: async (
 		command: string,
 		args: {
 			name?: string;
 			subscriberId?: string;
-			channel?: MockChannelSink;
+			mode?: DeliveryMode;
+			channel?: MockChannel;
 			sendConfirmation?: boolean;
-			state?: { value: AppSettings; subscriberId?: string };
+			state?: StateUpdatePayload<AppSettings>;
 		}
 	) => {
-		if (command === 'subscribe_state' && args.name && args.channel) {
-			const channels = native.channels.get(args.name) ?? new Map<string, MockChannelSink>();
-			const id = `sub-${native.nextSubscriberId++}`;
-			channels.set(id, args.channel);
-			native.channels.set(args.name, channels);
-			return id;
-		}
-		if (command === 'unsubscribe_state' && args.name && args.subscriberId) {
-			return native.channels.get(args.name)?.delete(args.subscriberId) ?? false;
+		if (!native.mock) {
+			native.mock = createSyncedStoreMock();
+			native.mock.updateHandler = async (update, helpers) => {
+				const value = structuredClone(update.value as AppSettings);
+				native.writes.push(value);
+				const ok = await native.save!(value, update.subscriberId);
+				if (!ok) {
+					throw { code: 'persistenceFailed', message: 'save failed' };
+				}
+				return helpers.commit(value);
+			};
 		}
 		if (command === 'mention_notification_permission') {
 			return native.mentionPermission(args.sendConfirmation === true);
 		}
 		if (command === 'open_mention_notification_settings') return native.openNotificationSettings();
-		if (command !== 'update_state' || !args.state) throw new Error(`Unexpected command ${command}`);
-		const value = structuredClone(args.state.value);
-		native.writes.push(value);
-		return native.save!(value, args.state.subscriberId);
+		const result = await native.mock.invoke(command, args);
+		if (result === undefined) throw new Error(`Unexpected command ${command}`);
+		return result;
 	}
 }));
 

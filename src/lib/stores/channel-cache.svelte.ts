@@ -1,4 +1,4 @@
-import { SyncedState } from 'tauri-svelte-synced-store';
+import { acquireSyncedState } from 'tauri-svelte-synced-store';
 import type { ChannelCache } from '$lib/bindings';
 import { appErrors } from '$lib/errors/controller';
 
@@ -6,9 +6,10 @@ export const DEFAULT_CHANNEL_CACHE: ChannelCache = {
 	providers: {}
 };
 
-export const channelCache = new SyncedState<ChannelCache>(
+export const channelCache = acquireSyncedState<ChannelCache>(
 	'channel_cache',
-	structuredClone(DEFAULT_CHANNEL_CACHE)
+	structuredClone(DEFAULT_CHANNEL_CACHE),
+	{ mode: 'delta' }
 );
 
 void channelCache.initialized.catch((error) => {
@@ -16,8 +17,4 @@ void channelCache.initialized.catch((error) => {
 		source: 'synced-store.channel_cache',
 		title: 'Could not sync channel cache'
 	});
-});
-
-import.meta.hot?.dispose(() => {
-	void channelCache.close();
 });

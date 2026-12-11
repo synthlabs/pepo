@@ -208,7 +208,7 @@ importers:
         version: 2.5.1
       tauri-svelte-synced-store:
         specifier: github:synthlabs/tauri-svelte-synced-store
-        version: https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/46257711944c076154069f9107f6a79df9fc38b9(@tauri-apps/api@2.13.0)(svelte@5.59.2(@typescript-eslint/types@8.74.0))
+        version: https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/5108ee753a3c85814882cb43574285fb105196e9(@tauri-apps/api@2.13.0)(svelte@5.59.2(@typescript-eslint/types@8.74.0))
     devDependencies:
       '@eslint/compat':
         specifier: ^2.1.1
@@ -1699,8 +1699,8 @@ packages:
     resolution: {integrity: sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A==}
     engines: {node: '>=6'}
 
-  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/46257711944c076154069f9107f6a79df9fc38b9:
-    resolution: {gitHosted: true, integrity: sha512-b/BgPtkaMFwwbXRRXqBngoLVIbr1hZTU8TrpbP3uzq8QztlBeivD3EmvKWP5r3h4amh6F/UgLDI2/kmEBuNR3g==, tarball: https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/46257711944c076154069f9107f6a79df9fc38b9}
+  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/5108ee753a3c85814882cb43574285fb105196e9:
+    resolution: {gitHosted: true, integrity: sha512-Wgpt7Rfaz7CX5+xjeIMr+tlEIlGrfh0WrN2Vp1Jsd2ImvU5ekJNjeNHSzdEHIlTVTd3G2S8cWhlqhqFLTbP8zA==, tarball: https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/5108ee753a3c85814882cb43574285fb105196e9}
     version: 0.1.0
     peerDependencies:
       '@tauri-apps/api': ^2.12.0
@@ -3139,7 +3139,7 @@ snapshots:
 
   tapable@2.3.3: {}
 
-  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/46257711944c076154069f9107f6a79df9fc38b9(@tauri-apps/api@2.13.0)(svelte@5.59.2(@typescript-eslint/types@8.74.0)):
+  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/5108ee753a3c85814882cb43574285fb105196e9(@tauri-apps/api@2.13.0)(svelte@5.59.2(@typescript-eslint/types@8.74.0)):
     dependencies:
       '@tauri-apps/api': 2.13.0
       svelte: 5.59.2(@typescript-eslint/types@8.74.0)

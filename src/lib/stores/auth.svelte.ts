@@ -1,4 +1,4 @@
-import { SyncedState } from 'tauri-svelte-synced-store';
+import { acquireSyncedState } from 'tauri-svelte-synced-store';
 import type { AuthState } from '$lib/bindings';
 import { appErrors } from '$lib/errors/controller';
 
@@ -9,9 +9,10 @@ export const DEFAULT_AUTH_STATE: AuthState = {
 	token: null
 };
 
-export const authState = new SyncedState<AuthState>(
+export const authState = acquireSyncedState<AuthState>(
 	'auth_state',
-	structuredClone(DEFAULT_AUTH_STATE)
+	structuredClone(DEFAULT_AUTH_STATE),
+	{ mode: 'delta' }
 );
 
 void authState.initialized.catch((error) => {
@@ -19,8 +20,4 @@ void authState.initialized.catch((error) => {
 		source: 'synced-store.auth_state',
 		title: 'Could not sync authentication state'
 	});
-});
-
-import.meta.hot?.dispose(() => {
-	void authState.close();
 });

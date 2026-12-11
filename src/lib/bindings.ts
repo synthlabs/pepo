@@ -18,9 +18,10 @@ export const commands = {
 	cancelLogin: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_login", undefined, options)),
 	logout: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("logout", undefined, options)),
 	sendChatMessage: (provider: string, broadcasterId: string, message: string, diagnostics: ChatSendDiagnostics | null, options?: InvokeOptions) => typedError<null, ChatSendError>(__TAURI_INVOKE("send_chat_message", { provider, broadcasterId, message, diagnostics }, options)),
-	subscribeState: (name: string, channel: Channel<SyncMessage>, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel }, options)),
+	subscribeState: (name: string, channel: Channel<SyncMessage>, mode: DeliveryMode | null, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel, mode }, options)),
 	unsubscribeState: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_state", { name, subscriberId }, options)),
-	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
+	snapshotState: (name: string, subscriberId: string | null, options?: InvokeOptions) => typedError<StateSnapshot, SyncError>(__TAURI_INVOKE("snapshot_state", { name, subscriberId }, options)),
+	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<UpdateOutcome, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
 	mentionNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<MentionNotificationStatus, string>(__TAURI_INVOKE("mention_notification_permission", { sendConfirmation }, options)),
 	openMentionNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_mention_notification_settings", undefined, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
@@ -321,6 +322,9 @@ export type CheerFragment = {
 	text: string,
 };
 
+/**  Controls whether updates are sent as adaptive deltas or full snapshots. */
+export type DeliveryMode = "delta" | "snapshot";
+
 export type DiagnosticsSettings = {
 	capture_window_errors: boolean,
 };
@@ -427,6 +431,9 @@ export type FeedFrame = {
 
 export type Fragment = ({ Text: TextFragment }) & { Cheer?: never; Emote?: never; Mention?: never } | ({ Emote: EmoteFragment }) & { Cheer?: never; Mention?: never; Text?: never } | ({ Cheer: CheerFragment }) & { Emote?: never; Mention?: never; Text?: never } | ({ Mention: MentionFragment }) & { Cheer?: never; Emote?: never; Text?: never };
 
+/**  RFC 6902 JSON Patch operation using RFC 6901 JSON Pointer paths. */
+export type JsonPatchOp = { op: "add"; path: string; value: JsonValue } | { op: "remove"; path: string } | { op: "replace"; path: string; value: JsonValue };
+
 /**
  *  Specta-exportable JSON value type for `Typescript::default()`.
  *
@@ -532,10 +539,17 @@ export type ProviderSettings = {
 	stale_metadata_fallback: boolean,
 };
 
+/**  Revisioned full state snapshot returned by `snapshot_state` and stale `update_state` outcomes. */
+export type StateSnapshot = {
+	revision: number | null,
+	value: JsonValue,
+};
+
 /**  Payload sent by the frontend `update_state` command. */
 export type StateUpdate = {
 	name: string,
-	value: JsonValue,
+	baseRevision: number | null,
+	payload: UpdatePayload,
 	subscriberId?: string | null,
 };
 
@@ -568,10 +582,10 @@ export type Stream = {
 };
 
 /**  Structured error returned by sync commands and fallible `StateSyncer` methods. */
-export type SyncError = { code: "unknownKey"; message: string } | { code: "typeMismatch"; message: string } | { code: "invalidValue"; message: string } | { code: "serializeFailed"; message: string } | { code: "channelSendFailed"; message: string } | { code: "persistenceFailed"; message: string };
+export type SyncError = { code: "unknownKey"; message: string } | { code: "typeMismatch"; message: string } | { code: "invalidPatch"; message: string } | { code: "invalidValue"; message: string } | { code: "serializeFailed"; message: string } | { code: "channelSendFailed"; message: string } | { code: "persistenceFailed"; message: string };
 
 /**  Message streamed from Rust to a subscribed frontend `SyncedState` over a Tauri `Channel`. */
-export type SyncMessage = { kind: "snapshot"; value: JsonValue };
+export type SyncMessage = { kind: "snapshot"; revision: number | null; value: JsonValue } | { kind: "delta"; baseRevision: number | null; revision: number | null; patch: JsonPatchOp[] };
 
 export type SystemMessage = {
 	index: number,
@@ -615,6 +629,12 @@ export type TranslationSettings = {
 	queue_capacity: number,
 	max_in_flight: number,
 };
+
+/**  Structured outcome returned by `update_state` and `StateSyncer::update_from_frontend`. */
+export type UpdateOutcome = { status: "synced"; revision: number | null; canonical?: JsonValue | null } | { status: "unchanged"; revision: number | null } | { status: "stale"; snapshot: StateSnapshot };
+
+/**  Update payload submitted by the frontend `update_state` command. */
+export type UpdatePayload = { kind: "full"; value: JsonValue } | { kind: "delta"; patch: JsonPatchOp[] };
 
 export type UserCardChrome = "compact" | "native";
 

@@ -63,10 +63,15 @@ fn update_state(
     state: tauri_svelte_synced_store::StateUpdate,
     app_handle: AppHandle,
     state_syncer: State<'_, StateSyncer>,
-) -> Result<bool, tauri_svelte_synced_store::SyncError> {
+) -> Result<tauri_svelte_synced_store::UpdateOutcome, tauri_svelte_synced_store::SyncError> {
     let is_app_settings = state.name == APP_SETTINGS_KEY;
-    state_syncer.update_from_frontend(state)?;
-    if is_app_settings {
+    let outcome = state_syncer.update_from_frontend(state)?;
+    if is_app_settings
+        && matches!(
+            outcome,
+            tauri_svelte_synced_store::UpdateOutcome::Synced { .. }
+        )
+    {
         let settings = app_settings(&state_syncer);
         app_handle.state::<DesktopNotifications>().update(
             settings.chat.desktop_mention_notifications,
@@ -79,7 +84,7 @@ fn update_state(
             }
         }
     }
-    Ok(true)
+    Ok(outcome)
 }
 
 fn app_settings(state_syncer: &StateSyncer) -> AppSettings {
@@ -192,6 +197,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             send_chat_message,
             tauri_svelte_synced_store::commands::subscribe_state,
             tauri_svelte_synced_store::commands::unsubscribe_state,
+            tauri_svelte_synced_store::commands::snapshot_state,
             update_state,
             desktop_notifications::mention_notification_permission,
             desktop_notifications::open_mention_notification_settings,
@@ -951,6 +957,7 @@ mod tests {
 
         assert!(generated.contains("\"subscribe_state\""));
         assert!(generated.contains("\"unsubscribe_state\""));
+        assert!(generated.contains("\"snapshot_state\""));
         assert!(generated.contains("\"update_state\""));
         assert!(generated.contains("\"cancel_login\""));
         assert!(generated.contains("\"relaunch_after_update\""));
