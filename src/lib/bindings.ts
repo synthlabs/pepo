@@ -385,6 +385,9 @@ export type EmoteProviderPreference = {
 export type EmoteSettings = {
 	providers: EmoteProviderPreference[],
 	autocomplete_enabled: boolean,
+	tab_completion_enabled: boolean,
+	tab_completion_mode: EmoteTabCompletionMode,
+	tab_completion_no_match_behavior: EmoteTabNoMatchBehavior,
 	autocomplete_min_chars: number,
 	search_debounce_ms: number,
 	autocomplete_result_limit: number,
@@ -394,6 +397,10 @@ export type EmoteSettings = {
 	inline_emote_px: number,
 	inline_badge_px: number,
 };
+
+export type EmoteTabCompletionMode = "picker" | "inline";
+
+export type EmoteTabNoMatchBehavior = "move_focus" | "stay_in_input";
 
 export type EngineStatus = {
 	connected: boolean,

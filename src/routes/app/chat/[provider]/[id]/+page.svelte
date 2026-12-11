@@ -17,14 +17,24 @@
 	import EmotePicker from '$lib/components/chat/+emote-picker.svelte';
 	import MentionPicker from '$lib/components/chat/mention-picker.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { parseColonMacro } from '$lib/chat/colon-macro';
+	import {
+		applyEmoteCompletion,
+		parseBareEmoteQuery,
+		parseColonQuery,
+		type EmoteQueryMatch
+	} from '$lib/chat/colon-macro';
+	import { moveFocusRelative } from '$lib/chat/focus-navigation';
 	import {
 		applyMentionCompletion,
 		parseMentionQuery,
 		type MentionQueryMatch
 	} from '$lib/chat/mention-macro';
 	import { openRoomFeed } from '$lib/chat/feed';
-	import { ComposerDiagnostics } from '$lib/chat/send-diagnostics';
+	import {
+		ComposerDiagnostics,
+		type ComposerCompletionSnapshot,
+		type EmoteCompletionMode
+	} from '$lib/chat/send-diagnostics';
 	import { captureChatSendError } from '$lib/chat/send-errors';
 	import { openUserCard } from '$lib/chat/user-card';
 	import { authState } from '$lib/stores/auth.svelte';
@@ -60,14 +70,31 @@
 	let chatSettings = $derived(normalizedAppSettings.chat);
 	let emoteSettings = $derived(normalizedAppSettings.emotes);
 
-	// Emote picker state
+	type EmotePickerSource = 'none' | 'button' | 'colon' | 'tab';
+
+	interface InlineEmoteCycle {
+		originalInput: string;
+		originalCaret: number;
+		rangeStart: number;
+		currentEnd: number;
+		matches: EmoteType[];
+		index: number;
+		previousCompletion: ComposerCompletionSnapshot;
+	}
+
+	// Emote completion & picker state
 	let emotePickerVisible = $state(false);
+	let emotePickerSource = $state<EmotePickerSource>('none');
 	let emoteResults: EmoteType[] = $state([]);
 	let selectedEmoteIndex = $state(0);
-	let pickerOpenedByButton = $state(false);
-	let dismissedQuery = $state('');
+	let activeEmoteMatch = $state<EmoteQueryMatch | null>(null);
+	let dismissedColon = $state<{ start: number; query: string } | null>(null);
 	let emoteSearchQuery = $state('');
+	let lastButtonSearchQuery = '';
 	let searchDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+	let emoteRequestId = 0;
+	let inlineEmoteCycle = $state<InlineEmoteCycle | null>(null);
+	let tabSearchRequestId = 0;
 
 	// Mention autocomplete state
 	let activeMention = $state<MentionQueryMatch | null>(null);
@@ -124,6 +151,9 @@
 		chatInput = '';
 		closeMentionPicker();
 		dismissedMention = null;
+		closeEmotePicker();
+		dismissedColon = null;
+		clearInlineEmoteCycle();
 		try {
 			const result = await commands.sendChatMessage(
 				provider,
@@ -162,78 +192,138 @@
 		}, timeout);
 	};
 
-	let colonMatch = $derived(
-		emoteSettings.autocomplete_enabled
-			? parseColonMacro(chatInput, emoteSettings.autocomplete_min_chars)
-			: null
-	);
-
-	// React to colon match changes
-	$effect(() => {
-		if (pickerOpenedByButton) return;
-		// only run the search if it's not an input that was dismissed by the user
-		if (colonMatch && colonMatch !== dismissedQuery) {
-			clearTimeout(searchDebounceTimer);
-			const query = colonMatch;
-			searchDebounceTimer = setTimeout(async () => {
-				const result = await commands.searchEmotes(
-					query,
-					channelInfo.broadcaster_id,
-					emoteSettings.autocomplete_result_limit
-				);
-				if (result.status === 'ok' && colonMatch === query) {
-					emoteResults = result.data;
-					selectedEmoteIndex = 0;
-					emotePickerVisible = emoteResults.length > 0;
-				}
-			}, emoteSettings.search_debounce_ms);
-		} else if (!colonMatch) {
-			emotePickerVisible = false;
-			emoteResults = [];
-		}
-	});
-
-	// Reset dismissed query when user types past it
-	$effect(() => {
-		if (!colonMatch || (dismissedQuery && !colonMatch.startsWith(dismissedQuery))) {
-			dismissedQuery = '';
-		}
-	});
-
-	// Button-mode search: debounced query into searchEmotes
-	$effect(() => {
-		if (!pickerOpenedByButton) return;
-		const query = emoteSearchQuery;
+	const closeEmotePicker = (clearActive = true) => {
 		clearTimeout(searchDebounceTimer);
+		emoteRequestId += 1;
+		emotePickerVisible = false;
+		emotePickerSource = 'none';
+		emoteResults = [];
+		selectedEmoteIndex = 0;
+		emoteSearchQuery = '';
+		lastButtonSearchQuery = '';
+		if (clearActive) activeEmoteMatch = null;
+	};
+
+	const clearInlineEmoteCycle = () => {
+		tabSearchRequestId += 1;
+		inlineEmoteCycle = null;
+	};
+
+	const restoreChatInputFocus = (caret: number) => {
+		void tick().then(() => {
+			if (destroyed || !chatInputEl) return;
+			chatInputEl.focus();
+			chatInputEl.setSelectionRange(caret, caret);
+		});
+	};
+
+	$effect(() => {
+		if (!emoteSettings.autocomplete_enabled && emotePickerSource === 'colon') {
+			closeEmotePicker();
+			dismissedColon = null;
+		}
+	});
+
+	$effect(() => {
+		if (!emoteSettings.tab_completion_enabled) {
+			if (emotePickerSource === 'tab') closeEmotePicker();
+			clearInlineEmoteCycle();
+		}
+	});
+
+	$effect(() => {
+		if (emoteSettings.tab_completion_mode !== 'picker' && emotePickerSource === 'tab') {
+			closeEmotePicker();
+		}
+		if (emoteSettings.tab_completion_mode !== 'inline' && inlineEmoteCycle) {
+			clearInlineEmoteCycle();
+		}
+	});
+
+	// Button-mode search: debounced query into searchEmotes when query changes
+	$effect(() => {
+		if (emotePickerSource !== 'button') return;
+		const query = emoteSearchQuery;
+		if (query === lastButtonSearchQuery) return;
+		lastButtonSearchQuery = query;
+		clearTimeout(searchDebounceTimer);
+		const requestId = ++emoteRequestId;
 		searchDebounceTimer = setTimeout(async () => {
 			const result = await commands.searchEmotes(
 				query,
 				channelInfo.broadcaster_id,
 				emoteSettings.picker_result_limit
 			);
-			if (result.status === 'ok' && emoteSearchQuery === query && pickerOpenedByButton) {
+			if (
+				!destroyed &&
+				requestId === emoteRequestId &&
+				result.status === 'ok' &&
+				emoteSearchQuery === query &&
+				emotePickerSource === 'button'
+			) {
 				emoteResults = result.data;
 				selectedEmoteIndex = 0;
 			}
 		}, emoteSettings.search_debounce_ms);
 	});
 
+	const scheduleCaretEmoteSearch = (source: 'colon' | 'tab', match: EmoteQueryMatch) => {
+		clearTimeout(searchDebounceTimer);
+		const requestId = ++emoteRequestId;
+		const broadcasterId = channelInfo.broadcaster_id;
+		const limit = emoteSettings.autocomplete_result_limit;
+		searchDebounceTimer = setTimeout(async () => {
+			const result = await commands.searchEmotes(match.query, broadcasterId, limit);
+			if (
+				destroyed ||
+				requestId !== emoteRequestId ||
+				mentionPickerVisible ||
+				(source === 'colon' && !emoteSettings.autocomplete_enabled) ||
+				(source === 'tab' &&
+					(!emoteSettings.tab_completion_enabled ||
+						emoteSettings.tab_completion_mode !== 'picker')) ||
+				activeEmoteMatch?.start !== match.start ||
+				activeEmoteMatch?.end !== match.end ||
+				activeEmoteMatch?.query !== match.query
+			) {
+				return;
+			}
+			if (result.status === 'ok' && result.data.length > 0) {
+				emotePickerSource = source;
+				emoteResults = result.data;
+				selectedEmoteIndex = 0;
+				emotePickerVisible = true;
+			} else {
+				closeEmotePicker();
+			}
+		}, emoteSettings.search_debounce_ms);
+	};
+
 	const insertEmote = (emote: EmoteType, method: 'keyboard' | 'mouse' = 'mouse') => {
-		const mode = !pickerOpenedByButton && colonMatch ? 'colon' : 'picker';
-		const next =
-			!pickerOpenedByButton && colonMatch
-				? chatInput.substring(0, chatInput.lastIndexOf(':')) + emote.name + ' '
-				: chatInput + (chatInput.endsWith(' ') || chatInput === '' ? '' : ' ') + emote.name + ' ';
-		emotePickerVisible = false;
-		pickerOpenedByButton = false;
-		emoteSearchQuery = '';
-		selectedEmoteIndex = 0;
-		if (next.length > MAX_MESSAGE_LENGTH) {
+		const source = emotePickerSource;
+		const match = activeEmoteMatch;
+		const isCaretMatch = (source === 'colon' || source === 'tab') && match !== null;
+		const mode: EmoteCompletionMode =
+			source === 'colon' ? 'colon' : source === 'tab' ? 'tab_picker' : 'picker';
+		const completion = isCaretMatch
+			? applyEmoteCompletion(chatInput, match, emote.name)
+			: {
+					value:
+						chatInput + (chatInput.endsWith(' ') || chatInput === '' ? '' : ' ') + emote.name + ' ',
+					caret: 0
+				};
+		closeEmotePicker();
+		dismissedColon = null;
+		clearInlineEmoteCycle();
+		if (completion.value.length > MAX_MESSAGE_LENGTH) {
 			showMessageError(`Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`);
 			return;
 		}
-		chatInput = next;
-		composerDiagnostics.inserted(emote, mode, method, next);
+		chatInput = completion.value;
+		composerDiagnostics.inserted(emote, mode, method, completion.value);
+		if (isCaretMatch) {
+			restoreChatInputFocus(completion.caret);
+		}
 	};
 
 	const closeMentionPicker = (clearActive = true) => {
@@ -253,92 +343,162 @@
 
 	const handleChatInput = (event: Event) => {
 		const input = event.currentTarget as HTMLInputElement;
+		clearInlineEmoteCycle();
 		composerDiagnostics.inputChanged(input.value);
+
+		const start = input.selectionStart;
+		const end = input.selectionEnd;
+		const caret = start !== null && start === end ? start : null;
+
+		let mentionMatched = false;
 		if (!chatSettings.mention_autocomplete_enabled) {
 			closeMentionPicker();
 			dismissedMention = null;
-			return;
-		}
-		const start = input.selectionStart;
-		const end = input.selectionEnd;
-		const match =
-			start !== null && start === end
-				? parseMentionQuery(input.value, start, MENTION_MIN_CHARS)
-				: null;
-		if (!match) {
-			closeMentionPicker();
-			dismissedMention = null;
-			return;
-		}
-		if (
-			dismissedMention &&
-			(dismissedMention.start !== match.start || !match.query.startsWith(dismissedMention.query))
-		) {
-			dismissedMention = null;
-		}
-		activeMention = match;
-		if (
-			dismissedMention &&
-			dismissedMention.start === match.start &&
-			dismissedMention.query === match.query
-		) {
-			closeMentionPicker(false);
-			return;
-		}
-		if (pickerOpenedByButton) {
-			emotePickerVisible = false;
-			pickerOpenedByButton = false;
-			emoteSearchQuery = '';
-		}
-		const requestId = ++mentionRequestId;
-		const currentProvider = provider;
-		const broadcasterId = channelInfo.broadcaster_id ?? '';
-		const currentUserId = authUserId;
-		const currentUsername = username;
-		void commands
-			.searchMentionUsers(
-				currentProvider,
-				broadcasterId,
-				match.query,
-				currentUserId,
-				currentUsername,
-				MENTION_RESULT_LIMIT
-			)
-			.then((result) => {
+		} else {
+			const match = parseMentionQuery(input.value, caret, MENTION_MIN_CHARS);
+			if (!match) {
+				closeMentionPicker();
+				dismissedMention = null;
+			} else {
+				mentionMatched = true;
 				if (
-					destroyed ||
-					requestId !== mentionRequestId ||
-					!chatSettings.mention_autocomplete_enabled ||
-					activeMention?.start !== match.start ||
-					activeMention?.end !== match.end ||
-					activeMention?.query !== match.query
+					dismissedMention &&
+					(dismissedMention.start !== match.start ||
+						!match.query.startsWith(dismissedMention.query))
 				) {
-					return;
+					dismissedMention = null;
 				}
-				if (result.status === 'ok') {
-					mentionResults = result.data;
-					selectedMentionIndex = 0;
-					mentionPickerVisible = mentionResults.length > 0;
+				activeMention = match;
+				if (
+					dismissedMention &&
+					dismissedMention.start === match.start &&
+					dismissedMention.query === match.query
+				) {
+					closeMentionPicker(false);
 				} else {
-					mentionResults = [];
-					mentionPickerVisible = false;
+					if (emotePickerSource !== 'none') {
+						closeEmotePicker();
+					}
+					const requestId = ++mentionRequestId;
+					const currentProvider = provider;
+					const broadcasterId = channelInfo.broadcaster_id ?? '';
+					const currentUserId = authUserId;
+					const currentUsername = username;
+					void commands
+						.searchMentionUsers(
+							currentProvider,
+							broadcasterId,
+							match.query,
+							currentUserId,
+							currentUsername,
+							MENTION_RESULT_LIMIT
+						)
+						.then((result) => {
+							if (
+								destroyed ||
+								requestId !== mentionRequestId ||
+								!chatSettings.mention_autocomplete_enabled ||
+								activeMention?.start !== match.start ||
+								activeMention?.end !== match.end ||
+								activeMention?.query !== match.query
+							) {
+								return;
+							}
+							if (result.status === 'ok') {
+								mentionResults = result.data;
+								selectedMentionIndex = 0;
+								mentionPickerVisible = mentionResults.length > 0;
+							} else {
+								mentionResults = [];
+								mentionPickerVisible = false;
+							}
+						})
+						.catch((err) => {
+							console.warn('[DEBUG CATCH]', String(err), err?.stack);
+							if (requestId === mentionRequestId && !destroyed) {
+								mentionResults = [];
+								mentionPickerVisible = false;
+							}
+						});
 				}
-			})
-			.catch(() => {
-				if (requestId === mentionRequestId && !destroyed) {
-					mentionResults = [];
-					mentionPickerVisible = false;
-				}
-			});
+			}
+		}
+
+		if (mentionMatched) return;
+		if (emotePickerSource === 'button') return;
+
+		const colonMatch = emoteSettings.autocomplete_enabled
+			? parseColonQuery(input.value, caret, emoteSettings.autocomplete_min_chars)
+			: null;
+
+		if (colonMatch) {
+			if (
+				dismissedColon &&
+				(dismissedColon.start !== colonMatch.start ||
+					!colonMatch.query.startsWith(dismissedColon.query))
+			) {
+				dismissedColon = null;
+			}
+			activeEmoteMatch = colonMatch;
+			if (
+				dismissedColon &&
+				dismissedColon.start === colonMatch.start &&
+				dismissedColon.query === colonMatch.query
+			) {
+				closeEmotePicker(false);
+				return;
+			}
+			scheduleCaretEmoteSearch('colon', colonMatch);
+			return;
+		}
+
+		dismissedColon = null;
+
+		if (emotePickerSource === 'tab') {
+			const bareMatch =
+				emoteSettings.tab_completion_enabled && emoteSettings.tab_completion_mode === 'picker'
+					? parseBareEmoteQuery(input.value, caret, emoteSettings.autocomplete_min_chars)
+					: null;
+			if (bareMatch && activeEmoteMatch && bareMatch.start === activeEmoteMatch.start) {
+				activeEmoteMatch = bareMatch;
+				scheduleCaretEmoteSearch('tab', bareMatch);
+			} else {
+				closeEmotePicker();
+			}
+			return;
+		}
+
+		if (emotePickerSource === 'colon' || activeEmoteMatch) {
+			closeEmotePicker();
+		}
 	};
 
-	const syncOpenMentionCaret = () => {
-		if (!mentionPickerVisible || !activeMention || !chatInputEl) return;
+	const syncOpenCaretCompletions = () => {
+		if (!chatInputEl) return;
 		const start = chatInputEl.selectionStart;
 		const end = chatInputEl.selectionEnd;
-		if (start === null || start !== end || start !== activeMention.end) {
+		const collapsed = start !== null && start === end;
+		if (mentionPickerVisible && activeMention && (!collapsed || start !== activeMention.end)) {
 			closeMentionPicker();
 		}
+		if (
+			(emotePickerSource === 'colon' || emotePickerSource === 'tab') &&
+			activeEmoteMatch &&
+			(!collapsed || start !== activeEmoteMatch.end)
+		) {
+			closeEmotePicker();
+		}
+		if (inlineEmoteCycle && (!collapsed || start !== inlineEmoteCycle.currentEnd)) {
+			clearInlineEmoteCycle();
+		}
+	};
+
+	const handleChatBlur = () => {
+		closeMentionPicker();
+		if (emotePickerSource === 'colon' || emotePickerSource === 'tab') {
+			closeEmotePicker();
+		}
+		clearInlineEmoteCycle();
 	};
 
 	const insertMention = (suggestion: MentionSuggestion) => {
@@ -352,34 +512,134 @@
 		}
 		chatInput = next.value;
 		composerDiagnostics.inputChanged(next.value);
-		void tick().then(() => {
-			if (destroyed || !chatInputEl) return;
-			chatInputEl.focus();
-			chatInputEl.setSelectionRange(next.caret, next.caret);
-		});
+		restoreChatInputFocus(next.caret);
 	};
 
 	const toggleEmotePicker = async () => {
 		closeMentionPicker();
-		if (emotePickerVisible && pickerOpenedByButton) {
-			emotePickerVisible = false;
-			pickerOpenedByButton = false;
-			emoteSearchQuery = '';
+		clearInlineEmoteCycle();
+		if (emotePickerVisible && emotePickerSource === 'button') {
+			closeEmotePicker();
 			return;
 		}
 
-		pickerOpenedByButton = true;
+		clearTimeout(searchDebounceTimer);
+		const requestId = ++emoteRequestId;
+		emotePickerSource = 'button';
+		activeEmoteMatch = null;
 		emoteSearchQuery = '';
+		lastButtonSearchQuery = '';
 		const result = await commands.searchEmotes(
 			'',
 			channelInfo.broadcaster_id,
 			emoteSettings.picker_result_limit
 		);
-		if (result.status === 'ok') {
+		if (
+			!destroyed &&
+			requestId === emoteRequestId &&
+			emotePickerSource === 'button' &&
+			result.status === 'ok'
+		) {
 			emoteResults = result.data;
 			selectedEmoteIndex = 0;
 			emotePickerVisible = true;
 		}
+	};
+
+	const triggerBareWordTabCompletion = async (
+		match: EmoteQueryMatch,
+		originValue: string,
+		originCaret: number
+	) => {
+		const requestId = ++tabSearchRequestId;
+		const broadcasterId = channelInfo.broadcaster_id;
+		const limit = emoteSettings.autocomplete_result_limit;
+		const mode = emoteSettings.tab_completion_mode;
+		let result: Awaited<ReturnType<typeof commands.searchEmotes>>;
+		try {
+			result = await commands.searchEmotes(match.query, broadcasterId, limit);
+		} catch {
+			if (
+				!destroyed &&
+				requestId === tabSearchRequestId &&
+				chatInputEl &&
+				emoteSettings.tab_completion_no_match_behavior === 'move_focus'
+			) {
+				moveFocusRelative(chatInputEl, 1);
+			}
+			return;
+		}
+		if (
+			destroyed ||
+			requestId !== tabSearchRequestId ||
+			mentionPickerVisible ||
+			emotePickerVisible ||
+			!emoteSettings.tab_completion_enabled ||
+			emoteSettings.tab_completion_mode !== mode ||
+			chatInput !== originValue ||
+			!chatInputEl ||
+			chatInputEl.selectionStart !== originCaret ||
+			chatInputEl.selectionEnd !== originCaret
+		) {
+			return;
+		}
+		if (result.status !== 'ok' || result.data.length === 0) {
+			if (emoteSettings.tab_completion_no_match_behavior === 'move_focus') {
+				moveFocusRelative(chatInputEl, 1);
+			}
+			return;
+		}
+		if (mode === 'picker') {
+			emotePickerSource = 'tab';
+			activeEmoteMatch = match;
+			emoteResults = result.data;
+			selectedEmoteIndex = 0;
+			emotePickerVisible = true;
+			return;
+		}
+		const first = result.data[0];
+		const next = applyEmoteCompletion(chatInput, match, first.name);
+		if (next.value.length > MAX_MESSAGE_LENGTH) {
+			showMessageError(`Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`);
+			return;
+		}
+		const previousCompletion = composerDiagnostics.snapshotCompletion();
+		chatInput = next.value;
+		inlineEmoteCycle = {
+			originalInput: originValue,
+			originalCaret: originCaret,
+			rangeStart: match.start,
+			currentEnd: next.caret,
+			matches: result.data,
+			index: 0,
+			previousCompletion
+		};
+		composerDiagnostics.inserted(first, 'tab_inline', 'keyboard', next.value);
+		restoreChatInputFocus(next.caret);
+	};
+
+	const cycleInlineEmote = (direction: 1 | -1) => {
+		if (!inlineEmoteCycle) return;
+		const { matches, index, rangeStart, currentEnd } = inlineEmoteCycle;
+		const nextIndex = (index + direction + matches.length) % matches.length;
+		const emote = matches[nextIndex];
+		const next = applyEmoteCompletion(
+			chatInput,
+			{ start: rangeStart, end: currentEnd },
+			emote.name
+		);
+		if (next.value.length > MAX_MESSAGE_LENGTH) {
+			showMessageError(`Message cannot exceed ${MAX_MESSAGE_LENGTH} characters`);
+			return;
+		}
+		chatInput = next.value;
+		inlineEmoteCycle = {
+			...inlineEmoteCycle,
+			currentEnd: next.caret,
+			index: nextIndex
+		};
+		composerDiagnostics.inserted(emote, 'tab_inline', 'keyboard', next.value);
+		restoreChatInputFocus(next.caret);
 	};
 
 	const handleKeydown = (event: KeyboardEvent) => {
@@ -415,24 +675,66 @@
 				return;
 			}
 		}
-		if (!emotePickerVisible) return;
-
-		if (event.key === 'Tab') {
-			event.preventDefault();
-			if (event.shiftKey) {
-				selectedEmoteIndex = (selectedEmoteIndex - 1 + emoteResults.length) % emoteResults.length;
-			} else {
-				selectedEmoteIndex = (selectedEmoteIndex + 1) % emoteResults.length;
+		if (emotePickerVisible) {
+			if (event.key === 'Tab' && emoteResults.length > 0) {
+				event.preventDefault();
+				if (event.shiftKey) {
+					selectedEmoteIndex = (selectedEmoteIndex - 1 + emoteResults.length) % emoteResults.length;
+				} else {
+					selectedEmoteIndex = (selectedEmoteIndex + 1) % emoteResults.length;
+				}
+			} else if (event.key === 'Enter' && emoteResults.length > 0) {
+				event.preventDefault();
+				insertEmote(emoteResults[selectedEmoteIndex], 'keyboard');
+			} else if (event.key === 'Escape') {
+				event.preventDefault();
+				if (emotePickerSource === 'colon' && activeEmoteMatch) {
+					dismissedColon = { start: activeEmoteMatch.start, query: activeEmoteMatch.query };
+				}
+				closeEmotePicker();
 			}
-		} else if (event.key === 'Enter') {
-			event.preventDefault();
-			insertEmote(emoteResults[selectedEmoteIndex], 'keyboard');
-		} else if (event.key === 'Escape') {
-			event.preventDefault();
-			if (colonMatch) dismissedQuery = colonMatch;
-			emotePickerVisible = false;
-			pickerOpenedByButton = false;
-			emoteSearchQuery = '';
+			return;
+		}
+		if (inlineEmoteCycle) {
+			if (event.isComposing) return;
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				const { originalInput, originalCaret, previousCompletion } = inlineEmoteCycle;
+				clearInlineEmoteCycle();
+				chatInput = originalInput;
+				composerDiagnostics.restoreCompletion(previousCompletion);
+				restoreChatInputFocus(originalCaret);
+				return;
+			}
+			if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+				const start = chatInputEl?.selectionStart ?? null;
+				const end = chatInputEl?.selectionEnd ?? null;
+				if (start !== null && start === end && start === inlineEmoteCycle.currentEnd) {
+					event.preventDefault();
+					cycleInlineEmote(event.shiftKey ? -1 : 1);
+					return;
+				}
+				clearInlineEmoteCycle();
+			}
+		}
+		if (
+			event.key === 'Tab' &&
+			!event.shiftKey &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey &&
+			!event.isComposing &&
+			emoteSettings.tab_completion_enabled &&
+			chatInputEl
+		) {
+			const start = chatInputEl.selectionStart;
+			const end = chatInputEl.selectionEnd;
+			const caret = start !== null && start === end ? start : null;
+			const match = parseBareEmoteQuery(chatInput, caret, emoteSettings.autocomplete_min_chars);
+			if (match && caret !== null) {
+				event.preventDefault();
+				void triggerBareWordTabCompletion(match, chatInput, caret);
+			}
 		}
 	};
 </script>
@@ -474,7 +776,7 @@
 					selectedIndex={selectedEmoteIndex}
 					onselect={insertEmote}
 					visible={emotePickerVisible && !mentionPickerVisible}
-					showSearch={pickerOpenedByButton}
+					showSearch={emotePickerSource === 'button'}
 					bind:searchQuery={emoteSearchQuery}
 					onSearchKeydown={handleKeydown}
 					columns={emoteSettings.picker_columns}
@@ -486,13 +788,13 @@
 						bind:this={chatInputEl}
 						bind:value={chatInput}
 						oninput={handleChatInput}
-						onclick={syncOpenMentionCaret}
+						onclick={syncOpenCaretCompletions}
 						onkeyup={(event) => {
 							if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-								syncOpenMentionCaret();
+								syncOpenCaretCompletions();
 							}
 						}}
-						onblur={() => closeMentionPicker()}
+						onblur={handleChatBlur}
 						role={chatSettings.mention_autocomplete_enabled ? 'combobox' : undefined}
 						aria-label="Chat message"
 						aria-autocomplete={chatSettings.mention_autocomplete_enabled ? 'list' : undefined}

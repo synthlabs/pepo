@@ -163,6 +163,54 @@ describe('settings helpers', () => {
 		expect(configured.message_batch_interval_ms).toBe(250);
 		expect(configured.message_gc_interval_ms).toBe(250);
 	});
+	it('defaults emote tab completion settings for legacy configs and normalizes invalid values', () => {
+		expect(DEFAULT_APP_SETTINGS.emotes.tab_completion_enabled).toBe(true);
+		expect(DEFAULT_APP_SETTINGS.emotes.tab_completion_mode).toBe('picker');
+		expect(DEFAULT_APP_SETTINGS.emotes.tab_completion_no_match_behavior).toBe('move_focus');
+
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.emotes.tab_completion_enabled;
+		delete legacy.emotes.tab_completion_mode;
+		delete legacy.emotes.tab_completion_no_match_behavior;
+		expect(normalizeAppSettings(legacy).emotes).toMatchObject({
+			tab_completion_enabled: true,
+			tab_completion_mode: 'picker',
+			tab_completion_no_match_behavior: 'move_focus'
+		});
+
+		const invalid = {
+			...structuredClone(DEFAULT_APP_SETTINGS),
+			emotes: {
+				...structuredClone(DEFAULT_APP_SETTINGS.emotes),
+				autocomplete_enabled: 'yes',
+				tab_completion_enabled: 'no',
+				tab_completion_mode: 'unknown',
+				tab_completion_no_match_behavior: 'unknown'
+			}
+		} as unknown as AppSettings;
+		expect(normalizeAppSettings(invalid).emotes).toMatchObject({
+			autocomplete_enabled: true,
+			tab_completion_enabled: true,
+			tab_completion_mode: 'picker',
+			tab_completion_no_match_behavior: 'move_focus'
+		});
+
+		const configured = normalizeAppSettings({
+			...structuredClone(DEFAULT_APP_SETTINGS),
+			emotes: {
+				...structuredClone(DEFAULT_APP_SETTINGS.emotes),
+				tab_completion_enabled: false,
+				tab_completion_mode: 'inline',
+				tab_completion_no_match_behavior: 'stay_in_input'
+			}
+		});
+		expect(configured.emotes).toMatchObject({
+			tab_completion_enabled: false,
+			tab_completion_mode: 'inline',
+			tab_completion_no_match_behavior: 'stay_in_input'
+		});
+	});
+
 	it('dedupes provider preferences and appends missing defaults', () => {
 		const settings: AppSettings = {
 			...DEFAULT_APP_SETTINGS,

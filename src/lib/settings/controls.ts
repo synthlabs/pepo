@@ -437,6 +437,14 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 	{
+		id: 'emotes.tab_completion_enabled',
+		path: 'emotes.tab_completion_enabled',
+		category: 'emotes',
+		label: 'Emote Tab completion',
+		description: 'Complete emote names with Tab without typing a leading colon.',
+		kind: 'toggle'
+	},
+	{
 		id: 'emotes.inline_emote_px',
 		path: 'emotes.inline_emote_px',
 		category: 'emotes',
@@ -456,10 +464,34 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...emoteMore,
+		id: 'emotes.tab_completion_mode',
+		path: 'emotes.tab_completion_mode',
+		label: 'Tab completion style',
+		description: 'Open the emote picker on Tab or cycle matching emotes inline.',
+		kind: 'select',
+		options: [
+			{ value: 'picker', label: 'Popup picker' },
+			{ value: 'inline', label: 'Inline cycling' }
+		]
+	},
+	{
+		...emoteMore,
+		id: 'emotes.tab_completion_no_match_behavior',
+		path: 'emotes.tab_completion_no_match_behavior',
+		label: 'When Tab finds no emotes',
+		description: 'Move focus to the next control or keep the cursor in the chat input.',
+		kind: 'select',
+		options: [
+			{ value: 'move_focus', label: 'Move focus normally' },
+			{ value: 'stay_in_input', label: 'Stay in chat input' }
+		]
+	},
+	{
+		...emoteMore,
 		id: 'emotes.autocomplete_min_chars',
 		path: 'emotes.autocomplete_min_chars',
 		label: 'Autocomplete minimum characters',
-		description: 'Characters required after a colon before suggesting emotes.',
+		description: 'Characters required before suggesting or Tab-completing emotes.',
 		kind: 'number',
 		unit: 'characters'
 	},

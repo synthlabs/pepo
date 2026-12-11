@@ -51,6 +51,38 @@ impl EmoteCache {
     pub fn len(&self) -> usize {
         self.store.read().unwrap().len()
     }
+
+    fn collect_matching_emotes(
+        &self,
+        query_lower: &str,
+        prefix_only: bool,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<Emote>,
+        limit: usize,
+    ) {
+        if out.len() >= limit {
+            return;
+        }
+        let store = self.store.read().unwrap();
+        for (name, emote) in store.iter() {
+            if out.len() >= limit {
+                break;
+            }
+            let matched = if query_lower.is_empty() {
+                true
+            } else {
+                let name_lower = name.to_lowercase();
+                if prefix_only {
+                    name_lower.starts_with(query_lower)
+                } else {
+                    !name_lower.starts_with(query_lower) && name_lower.contains(query_lower)
+                }
+            };
+            if matched && seen.insert(emote.name.clone()) {
+                out.push(emote.clone());
+            }
+        }
+    }
 }
 
 impl EmoteCacheTrait for EmoteCache {
@@ -98,14 +130,17 @@ impl EmoteCacheTrait for EmoteCache {
     }
 
     fn search_emotes(&self, query: &str, limit: usize) -> Vec<Emote> {
-        let store = self.store.read().unwrap();
+        if limit == 0 {
+            return Vec::new();
+        }
         let query_lower = query.to_lowercase();
-        store
-            .iter()
-            .filter(|(name, _)| name.to_lowercase().contains(&query_lower))
-            .take(limit)
-            .map(|(_, emote)| emote.clone())
-            .collect()
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        self.collect_matching_emotes(&query_lower, true, &mut seen, &mut out, limit);
+        if !query_lower.is_empty() && out.len() < limit {
+            self.collect_matching_emotes(&query_lower, false, &mut seen, &mut out, limit);
+        }
+        out
     }
 }
 
@@ -155,15 +190,29 @@ impl EmoteCacheTrait for MultiCache {
 
     fn search_emotes(&self, query: &str, limit: usize) -> Vec<Emote> {
         // Earlier caches win on name collisions (mirrors `get_emote`'s first-hit semantics).
-        // `dedup_by` won't do here - `flat_map` output is unsorted, so non-adjacent dupes
-        // would survive.
+        // Across all caches, prefix matches precede non-prefix substring matches while
+        // preserving each cache's HashMap iteration order within a tier.
+        if limit == 0 {
+            return Vec::new();
+        }
+        let query_lower = query.to_lowercase();
         let mut seen: HashSet<String> = HashSet::new();
-        self.caches
-            .iter()
-            .flat_map(|c| c.search_emotes(query, limit))
-            .filter(|e| seen.insert(e.name.clone()))
-            .take(limit)
-            .collect()
+        let mut out = Vec::new();
+        for cache in &self.caches {
+            cache.collect_matching_emotes(&query_lower, true, &mut seen, &mut out, limit);
+            if out.len() >= limit {
+                return out;
+            }
+        }
+        if !query_lower.is_empty() {
+            for cache in &self.caches {
+                cache.collect_matching_emotes(&query_lower, false, &mut seen, &mut out, limit);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
     }
 }
 
@@ -283,5 +332,101 @@ mod tests {
         let b = cache_with("g", "B", &["ba", "bb", "bc"]);
         let multi = MultiCache::new(vec![a, b]);
         assert_eq!(multi.search_emotes("", 2).len(), 2);
+        assert!(multi.search_emotes("a", 0).is_empty());
+    }
+
+    #[test]
+    fn emote_cache_search_places_prefix_matches_before_substring_matches() {
+        let c = cache_with(
+            "scope",
+            "TestProvider",
+            &["monkaS", "Kappa", "bka", "Kapow"],
+        );
+        let results: Vec<String> = c
+            .search_emotes("ka", 10)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(results.len(), 4);
+        let mut prefixes = results[..2].to_vec();
+        prefixes.sort();
+        let mut substrings = results[2..].to_vec();
+        substrings.sort();
+        assert_eq!(prefixes, vec!["Kapow".to_string(), "Kappa".to_string()]);
+        assert_eq!(substrings, vec!["bka".to_string(), "monkaS".to_string()]);
+
+        let limited: Vec<String> = c
+            .search_emotes("ka", 2)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(limited
+            .iter()
+            .all(|name| name.to_lowercase().starts_with("ka")));
+    }
+
+    #[test]
+    fn multi_cache_search_prioritizes_prefix_matches_across_all_caches_and_preserves_first_hit() {
+        let twitch = EmoteCache::new("g".into(), "Twitch".into());
+        twitch.set_emote(
+            "monkaS".into(),
+            Emote {
+                id: "twitch-monka".into(),
+                name: "monkaS".into(),
+                provider: "Twitch".into(),
+                ..Default::default()
+            },
+        );
+        twitch.set_emote(
+            "Kappa".into(),
+            Emote {
+                id: "twitch-kappa".into(),
+                name: "Kappa".into(),
+                provider: "Twitch".into(),
+                ..Default::default()
+            },
+        );
+        let bttv = EmoteCache::new("g".into(), "BTTV".into());
+        bttv.set_emote(
+            "Kappa".into(),
+            Emote {
+                id: "bttv-kappa".into(),
+                name: "Kappa".into(),
+                provider: "BTTV".into(),
+                ..Default::default()
+            },
+        );
+        bttv.set_emote(
+            "Kapow".into(),
+            Emote {
+                id: "bttv-kapow".into(),
+                name: "Kapow".into(),
+                provider: "BTTV".into(),
+                ..Default::default()
+            },
+        );
+        bttv.set_emote(
+            "bttvka".into(),
+            Emote {
+                id: "bttv-sub".into(),
+                name: "bttvka".into(),
+                provider: "BTTV".into(),
+                ..Default::default()
+            },
+        );
+
+        let multi = MultiCache::new(vec![twitch, bttv]);
+        let results = multi.search_emotes("ka", 10);
+        let pairs: Vec<(String, String)> =
+            results.into_iter().map(|e| (e.provider, e.name)).collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Twitch".to_string(), "Kappa".to_string()),
+                ("BTTV".to_string(), "Kapow".to_string()),
+                ("Twitch".to_string(), "monkaS".to_string()),
+                ("BTTV".to_string(), "bttvka".to_string()),
+            ]
+        );
     }
 }

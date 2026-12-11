@@ -120,6 +120,37 @@ describe('chat send diagnostics', () => {
 		expect(log.warn.mock.calls[0][1]).not.toContain('secret');
 	});
 
+	it('records tab_picker and tab_inline modes and restores completion snapshots on inline revert', () => {
+		const composer = new ComposerDiagnostics();
+		composer.inserted(emote, 'tab_picker', 'keyboard', 'Kappa ');
+		expect(
+			composer.begin('Kappa ', 'maya', '1', logger()).diagnostics.last_completion
+		).toMatchObject({
+			mode: 'tab_picker',
+			method: 'keyboard',
+			emote_name: 'Kappa',
+			edited_since_selection: false
+		});
+
+		const emptySnapshot = composer.snapshotCompletion();
+		composer.inserted(emote, 'tab_inline', 'keyboard', 'Kappa ');
+		composer.restoreCompletion(emptySnapshot);
+		expect(composer.begin('ka', 'maya', '1', logger()).diagnostics.last_completion).toBeNull();
+
+		composer.inserted(emote, 'colon', 'keyboard', 'Kappa ');
+		composer.inputChanged('Kappa po');
+		const priorSnapshot = composer.snapshotCompletion();
+		composer.inserted({ ...emote, id: '26', name: 'Pog' }, 'tab_inline', 'keyboard', 'Kappa Pog ');
+		composer.restoreCompletion(priorSnapshot);
+		expect(
+			composer.begin('Kappa po', 'maya', '1', logger()).diagnostics.last_completion
+		).toMatchObject({
+			mode: 'colon',
+			emote_name: 'Kappa',
+			edited_since_selection: true
+		});
+	});
+
 	it('does not turn a logging failure into a failed send', () => {
 		const broken = () => {
 			throw new Error('logger unavailable');

@@ -96,19 +96,29 @@ export const commands = {
 	},
 	unsubscribeChat: async () => {},
 	acknowledgeChat: async () => {},
-	searchEmotes: async (query: string) => {
+	searchEmotes: async (query: string, _broadcasterId: string, limit: number | null) => {
 		native.searches.push(query);
+		const normalized = String(query).toLowerCase();
+		const cap = typeof limit === 'number' ? limit : Infinity;
 		if (native.fixtures) {
+			const prefix = native.fixtures.filter((emote: { name: string }) =>
+				emote.name.toLowerCase().startsWith(normalized)
+			);
+			const substring =
+				normalized.length === 0
+					? []
+					: native.fixtures.filter((emote: { name: string }) => {
+							const lower = emote.name.toLowerCase();
+							return !lower.startsWith(normalized) && lower.includes(normalized);
+						});
 			return {
 				status: 'ok',
-				data: native.fixtures.filter((emote: { name: string }) =>
-					emote.name.toLowerCase().includes(String(query).toLowerCase())
-				)
+				data: [...prefix, ...substring].slice(0, cap)
 			};
 		}
 		return {
 			status: 'ok',
-			data: String(query).toLowerCase().startsWith('ka') ? [native.emote] : []
+			data: normalized.startsWith('ka') ? [native.emote] : []
 		};
 	},
 	searchMentionUsers: async (

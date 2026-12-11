@@ -906,3 +906,230 @@ test('@ mention autocomplete: keyboard/mouse selection, mid-sentence insertion, 
 	assert.equal(await run(`!!document.querySelector('[data-mention-picker]')`), false);
 	assert.equal(await run<number>('chatNative.mentionSearches.length'), searchesBeforeDisable);
 });
+
+test('bare-word emote Tab completion (picker + inline), mid-sentence :emote reconciliation, no-match focus, and settings', async ({
+	app
+}) => {
+	const { run, wait, type, settle, pressKey } = await openChatSubmit(app);
+	const typeAt = async (text: string, caret: number) => {
+		await run(
+			`(() => { const input = ${INPUT}; input.focus(); input.value = ${JSON.stringify(text)}; input.setSelectionRange(${caret}, ${caret}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`
+		);
+	};
+	const focusAt = async (caret: number) => {
+		await run(
+			`(() => { const input = ${INPUT}; input.focus(); input.setSelectionRange(${caret}, ${caret}); })()`
+		);
+	};
+
+	// Default Popup picker mode: single match opens picker (does not auto-insert)
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 1`);
+	assert.equal(await run(`${INPUT}.value`), 'ka');
+	await pressKey('Enter');
+	await wait(`${INPUT}.value === 'Kappa '`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 6);
+	assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false);
+	assert.equal(await run('chatNative.calls.length'), 0, 'Enter inserted without submitting');
+	await pressKey('Enter');
+	await wait('chatNative.calls.length === 1');
+	let callIndex = 0;
+	assert.deepEqual(await run(`chatNative.calls[${callIndex}].diagnostics.last_completion`), {
+		mode: 'tab_picker',
+		method: 'keyboard',
+		emote_id: '25',
+		emote_name: 'Kappa',
+		provider: 'Twitch',
+		scope: 'Global',
+		edited_since_selection: false
+	});
+	await settle(callIndex);
+
+	// Prefix-first then substring ordering, Tab/Shift+Tab cycling, live-update while editing, Escape
+	const fixtures = [
+		{ provider: 'Twitch', name: 'monkaS' },
+		{ provider: 'BTTV', name: 'Kappa' },
+		{ provider: 'FFZ', name: 'Kapow' }
+	];
+	await run(
+		`chatNative.fixtures = ${JSON.stringify(fixtures)}.map((emote, i) => ({ ...chatNative.emote, ...emote, id: String(100 + i) }))`
+	);
+
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	assert.deepEqual(
+		await run(
+			`Array.from(document.querySelectorAll('[data-emote-picker] img')).map(img => img.getAttribute('alt'))`
+		),
+		['Kappa', 'Kapow', 'monkaS'],
+		'prefix matches precede substring matches'
+	);
+
+	// Live-update while editing: typing 'p' narrows to prefix matches Kappa & Kapow
+	await type('kap');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 2`);
+	await pressKey('Tab');
+	await pressKey('Enter');
+	await wait(`${INPUT}.value === 'Kapow '`);
+
+	// Live-update closes when below min_chars or zero matches
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	await type('k');
+	await wait(`!document.querySelector('[data-emote-picker]')`);
+
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	await type('kaz');
+	await wait(`!document.querySelector('[data-emote-picker]')`);
+
+	// Mouse click in Tab popup inserts and keeps focus in chat input
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	await app.page.locator('[data-emote-picker] img[alt="monkaS"]').click();
+	await wait(`${INPUT}.value === 'monkaS '`);
+	assert.equal(await run(`document.activeElement === ${INPUT}`), true);
+
+	// Mid-sentence bare-word Tab completion omits duplicate space and restores caret
+	await typeAt('hello ka world', 8);
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	await pressKey('Enter');
+	await wait(`${INPUT}.value === 'hello Kappa world'`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 11);
+
+	// Mid-word caret does not trigger bare-word Tab completion
+	const searchesBeforeMidWord = await run<number>('chatNative.searches.length');
+	await typeAt('hello kappa', 8);
+	await pressKey('Tab');
+	await delay(30);
+	assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false);
+	assert.equal(await run<number>('chatNative.searches.length'), searchesBeforeMidWord);
+
+	// Reconciled mid-sentence :emote completion (no duplicate space, caret restored, mid-word rejected)
+	await typeAt('hello :ka world', 9);
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	await pressKey('Enter');
+	await wait(`${INPUT}.value === 'hello Kappa world'`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 11);
+
+	await typeAt('hello :kappa', 9);
+	await delay(100);
+	assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false);
+
+	// Exclusions: /, URLs, hyphen-joined, Shift+Tab when idle do not search
+	for (const excluded of ['/ka', 'https://example.com/ka', 'foo-ka']) {
+		const before = await run<number>('chatNative.searches.length');
+		await type(excluded);
+		await pressKey('Tab');
+		await delay(30);
+		assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false, excluded);
+		assert.equal(await run<number>('chatNative.searches.length'), before, excluded);
+	}
+	const beforeShiftTab = await run<number>('chatNative.searches.length');
+	await type('ka');
+	await pressKey('Tab', true);
+	await delay(30);
+	assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false);
+	assert.equal(await run<number>('chatNative.searches.length'), beforeShiftTab);
+
+	// Over-500-char refusal in Tab popup mode
+	const longPrefix = 'a'.repeat(496);
+	await type(`${longPrefix} ka`);
+	await pressKey('Tab');
+	await wait(`!!document.querySelector('[data-emote-picker]')`);
+	await pressKey('Enter');
+	await wait(`document.querySelector('${INLINE}')?.textContent.includes('500 characters')`);
+	assert.equal(await run(`${INPUT}.value`), `${longPrefix} ka`);
+	await wait(`!document.querySelector('[data-emote-picker]')`);
+
+	// Default no-match Tab moves focus out of the input; stay_in_input keeps focus in input
+	await type('zzz');
+	await pressKey('Tab');
+	await wait(`document.activeElement !== ${INPUT}`);
+
+	await run(
+		`chatNative.updateSettings({ emotes: { tab_completion_no_match_behavior: 'stay_in_input' } })`
+	);
+	await wait(`chatNative.settings().emotes.tab_completion_no_match_behavior === 'stay_in_input'`);
+	await type('zzz');
+	await pressKey('Tab');
+	await delay(30);
+	assert.equal(await run(`document.activeElement === ${INPUT}`), true);
+
+	// Inline cycling mode: immediate replacement, Tab/Shift+Tab cycling, Escape revert, mid-sentence, Enter submit
+	await run(`chatNative.updateSettings({ emotes: { tab_completion_mode: 'inline' } })`);
+	await wait(`chatNative.settings().emotes.tab_completion_mode === 'inline'`);
+
+	await type('');
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'Kappa '`);
+	assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false);
+	assert.equal(await run(`${INPUT}.selectionStart`), 6);
+
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'Kapow '`);
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'monkaS '`);
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'Kappa '`);
+	await pressKey('Tab', true);
+	await wait(`${INPUT}.value === 'monkaS '`);
+
+	// Escape reverts inline cycle to original text, caret, and clears completion diagnostics
+	await pressKey('Escape');
+	await wait(`${INPUT}.value === 'ka'`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 2);
+	await pressKey('Enter');
+	await wait('chatNative.calls.length === 2');
+	callIndex = 1;
+	assert.equal(await run(`chatNative.calls[${callIndex}].message`), 'ka');
+	assert.equal(await run(`chatNative.calls[${callIndex}].diagnostics.last_completion`), null);
+	await settle(callIndex);
+
+	// Inline cycling mid-sentence omits duplicate space and submits cleanly on Enter with tab_inline diagnostics
+	await typeAt('hi ka there', 5);
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'hi Kappa there'`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 8);
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'hi Kapow there'`);
+	assert.equal(await run(`${INPUT}.selectionStart`), 8);
+	await pressKey('Enter');
+	await wait('chatNative.calls.length === 3');
+	callIndex = 2;
+	assert.equal(await run(`chatNative.calls[${callIndex}].message`), 'hi Kapow there');
+	assert.deepEqual(await run(`chatNative.calls[${callIndex}].diagnostics.last_completion`), {
+		mode: 'tab_inline',
+		method: 'keyboard',
+		emote_id: '102',
+		emote_name: 'Kapow',
+		provider: 'FFZ',
+		scope: 'Global',
+		edited_since_selection: false
+	});
+	await settle(callIndex);
+
+	// Inline cycling over-500-char refusal preserves draft
+	await type(`${longPrefix} ka`);
+	await focusAt(longPrefix.length + 3);
+	await pressKey('Tab');
+	await wait(`document.querySelector('${INLINE}')?.textContent.includes('500 characters')`);
+	assert.equal(await run(`${INPUT}.value`), `${longPrefix} ka`);
+
+	// Disabling tab_completion_enabled prevents bare-word Tab searches and lets focus move
+	await run(`chatNative.updateSettings({ emotes: { tab_completion_enabled: false } })`);
+	await wait(`chatNative.settings().emotes.tab_completion_enabled === false`);
+	const searchesBeforeTabDisable = await run<number>('chatNative.searches.length');
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.activeElement !== ${INPUT}`);
+	assert.equal(await run<number>('chatNative.searches.length'), searchesBeforeTabDisable);
+	await run('delete chatNative.fixtures');
+});
