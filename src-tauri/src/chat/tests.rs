@@ -1220,15 +1220,11 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
     };
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].message_id(), "m1");
-    assert!(initial[0].users.is_some());
     feed.acknowledge(initial[0].cursor);
 
-    // Other user's message emits only user metadata (never the message payload).
+    // Other user's message does not emit frames on this user's history feed.
     assert!(e.insert(chat_from("c1", "room1", "u2", "bob", "m-bob", "hello")));
-    let frames = feed.poll();
-    assert_eq!(frames.len(), 1);
-    assert!(matches!(frames[0].event, FeedEvent::Users));
-    feed.acknowledge(frames[0].cursor);
+    assert!(feed.poll().is_empty());
 
     // Non-matching user's translation is filtered out.
     e.translate_for(
@@ -1287,25 +1283,28 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
     assert_eq!(delivered_ids, vec!["m2"]);
     feed.acknowledge(frames.last().unwrap().cursor);
 
-    // Overflowing the queue recovers with a filtered Reset frame.
+    // Overflowing the queue with matching messages recovers with a filtered Reset frame.
     for i in 0..=FEED_CAPACITY {
         e.insert(chat_from(
             "c1",
             "room1",
-            "u2",
-            &format!("spammer{i}"),
-            &format!("spam-{i}"),
-            "noise",
+            "u1",
+            "maya",
+            &format!("maya-burst-{i}"),
+            "burst",
         ));
     }
+    assert!(e.insert(chat_from("c1", "room1", "u2", "bob", "noise-1", "noise")));
     assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m3", "after lag")));
     let recovery = feed.poll();
     assert_eq!(recovery.len(), 1);
     let FeedEvent::Reset { messages } = &recovery[0].event else {
         panic!("expected reset after lag");
     };
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].message_id(), "m3");
+    assert!(messages.iter().all(|entry| entry
+        .as_chat()
+        .is_some_and(|chat| chat.chatter_user_id == "u1")));
+    assert_eq!(messages.last().unwrap().message_id(), "m3");
 
     e.close_owner("user-card-1");
     assert!(e.state.lock().unwrap().leases.is_empty());

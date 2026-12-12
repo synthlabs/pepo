@@ -1,10 +1,7 @@
 use crate::chat::{
-    provider::ChatProvider,
-    runtime::ChatRuntime,
-    users::{ObservedUser, UserProfile},
-    ChatEngine, ProviderId,
+    provider::ChatProvider, runtime::ChatRuntime, users::UserProfile, ChatEngine, ProviderId,
 };
-use crate::types::{AppearanceTheme, BadgeRef, UserCardChrome, UserCardPlacement};
+use crate::types::{AppearanceTheme, UserCardChrome, UserCardPlacement};
 use crate::{app_settings, network::NetworkRuntime, StateSyncer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -56,12 +53,12 @@ pub enum ProfileStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, specta::Type)]
 pub struct UserCardState {
     pub provider: String,
+    pub user_id: Option<String>,
+    pub login: String,
+    pub display_name: String,
     pub profile_url: Option<String>,
-    pub user: ObservedUser,
-    pub profile_image_url: Option<String>,
     pub channel_id: String,
     pub channel_login: String,
-    pub badges: Option<Vec<BadgeRef>>,
     pub profile_status: ProfileStatus,
     pub error: Option<String>,
     pub pinned: bool,
@@ -238,70 +235,6 @@ impl UserCardRuntime {
             });
         if let Some(state) = state {
             let _ = app.emit_to(label, STATE_EVENT, &state);
-            if let Some(window) = app.get_webview_window(label) {
-                let card_window = window.clone();
-                let _ = window.run_on_main_thread(move || {
-                    let runtime = card_window.app_handle().state::<UserCardRuntime>();
-                    let title = {
-                        let registry = runtime.registry.lock().unwrap();
-                        let Some(card) = registry.cards.get(card_window.label()) else {
-                            return;
-                        };
-                        user_card_title(
-                            &card.state.user.display_name,
-                            &card.state.user.login,
-                            &card.state.channel_login,
-                        )
-                    };
-                    let _ = card_window.set_title(&title);
-                });
-            }
-        }
-    }
-
-    fn sync_cache(&self, app: &AppHandle, label: &str, engine: &ChatEngine) {
-        let target = self
-            .registry
-            .lock()
-            .unwrap()
-            .cards
-            .get(label)
-            .map(|card| (card.provider.clone(), card.target.clone()));
-        let Some((provider, target)) = target else {
-            return;
-        };
-        let Some(cached) = engine.cached_user_for(
-            provider.id(),
-            target.user_id.as_deref(),
-            &target.login,
-            &target.channel_id,
-        ) else {
-            return;
-        };
-        let changed = {
-            let mut registry = self.registry.lock().unwrap();
-            let Some(card) = registry.cards.get_mut(label) else {
-                return;
-            };
-            if card.target.channel_id != target.channel_id
-                || card.target.user_id != target.user_id
-                || card.target.login != target.login
-            {
-                return;
-            }
-            let old = card.state.clone();
-            card.target.user_id = Some(cached.user.user_id.clone());
-            card.target.login = cached.user.login.clone();
-            card.state.profile_url = provider.user_profile_url(&cached.user.login);
-            card.state.user = cached.user;
-            card.state.profile_image_url = cached.profile_image_url;
-            card.state.badges = cached.badges;
-            card.state.channel_id = card.target.channel_id.clone();
-            card.state.channel_login = card.target.channel_login.clone();
-            old != card.state
-        };
-        if changed {
-            self.publish(app, label);
         }
     }
 
@@ -313,21 +246,6 @@ impl UserCardRuntime {
         } else {
             task.abort();
         }
-    }
-
-    fn watch_cache(&self, app: AppHandle, label: String, engine: Arc<ChatEngine>) {
-        let mut changes = engine.changes();
-        let owner = label.clone();
-        let task = tauri::async_runtime::spawn(async move {
-            loop {
-                app.state::<UserCardRuntime>()
-                    .sync_cache(&app, &label, &engine);
-                if changes.changed().await.is_err() || !engine.active() {
-                    break;
-                }
-            }
-        });
-        self.track(&owner, task);
     }
 
     fn lookup(
@@ -392,7 +310,7 @@ impl UserCardRuntime {
             (card.provider.clone(), card.target.clone())
         };
         self.publish(&app, &label);
-        let mut receiver = self.lookup(app.clone(), provider, target, engine.clone());
+        let mut receiver = self.lookup(app.clone(), provider.clone(), target, engine.clone());
         let owner = label.clone();
         let task = tauri::async_runtime::spawn(async move {
             let result = loop {
@@ -406,6 +324,12 @@ impl UserCardRuntime {
             if !engine.active() {
                 return;
             }
+            let resolved_cached = match &result {
+                Ok(Some(profile)) => {
+                    engine.cached_user_for(provider.id(), Some(&profile.user_id), &profile.login)
+                }
+                _ => None,
+            };
             let runtime = app.state::<UserCardRuntime>();
             let mut registry = runtime.registry.lock().unwrap();
             if !registry
@@ -416,7 +340,12 @@ impl UserCardRuntime {
                 return;
             }
             let survivor = match &result {
-                Ok(Some(profile)) => registry.resolve(&label, &profile.user_id, &profile.login),
+                Ok(Some(profile)) => {
+                    let login = resolved_cached
+                        .as_ref()
+                        .map_or(profile.login.as_str(), |cached| cached.login.as_str());
+                    registry.resolve(&label, &profile.user_id, login)
+                }
                 _ => Some(label.clone()),
             };
             let Some(survivor) = survivor else {
@@ -425,6 +354,31 @@ impl UserCardRuntime {
             let Some(card) = registry.cards.get_mut(&survivor) else {
                 return;
             };
+            if let Ok(Some(profile)) = &result {
+                let (user_id, login, display_name, profile_url) = match &resolved_cached {
+                    Some(cached) => (
+                        cached.user_id.clone(),
+                        cached.login.clone(),
+                        cached.display_name.clone(),
+                        cached
+                            .profile_url
+                            .clone()
+                            .or_else(|| provider.user_profile_url(&cached.login)),
+                    ),
+                    None => (
+                        profile.user_id.clone(),
+                        profile.login.to_ascii_lowercase(),
+                        profile.display_name.clone(),
+                        provider.user_profile_url(&profile.login.to_ascii_lowercase()),
+                    ),
+                };
+                card.state.user_id = Some(user_id);
+                card.state.login = login;
+                card.state.display_name = display_name;
+                card.state.profile_url = profile_url;
+                card.state.channel_id = card.target.channel_id.clone();
+                card.state.channel_login = card.target.channel_login.clone();
+            }
             card.state.profile_status = match &result {
                 Ok(Some(_)) => ProfileStatus::Ready,
                 Ok(None) => ProfileStatus::Unavailable,
@@ -432,7 +386,6 @@ impl UserCardRuntime {
             };
             card.state.error = result.err();
             drop(registry);
-            runtime.sync_cache(&app, &survivor, &engine);
             runtime.publish(&app, &survivor);
             if survivor != label {
                 if let Some(window) = app.get_webview_window(&survivor) {
@@ -657,15 +610,12 @@ pub async fn open_user_card(
         return Err("This user reference is incomplete.".into());
     }
     let runtime = app.state::<UserCardRuntime>();
-    if let Some(cached) = engine.cached_user_for(
-        provider.id(),
-        target.user_id.as_deref(),
-        &target.login,
-        &target.channel_id,
-    ) {
-        target.user_id = Some(cached.user.user_id);
-        target.login = cached.user.login;
-        target.display_name = cached.user.display_name;
+    if let Some(cached) =
+        engine.cached_user_for(provider.id(), target.user_id.as_deref(), &target.login)
+    {
+        target.user_id = Some(cached.user_id);
+        target.login = cached.login;
+        target.display_name = cached.display_name;
     }
     let app_preferences = app_settings(app.state::<StateSyncer>().inner());
     let theme = match app_preferences.appearance.theme {
@@ -676,15 +626,23 @@ pub async fn open_user_card(
     let settings = app_preferences.chat;
     let activation = runtime.next();
     let label = format!("user-card-{activation}");
+    let display_name = if target.display_name.is_empty() {
+        target.login.clone()
+    } else {
+        target.display_name.clone()
+    };
     let existing = {
         let mut registry = runtime.registry.lock().unwrap();
         if let Some(existing) = registry.find(provider.id(), &target) {
             let card = registry.cards.get_mut(&existing).unwrap();
             card.target = target.clone();
             card.activation = activation;
+            card.state.user_id = target.user_id.clone();
+            card.state.login = target.login.clone();
+            card.state.display_name = display_name;
+            card.state.profile_url = provider.user_profile_url(&target.login);
             card.state.channel_id = target.channel_id.clone();
             card.state.channel_login = target.channel_login.clone();
-            card.state.badges = None;
             Some(existing)
         } else {
             registry.cards.insert(
@@ -693,21 +651,12 @@ pub async fn open_user_card(
                     provider: provider.clone(),
                     state: UserCardState {
                         provider: provider.id().as_str().into(),
+                        user_id: target.user_id.clone(),
+                        login: target.login.clone(),
+                        display_name,
                         profile_url: provider.user_profile_url(&target.login),
-                        user: ObservedUser {
-                            user_id: target.user_id.clone().unwrap_or_default(),
-                            login: target.login.clone(),
-                            display_name: if target.display_name.is_empty() {
-                                target.login.clone()
-                            } else {
-                                target.display_name.clone()
-                            },
-                            color: None,
-                        },
-                        profile_image_url: None,
                         channel_id: target.channel_id.clone(),
                         channel_login: target.channel_login.clone(),
-                        badges: None,
                         profile_status: ProfileStatus::Loading,
                         error: None,
                         pinned: false,
@@ -736,7 +685,6 @@ pub async fn open_user_card(
         }
     };
     if let Some(existing) = existing {
-        runtime.sync_cache(&app, &existing, &engine);
         runtime.publish(&app, &existing);
         if let Some(card) = app.get_webview_window(&existing) {
             card.set_focus().map_err(|error| error.to_string())?;
@@ -831,8 +779,6 @@ pub async fn open_user_card(
             _ => {}
         }
     });
-    runtime.sync_cache(&app, &label, &engine);
-    runtime.watch_cache(app.clone(), label.clone(), engine.clone());
     if let Some(entry) = runtime.registry.lock().unwrap().cards.get_mut(&label) {
         entry.native_ready = true;
     }

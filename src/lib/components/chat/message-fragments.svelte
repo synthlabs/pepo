@@ -1,11 +1,14 @@
 <script lang="ts">
 	import type { ChatSettings, EmoteSettings, Fragment } from '$lib/bindings';
 	import type { UsernameActivation } from '$lib/chat/username';
+	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
 	import Emote from './+emote.svelte';
 	import Username from './username.svelte';
 
 	let {
 		fragments,
+		provider,
+		users = usersStore,
 		channelId,
 		channelLogin,
 		chatSettings,
@@ -13,6 +16,8 @@
 		onactivate
 	}: {
 		fragments: Fragment[];
+		provider: string;
+		users?: UsersStore;
 		channelId: string;
 		channelLogin: string;
 		chatSettings: ChatSettings;
@@ -26,9 +31,11 @@
 		{fragment.Text.text}
 	{:else if 'Mention' in fragment && fragment.Mention}
 		<Username
-			userId={fragment.Mention.user_id}
-			login={fragment.Mention.login}
-			displayName={fragment.Mention.display_name}
+			user={users.ref(provider, {
+				userId: fragment.Mention.user_id,
+				login: fragment.Mention.login,
+				displayName: fragment.Mention.display_name
+			})}
 			originalText={fragment.Mention.text}
 			kind="mention"
 			{onactivate}

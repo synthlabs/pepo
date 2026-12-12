@@ -4,13 +4,13 @@ import { UserCardSession } from '$lib/chat/user-card-session';
 
 function state(revision: number): UserCardState {
 	return {
-		user: { user_id: '1', login: 'maya', display_name: 'Maya', color: null },
 		provider: 'twitch',
+		user_id: '1',
+		login: 'maya',
+		display_name: 'Maya',
 		profile_url: 'https://www.twitch.tv/maya',
-		profile_image_url: null,
 		channel_id: 'room',
 		channel_login: 'room',
-		badges: null,
 		profile_status: 'loading',
 		error: null,
 		pinned: false,

@@ -8,7 +8,8 @@
 		FeedFrame,
 		UserCardState
 	} from '$lib/bindings';
-	import type { UsernameActivation } from '$lib/chat/username';
+	import { usernameColor, type UsernameActivation } from '$lib/chat/username';
+	import { usersStore, type UserRef, type UsersStore } from '$lib/stores/users.svelte';
 	import * as Avatar from '$lib/components/ui/avatar';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { Button } from '$lib/components/ui/button';
@@ -25,6 +26,8 @@
 
 	let {
 		state: cardState,
+		user,
+		users = usersStore,
 		closeOnUnfocus,
 		chatSettings = DEFAULT_APP_SETTINGS.chat,
 		emoteSettings = DEFAULT_APP_SETTINGS.emotes,
@@ -41,6 +44,8 @@
 		onhistorychange
 	}: {
 		state: UserCardState;
+		user: UserRef;
+		users?: UsersStore;
 		closeOnUnfocus: boolean;
 		chatSettings?: ChatSettings;
 		emoteSettings?: EmoteSettings;
@@ -56,6 +61,9 @@
 		onhistoryretry?: () => void;
 		onhistorychange?: (count: number) => void;
 	} = $props();
+
+	let loginColor = $derived(usernameColor(user.color));
+	let badges = $derived(user.badges(cardState.channel_id));
 
 	let header = $state<HTMLElement>();
 	let details = $state<HTMLDivElement>();
@@ -221,7 +229,7 @@
 					#{cardState.channel_login}
 				</p>
 				<div class="flex shrink-0 items-center gap-0.5">
-					{#if cardState.profile_url}
+					{#if user.profileUrl}
 						{@render actionButton('profile', 'Open profile', 'Open profile', onprofile)}
 					{/if}
 					{#if closeOnUnfocus}
@@ -251,21 +259,25 @@
 				<div bind:this={details} class="flex flex-col gap-3 p-4" data-user-card-details>
 					<div class="flex items-start gap-3" data-user-card-summary>
 						<Avatar.Root class="size-12 shrink-0">
-							<Avatar.Image src={cardState.profile_image_url ?? undefined} alt="" />
+							<Avatar.Image src={user.profileImageUrl ?? undefined} alt="" />
 							<Avatar.Fallback>
 								<UserRound class="text-muted-foreground size-6" aria-hidden="true" />
 							</Avatar.Fallback>
 						</Avatar.Root>
 						<div class="min-w-0">
 							<h1 class="text-base font-semibold wrap-anywhere">
-								{cardState.user.display_name || cardState.user.login}
+								{user.displayName || user.login}
 							</h1>
-							<p class="text-muted-foreground text-xs wrap-anywhere">
-								@{cardState.user.login}
+							<p
+								class="text-muted-foreground text-xs wrap-anywhere"
+								style:color={loginColor}
+								data-user-card-login
+							>
+								@{user.login}
 							</p>
-							{#if cardState.badges?.length}
+							{#if badges?.length}
 								<div class="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Channel badges">
-									{#each cardState.badges as badge (`${badge.set_id}:${badge.id}`)}<Badge
+									{#each badges as badge (`${badge.set_id}:${badge.id}`)}<Badge
 											badge_ref={badge}
 											sizePx={20}
 										/>{/each}
@@ -307,6 +319,8 @@
 					<div class="relative min-h-0 flex-1 overflow-hidden rounded-md">
 						<ChatTimeline
 							bind:this={timeline}
+							provider={cardState.provider}
+							{users}
 							{chatSettings}
 							{emoteSettings}
 							{translationLayout}

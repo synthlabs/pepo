@@ -2,37 +2,29 @@
 	import type { ChatSettings } from '$lib/bindings';
 	import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 	import { formatUsername, usernameColor, type UsernameActivation } from '$lib/chat/username';
-	import { userDirectory, type UserDirectory } from '$lib/chat/users.svelte';
+	import type { UserRef } from '$lib/stores/users.svelte';
 	import { cn } from '$lib/utils';
 
 	let {
-		userId,
-		login,
-		displayName,
-		color,
+		user,
 		kind,
 		originalText,
 		channelId,
 		channelLogin,
 		settings = DEFAULT_APP_SETTINGS.chat,
-		directory = userDirectory,
 		onactivate
 	}: {
-		userId?: string | null;
-		login: string;
-		displayName?: string | null;
-		color?: string | null;
+		user: UserRef;
 		kind: 'author' | 'mention' | 'system';
 		originalText?: string;
 		channelId: string;
 		channelLogin: string;
 		settings?: ChatSettings;
-		directory?: UserDirectory;
 		onactivate?: (target: UsernameActivation) => void;
 	} = $props();
-	let cached = $derived(kind === 'author' ? undefined : directory.get(userId, login));
-	let resolvedName = $derived(cached?.display_name || displayName || login);
-	let resolvedLogin = $derived(cached?.login || login);
+
+	let resolvedName = $derived(user.displayName || user.login);
+	let resolvedLogin = $derived(user.login);
 	let name = $derived(
 		formatUsername(resolvedName, resolvedLogin, settings.show_login_for_different_display_name)
 	);
@@ -40,10 +32,10 @@
 		kind === 'mention'
 			? settings.use_display_names_in_mentions
 				? `@${name}`
-				: (originalText ?? `@${login}`)
+				: (originalText ?? `@${resolvedLogin}`)
 			: name
 	);
-	let renderedColor = $derived(usernameColor(kind === 'author' ? color : (cached?.color ?? color)));
+	let renderedColor = $derived(usernameColor(user.color));
 </script>
 
 <button
@@ -54,12 +46,12 @@
 	)}
 	style:color={renderedColor}
 	data-chat-username={kind}
-	data-user-id={userId || cached?.user_id}
+	data-user-id={user.userId ?? undefined}
 	data-user-login={resolvedLogin}
-	data-system-user-id={kind === 'system' ? userId : undefined}
+	data-system-user-id={kind === 'system' ? (user.userId ?? undefined) : undefined}
 	onclick={(event) =>
 		onactivate?.({
-			userId: userId || cached?.user_id || null,
+			userId: user.userId,
 			login: resolvedLogin,
 			displayName: resolvedName,
 			channelId,

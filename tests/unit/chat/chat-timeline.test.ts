@@ -3,6 +3,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import type { ChatTimelineEntry, FeedFrame } from '$lib/bindings';
 import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import { createLocalUsersStore } from '$lib/stores/users.svelte';
 
 function chatEntry(
 	index: number,
@@ -92,6 +93,8 @@ describe('shared ChatTimeline component', () => {
 		const instance = mount(ChatTimeline, {
 			target,
 			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
 				chatSettings: DEFAULT_APP_SETTINGS.chat,
 				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
 				translationLayout: 'message_text',
@@ -218,6 +221,8 @@ describe('shared ChatTimeline component', () => {
 			const instance = mount(ChatTimeline, {
 				target,
 				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
 					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, initial_history_rows: 10 },
 					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
 					translationLayout: 'language_tag',
@@ -312,6 +317,8 @@ describe('shared ChatTimeline component', () => {
 			const instance = mount(ChatTimeline, {
 				target,
 				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
 					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, initial_history_rows: 10 },
 					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
 					translationLayout: 'language_tag',
@@ -420,6 +427,8 @@ describe('shared ChatTimeline component', () => {
 			const instance = mount(ChatTimeline, {
 				target,
 				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
 					chatSettings: {
 						...DEFAULT_APP_SETTINGS.chat,
 						message_limit: 50,
@@ -513,5 +522,77 @@ describe('shared ChatTimeline component', () => {
 			vi.unstubAllGlobals();
 			vi.useRealTimers();
 		}
+	});
+
+	it('updates author usernames and translation alignment spacers in lockstep from shared UsersStore while preserving historical badges', () => {
+		const { store, state } = createLocalUsersStore({
+			providers: {
+				twitch: {
+					users: {
+						u1: {
+							user_id: 'u1',
+							login: 'maya',
+							display_name: 'Maya',
+							color: '#9146ff',
+							profile_image_url: null,
+							profile_url: 'https://www.twitch.tv/maya',
+							badges: {}
+						}
+					},
+					logins: { maya: 'u1' }
+				}
+			}
+		});
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const instance = mount(ChatTimeline, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: store,
+				chatSettings: DEFAULT_APP_SETTINGS.chat,
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'message_text'
+			}
+		});
+		mounted = instance;
+
+		const msg = chatEntry(1, 'm-1', 'hola', 0);
+		if (msg.kind === 'chat') {
+			msg.translation = {
+				source_language: 'es',
+				target_language: 'en',
+				translated_text: 'hello'
+			};
+		}
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 1,
+				event: { type: 'snapshot', messages: [msg] }
+			})
+		);
+
+		const authorButton = target.querySelector<HTMLButtonElement>('[data-chat-username="author"]')!;
+		const translationSpacer = target.querySelector<HTMLElement>(
+			'[data-chat-translation] [aria-hidden="true"].invisible.font-bold'
+		);
+		expect(authorButton.textContent?.trim()).toBe('Maya');
+		expect(authorButton.style.color).toBe('rgb(145, 70, 255)');
+		expect(target.querySelectorAll('[data-chat-message-index="1"] img')).toHaveLength(1);
+		if (translationSpacer) {
+			expect(translationSpacer.textContent).toContain('Maya');
+		}
+
+		flushSync(() => {
+			state.obj.providers.twitch.users.u1.display_name = '마야';
+			state.obj.providers.twitch.users.u1.color = '#123456';
+			state.obj.providers.twitch.users.u1.badges.c1 = [];
+		});
+
+		expect(authorButton.textContent?.trim()).toBe('마야 (maya)');
+		expect(authorButton.style.color).toBe('rgb(18, 52, 86)');
+		// Historical per-message badge snapshot on the chat row stays intact.
+		expect(target.querySelectorAll('[data-chat-message-index="1"] img')).toHaveLength(1);
+		expect(target.querySelector('[data-chat-translation]')?.textContent).toContain('마야 (maya)');
 	});
 });

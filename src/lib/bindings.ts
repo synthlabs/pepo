@@ -420,12 +420,11 @@ export type EventSubSettings = {
 	subscription_error_throttle_secs: number,
 };
 
-export type FeedEvent = { type: "users" } | { type: "moderation"; event: ModerationEvent } | { type: "snapshot"; messages: ChatTimelineEntry[] } | { type: "message"; message: ChatTimelineEntry } | { type: "translation"; update: ChannelMessageTranslationUpdate } | { type: "reset"; messages: ChatTimelineEntry[] } | { type: "gap"; after: number; through: number } | { type: "unavailable"; error: string };
+export type FeedEvent = { type: "moderation"; event: ModerationEvent } | { type: "snapshot"; messages: ChatTimelineEntry[] } | { type: "message"; message: ChatTimelineEntry } | { type: "translation"; update: ChannelMessageTranslationUpdate } | { type: "reset"; messages: ChatTimelineEntry[] } | { type: "gap"; after: number; through: number } | { type: "unavailable"; error: string };
 
 export type FeedFrame = {
 	cursor: number,
 	event: FeedEvent,
-	users?: UserDirectoryUpdate | null,
 	timestamp_format?: ChatTimestampFormat | null,
 };
 
@@ -462,8 +461,15 @@ export type MentionNotificationStatus = {
 };
 
 export type MentionSuggestion = {
-	user: ObservedUser,
+	user: MentionUser,
 	in_channel: boolean,
+};
+
+export type MentionUser = {
+	user_id: string,
+	login: string,
+	display_name: string,
+	color: string | null,
 };
 
 export type ModerationAction = { type: "message_deleted"; target: ModerationUser; message_id: string } | { type: "user_messages_cleared"; target: ModerationUser } | { type: "chat_cleared" };
@@ -511,13 +517,6 @@ export type NetworkSettings = {
 	retry_max_secs: number,
 };
 
-export type ObservedUser = {
-	user_id: string,
-	login: string,
-	display_name: string,
-	color: string | null,
-};
-
 export type ProfileStatus = "loading" | "ready" | "unavailable" | "error";
 
 export type ProviderChannelCache = {
@@ -537,6 +536,11 @@ export type ProviderSettings = {
 	metadata_retention_enabled: boolean,
 	metadata_retention_secs: number,
 	stale_metadata_fallback: boolean,
+};
+
+export type ProviderUserDirectoryState = {
+	users: { [key in string]: UserState },
+	logins: { [key in string]: string },
 };
 
 /**  Revisioned full state snapshot returned by `snapshot_state` and stale `update_state` outcomes. */
@@ -642,12 +646,12 @@ export type UserCardPlacement = "near_username" | "centered" | "os";
 
 export type UserCardState = {
 	provider: string,
+	user_id: string | null,
+	login: string,
+	display_name: string,
 	profile_url: string | null,
-	user: ObservedUser,
-	profile_image_url: string | null,
 	channel_id: string,
 	channel_login: string,
-	badges: BadgeRef[] | null,
 	profile_status: ProfileStatus,
 	error: string | null,
 	pinned: boolean,
@@ -666,11 +670,23 @@ export type UserCardTarget = {
 	anchor: CardAnchor,
 };
 
-export type UserDirectoryUpdate = { type: "snapshot"; users: ObservedUser[] } | { type: "delta"; upserts: ObservedUser[]; removed: string[] };
+export type UserDirectoryState = {
+	providers: { [key in string]: ProviderUserDirectoryState },
+};
 
 export type UserHistoryTarget = {
 	user_id: string | null,
 	login: string,
+};
+
+export type UserState = {
+	user_id: string,
+	login: string,
+	display_name: string,
+	color: string | null,
+	profile_image_url: string | null,
+	profile_url: string | null,
+	badges: { [key in string]: BadgeRef[] },
 };
 
 export type UserToken = {

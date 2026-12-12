@@ -182,6 +182,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<chat::runtime::ProviderEngineStatus>()
         .typ::<types::ChannelStatus>()
         .typ::<types::AppSettings>()
+        .typ::<chat::users::UserState>()
+        .typ::<chat::users::ProviderUserDirectoryState>()
+        .typ::<chat::users::UserDirectoryState>()
         .commands(collect_commands![
             subscribe_chat,
             subscribe_user_history,
@@ -846,6 +849,10 @@ pub fn run() {
                 state_syncer.update("auth_state", sanitized_auth, true);
             }
             state_syncer.set("channel_cache", ChannelCache::default());
+            state_syncer.set(
+                chat::users::USER_DIRECTORY_KEY,
+                chat::users::UserDirectoryState::default(),
+            );
             let settings: AppSettings = state_syncer.load(APP_SETTINGS_KEY);
             let settings = settings.normalized();
             app.manage(DesktopNotifications::new(
@@ -963,6 +970,11 @@ mod tests {
         assert!(generated.contains("\"relaunch_after_update\""));
         assert!(generated.contains("LoginOutcome"));
         assert!(generated.contains("ChannelCacheLoadState"));
+        assert!(generated.contains("UserState"));
+        assert!(generated.contains("ProviderUserDirectoryState"));
+        assert!(generated.contains("UserDirectoryState"));
+        assert!(!generated.contains("ObservedUser"));
+        assert!(!generated.contains("UserDirectoryUpdate"));
         assert!(!generated.contains("get_followed_channels"));
         assert!(!generated.contains("get_channel_info"));
         assert!(!generated.contains("Broadcaster"));

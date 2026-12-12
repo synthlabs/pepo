@@ -12,10 +12,13 @@
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import Logger from '$utils/log';
 	import { systemMessageLink } from '$lib/chat/system-messages';
+	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
 	import { cn } from '$lib/utils';
 
 	let {
 		message,
+		provider,
+		users = usersStore,
 		centered = false,
 		showBackground = false,
 		timestamp,
@@ -23,6 +26,8 @@
 		onactivate
 	}: {
 		message: SystemMessage;
+		provider: string;
+		users?: UsersStore;
 		centered?: boolean;
 		showBackground?: boolean;
 		timestamp?: Snippet;
@@ -71,9 +76,11 @@
 			{#if segment.type === 'text'}{segment.text}{:else if segment.type === 'emphasis'}<strong>
 					{segment.text}
 				</strong>{:else if segment.type === 'user'}<Username
-					userId={segment.user_id}
-					login={segment.login}
-					displayName={segment.display_name}
+					user={users.ref(provider, {
+						userId: segment.user_id,
+						login: segment.login,
+						displayName: segment.display_name
+					})}
 					kind="system"
 					{onactivate}
 					channelId={message.broadcaster_user_id}

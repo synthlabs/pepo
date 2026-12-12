@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChatRoomInfo, SystemMessage, SystemMessageIcon } from '$lib/bindings';
 import SystemMessageRow from '$lib/components/chat/system-message.svelte';
 import { postSystemMessage, systemMessageLink } from '$lib/chat/system-messages';
+import { createLocalUsersStore } from '$lib/stores/users.svelte';
 
 const native = vi.hoisted(() => ({ post: vi.fn(), open: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('$lib/bindings', () => ({ commands: { postSystemMessage: native.post } }));
@@ -61,8 +62,12 @@ describe('system messages', () => {
 	});
 
 	it('renders structured text and opens links externally', async () => {
+		const { store } = createLocalUsersStore();
 		const target = document.createElement('div');
-		const component = mount(SystemMessageRow, { target, props: { message } });
+		const component = mount(SystemMessageRow, {
+			target,
+			props: { message, provider: 'twitch', users: store }
+		});
 		try {
 			expect(target.textContent?.trim()).toBe('Viewer was timed out. Details');
 			expect(target.querySelector('[data-chat-message-index="5"]')).not.toBeNull();
@@ -78,10 +83,11 @@ describe('system messages', () => {
 	it.each(['info', 'shield', 'clock', 'success', 'warning', 'error'] as SystemMessageIcon[])(
 		'renders the optional %s icon and centered alignment',
 		async (icon) => {
+			const { store } = createLocalUsersStore();
 			const target = document.createElement('div');
 			const component = mount(SystemMessageRow, {
 				target,
-				props: { message: { ...message, icon }, centered: true }
+				props: { message: { ...message, icon }, provider: 'twitch', users: store, centered: true }
 			});
 			try {
 				expect(target.firstElementChild?.classList.contains('text-center')).toBe(true);
@@ -94,11 +100,12 @@ describe('system messages', () => {
 	it.each([false, true])(
 		'only renders the timestamp when left-aligned (centered=%s)',
 		async (centered) => {
+			const { store } = createLocalUsersStore();
 			const target = document.createElement('div');
 			const timestamp = createRawSnippet(() => ({ render: () => '<span>11:00 AM </span>' }));
 			const component = mount(SystemMessageRow, {
 				target,
-				props: { message, centered, timestamp }
+				props: { message, provider: 'twitch', users: store, centered, timestamp }
 			});
 			try {
 				expect(target.textContent?.includes('11:00 AM')).toBe(!centered);
@@ -112,11 +119,16 @@ describe('system messages', () => {
 	it.each(['javascript:alert(1)', 'file:///tmp/test', 'not a URL'])(
 		'renders an invalid link as text: %s',
 		async (url) => {
+			const { store } = createLocalUsersStore();
 			expect(systemMessageLink(url)).toBeUndefined();
 			const target = document.createElement('div');
 			const component = mount(SystemMessageRow, {
 				target,
-				props: { message: { ...message, segments: [{ type: 'link', text: 'Details', url }] } }
+				props: {
+					message: { ...message, segments: [{ type: 'link', text: 'Details', url }] },
+					provider: 'twitch',
+					users: store
+				}
 			});
 			try {
 				expect(target.querySelector('a')).toBeNull();

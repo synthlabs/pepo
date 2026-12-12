@@ -9,6 +9,7 @@
 	import UserCard from '$lib/components/chat/user-card.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { getNormalizedAppSettings, appSettings } from '$lib/stores/settings.svelte';
+	import { usersStore } from '$lib/stores/users.svelte';
 	import { appErrors } from '$lib/errors/controller';
 
 	type CommandResult<T, E> = { status: 'ok'; data: T } | { status: 'error'; error: E };
@@ -37,9 +38,22 @@
 	let autoGrowFrame: number | undefined;
 	let destroyed = false;
 
-	const historyTargetKey = $derived(
+	const user = $derived(
 		cardState
-			? `${cardState.provider}:${cardState.channel_id}:${cardState.channel_login}:${cardState.user.user_id}:${cardState.user.login}`
+			? usersStore.ref(cardState.provider, {
+					userId: cardState.user_id,
+					login: cardState.login,
+					displayName: cardState.display_name,
+					profileUrl: cardState.profile_url
+				})
+			: null
+	);
+	const windowTitle = $derived(
+		cardState && user ? `${user.displayName || user.login} #${cardState.channel_login}` : null
+	);
+	const historyTargetKey = $derived(
+		cardState && user
+			? `${cardState.provider}:${cardState.channel_id}:${cardState.channel_login}:${user.userId ?? ''}:${user.login}`
 			: null
 	);
 
@@ -70,7 +84,11 @@
 		activeHistoryKey = null;
 	}
 
-	function startHistoryFeed(state: UserCardState, key: string): Promise<void> {
+	function startHistoryFeed(
+		state: UserCardState,
+		target: { user_id: string | null; login: string },
+		key: string
+	): Promise<void> {
 		stopHistoryFeed();
 		activeHistoryKey = key;
 		const generation = historyGeneration;
@@ -96,10 +114,7 @@
 				channel_id: state.channel_id,
 				channel_login: state.channel_login
 			},
-			{
-				user_id: state.user.user_id || null,
-				login: state.user.login
-			},
+			target,
 			(frame) => {
 				if (destroyed || generation !== historyGeneration) return;
 				card?.applyHistoryFrame(frame);
@@ -171,14 +186,15 @@
 	}
 
 	async function ready() {
-		try {
-			await appSettings.initialized;
-		} catch {
-			// Already captured by appSettings singleton; fall back to defaults.
-		}
+		// Individual singletons already capture initialization errors; fall back to defaults.
+		await Promise.allSettled([appSettings.initialized, usersStore.initialized]);
 		await tick();
-		if (cardState && historyTargetKey && activeHistoryKey !== historyTargetKey) {
-			await startHistoryFeed(cardState, historyTargetKey);
+		if (cardState && user && historyTargetKey && activeHistoryKey !== historyTargetKey) {
+			await startHistoryFeed(
+				cardState,
+				{ user_id: user.userId, login: user.login },
+				historyTargetKey
+			);
 			await tick();
 		}
 		const height =
@@ -199,11 +215,24 @@
 	}
 
 	$effect(() => {
+		const title = windowTitle;
+		if (!title) return;
+		void getCurrentWindow()
+			.setTitle(title)
+			.catch((failure) => {
+				appErrors.capture(failure, {
+					source: 'user-card.title',
+					title: 'Could not update user card title'
+				});
+			});
+	});
+
+	$effect(() => {
 		const key = historyTargetKey;
 		if (!key) return;
 		untrack(() => {
-			if (!windowReady || !cardState || key === activeHistoryKey) return;
-			void startHistoryFeed(cardState, key);
+			if (!windowReady || !cardState || !user || key === activeHistoryKey) return;
+			void startHistoryFeed(cardState, { user_id: user.userId, login: user.login }, key);
 		});
 	});
 
@@ -241,14 +270,17 @@
 />
 
 <svelte:head>
-	<title>{cardState ? `${cardState.user.display_name} — Pepo` : 'User card — Pepo'}</title>
+	<title
+		>{cardState && user ? `${user.displayName || user.login} — Pepo` : 'User card — Pepo'}</title
+	>
 </svelte:head>
 
 <div class="h-dvh min-h-0 overflow-hidden">
-	{#if cardState}
+	{#if cardState && user}
 		<UserCard
 			bind:this={card}
 			state={cardState}
+			{user}
 			{closeOnUnfocus}
 			{chatSettings}
 			{emoteSettings}
@@ -264,15 +296,19 @@
 				void perform(async () => unwrap(await commands.refreshUserCard()));
 			}}
 			onprofile={() => {
-				const url = cardState?.profile_url;
+				const url = user?.profileUrl;
 				if (url) void perform(() => openUrl(url));
 			}}
 			onactivate={(target) => {
 				if (cardState) void openUserCard(cardState.provider, target);
 			}}
 			onhistoryretry={() => {
-				if (cardState && historyTargetKey) {
-					void startHistoryFeed(cardState, historyTargetKey);
+				if (cardState && user && historyTargetKey) {
+					void startHistoryFeed(
+						cardState,
+						{ user_id: user.userId, login: user.login },
+						historyTargetKey
+					);
 				}
 			}}
 			onhistorychange={(count) => {

@@ -22,7 +22,7 @@ use membership::Membership;
 use notifications::{DesktopMention, MentionNotification, SessionNotifications};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 use store::{
@@ -57,7 +57,6 @@ struct FeedOwner {
 #[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FeedEvent {
-    Users,
     Moderation {
         event: moderation::ModerationEvent,
     },
@@ -86,8 +85,6 @@ pub enum FeedEvent {
 pub struct FeedFrame {
     pub cursor: u64,
     pub event: FeedEvent,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub users: Option<users::UserDirectoryUpdate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp_format: Option<ChatTimestampFormat>,
 }
@@ -162,10 +159,16 @@ pub struct EngineState {
     notifications: SessionNotifications,
 }
 
+pub type UserDirectoryPublisher = Arc<dyn Fn(users::UserDirectoryState) + Send + Sync>;
+
 pub struct ChatEngine {
     pub state: Mutex<EngineState>,
     changed: watch::Sender<u64>,
     timestamps: TimestampLabels,
+    user_publisher: Option<UserDirectoryPublisher>,
+    users_dirty: AtomicBool,
+    users_changed: watch::Sender<u64>,
+    user_publish_lock: Mutex<()>,
 }
 
 impl ChatEngine {
@@ -173,19 +176,60 @@ impl ChatEngine {
         self.changed.subscribe()
     }
 
+    pub fn user_changes(&self) -> watch::Receiver<u64> {
+        self.users_changed.subscribe()
+    }
+
+    pub fn register_provider_profile_url(
+        &self,
+        provider: ProviderId,
+        resolver: users::ProfileUrlResolver,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .users
+            .entry(provider)
+            .or_default()
+            .set_profile_url_resolver(resolver);
+    }
+
+    fn mark_users_dirty(&self) {
+        self.users_dirty.store(true, Ordering::Release);
+        self.users_changed
+            .send_modify(|value| *value = value.wrapping_add(1));
+    }
+
+    pub fn flush_users(&self) {
+        let Some(publisher) = &self.user_publisher else {
+            return;
+        };
+        let _publish = self.user_publish_lock.lock().unwrap();
+        if !self.users_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let snapshot = {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state.user_directory_state()
+        };
+        publisher(snapshot);
+    }
+
     pub fn cached_user_for(
         &self,
         provider: ProviderId,
         id: Option<&str>,
         login: &str,
-        channel: &str,
-    ) -> Option<users::CachedUser> {
+    ) -> Option<users::UserState> {
         self.state
             .lock()
             .unwrap()
             .users
             .get(&provider)?
-            .get(id, login, channel)
+            .get(id, login)
     }
 
     pub fn user_cache_clock_for(&self, provider: ProviderId) -> u64 {
@@ -203,38 +247,39 @@ impl ChatEngine {
         profile: users::UserProfile,
         started: u64,
     ) {
-        let mut state = self.state.lock().unwrap();
-        if !state.active {
-            return;
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state
+                .users
+                .entry(provider)
+                .or_default()
+                .observe_profile(profile, started)
+        };
+        if changed {
+            self.users_dirty.store(true, Ordering::Release);
+            self.flush_users();
         }
-        let update = state
-            .users
-            .entry(provider)
-            .or_default()
-            .observe_profile(profile, started);
-        state.cursor += 1;
-        state.publish_event(provider, "", FeedEvent::Users, Some(update), None);
-        drop(state);
-        self.wake();
     }
 
     pub fn observe_room_broadcaster_for(&self, provider: ProviderId, info: &ChatRoomInfo) {
-        let mut state = self.state.lock().unwrap();
-        if !state.active {
-            return;
-        }
-        let Some(update) = state
-            .users
-            .entry(provider)
-            .or_default()
-            .observe_room_broadcaster(info)
-        else {
-            return;
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state
+                .users
+                .entry(provider)
+                .or_default()
+                .observe_room_broadcaster(info)
         };
-        state.cursor += 1;
-        state.publish_event(provider, "", FeedEvent::Users, Some(update), None);
-        drop(state);
-        self.wake();
+        if changed {
+            self.users_dirty.store(true, Ordering::Release);
+            self.flush_users();
+        }
     }
 
     pub fn search_mention_users_for(
@@ -260,7 +305,15 @@ impl ChatEngine {
     }
 
     pub fn new(settings: ChatSettings) -> Arc<Self> {
+        Self::with_user_publisher(settings, None)
+    }
+
+    pub fn with_user_publisher(
+        settings: ChatSettings,
+        user_publisher: Option<UserDirectoryPublisher>,
+    ) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
+        let (users_changed, _) = watch::channel(0);
         Arc::new(Self {
             timestamps: TimestampLabels::new(&settings),
             state: Mutex::new(EngineState {
@@ -281,6 +334,10 @@ impl ChatEngine {
                 notifications: SessionNotifications::default(),
             }),
             changed,
+            user_publisher,
+            users_dirty: AtomicBool::new(false),
+            users_changed,
+            user_publish_lock: Mutex::new(()),
         })
     }
     pub fn wake(&self) {
@@ -309,11 +366,15 @@ impl ChatEngine {
         let mut entry = ChatTimelineEntry::Chat(message);
         self.timestamps.current().label_entry(&mut entry);
         let mut state = self.state.lock().unwrap();
-        if !state.insert_entry(provider, entry) {
+        let (inserted, users_changed) = state.insert_entry(provider, entry);
+        if !inserted {
             return IngestOutcome::Rejected;
         }
         let desktop_mention = mention.and_then(|mention| state.record_mention(provider, mention));
         drop(state);
+        if users_changed {
+            self.mark_users_dirty();
+        }
         self.wake();
         IngestOutcome::Accepted(desktop_mention)
     }
@@ -378,8 +439,12 @@ impl ChatEngine {
         }
         message.formatted_time = label;
         message.timestamp_generation = formatter.generation;
-        let inserted = s.insert_entry(provider, ChatTimelineEntry::System(message));
+        let (inserted, users_changed) =
+            s.insert_entry(provider, ChatTimelineEntry::System(message));
         drop(s);
+        if users_changed {
+            self.mark_users_dirty();
+        }
         if inserted {
             self.wake();
         }
@@ -404,13 +469,7 @@ impl ChatEngine {
         }
         let login = event.broadcaster_user_login.to_lowercase();
         s.cursor += 1;
-        s.publish_event(
-            provider,
-            &login,
-            FeedEvent::Moderation { event },
-            None,
-            None,
-        );
+        s.publish_event(provider, &login, FeedEvent::Moderation { event }, None);
         drop(s);
         self.wake();
         true
@@ -432,8 +491,11 @@ impl ChatEngine {
     fn insert_entry_for(&self, provider: ProviderId, mut message: ChatTimelineEntry) -> bool {
         self.timestamps.current().label_entry(&mut message);
         let mut s = self.state.lock().unwrap();
-        let inserted = s.insert_entry(provider, message);
+        let (inserted, users_changed) = s.insert_entry(provider, message);
         drop(s);
+        if users_changed {
+            self.mark_users_dirty();
+        }
         if inserted {
             self.wake();
         }
@@ -474,7 +536,6 @@ impl ChatEngine {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
                     timestamp_format: None,
-                    users: Some(s.user_snapshot(provider)),
                     event: FeedEvent::Snapshot {
                         messages: s.repository.history(provider, login),
                     },
@@ -487,7 +548,6 @@ impl ChatEngine {
                     queue.push_back(Arc::new(FeedFrame {
                         cursor: s.cursor,
                         timestamp_format: None,
-                        users: None,
                         event: FeedEvent::Unavailable {
                             error: failure.reason.clone(),
                         },
@@ -498,7 +558,6 @@ impl ChatEngine {
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
                     timestamp_format: None,
-                    users: Some(s.user_snapshot(provider)),
                     event: FeedEvent::Snapshot {
                         messages: s.repository.user_history(provider, scope, target),
                     },
@@ -786,6 +845,7 @@ impl ChatEngine {
         self.state.lock().unwrap().repository.metrics()
     }
     pub fn shutdown(&self) {
+        let _publish = self.user_publish_lock.lock().unwrap();
         let mut s = self.state.lock().unwrap();
         s.active = false;
         s.translations.shutdown();
@@ -798,6 +858,12 @@ impl ChatEngine {
         s.owners.clear();
         s.refresh_notice_rosters();
         drop(s);
+        self.users_dirty.store(false, Ordering::Release);
+        if let Some(publisher) = &self.user_publisher {
+            publisher(users::UserDirectoryState::default());
+        }
+        self.users_changed
+            .send_modify(|value| *value = value.wrapping_add(1));
         self.wake();
     }
 }
@@ -835,37 +901,40 @@ impl EngineState {
         notices.reconcile(rooms);
     }
 
-    fn user_snapshot(&self, provider: ProviderId) -> users::UserDirectoryUpdate {
-        self.users.get(&provider).map_or_else(
-            || users::UserDirectoryUpdate::Snapshot { users: Vec::new() },
-            users::UserDirectory::snapshot,
-        )
+    fn user_directory_state(&self) -> users::UserDirectoryState {
+        users::UserDirectoryState {
+            providers: self
+                .users
+                .iter()
+                .map(|(provider, directory)| {
+                    (provider.as_str().to_owned(), directory.snapshot_state())
+                })
+                .collect(),
+        }
     }
 
-    fn insert_entry(&mut self, provider: ProviderId, mut message: ChatTimelineEntry) -> bool {
+    fn insert_entry(
+        &mut self,
+        provider: ProviderId,
+        mut message: ChatTimelineEntry,
+    ) -> (bool, bool) {
         if !self.active {
-            return false;
+            return (false, false);
         }
         let room = RoomRoute::new(provider, message.login());
         message.set_index(self.cursor + 1);
         let directory = self.users.entry(provider).or_default();
         directory.enrich(&mut message);
         let Some(message) = self.repository.insert(provider, message) else {
-            return false;
+            return (false, false);
         };
         self.cursor += 1;
         if let Some(chat) = message.as_chat() {
             self.translations.admit(&room, chat, true);
         }
-        let users = directory.observe(&message);
-        self.publish_event(
-            provider,
-            &room.login,
-            FeedEvent::Message { message },
-            users,
-            None,
-        );
-        true
+        let users_changed = directory.observe(&message);
+        self.publish_event(provider, &room.login, FeedEvent::Message { message }, None);
+        (true, users_changed)
     }
 
     fn record_mention(
@@ -903,7 +972,6 @@ impl EngineState {
             room.provider,
             &room.login,
             FeedEvent::Translation { update },
-            None,
             author,
         );
     }
@@ -951,93 +1019,64 @@ impl EngineState {
             return;
         }
         self.cursor += 1;
-        self.publish_event(
-            provider,
-            login,
-            FeedEvent::Unavailable { error },
-            None,
-            None,
-        );
+        self.publish_event(provider, login, FeedEvent::Unavailable { error }, None);
     }
     fn publish_event(
         &mut self,
         provider: ProviderId,
         login: &str,
         event: FeedEvent,
-        users: Option<users::UserDirectoryUpdate>,
         translation_author: Option<MessageAuthor>,
     ) {
-        let metadata = users.as_ref().map(|users| {
-            Arc::new(FeedFrame {
-                cursor: self.cursor,
-                timestamp_format: None,
-                event: FeedEvent::Users,
-                users: Some(users.clone()),
-            })
-        });
         let frame = Arc::new(FeedFrame {
             cursor: self.cursor,
             timestamp_format: None,
             event,
-            users,
         });
         for subscriber in self.subscribers.values_mut() {
             if subscriber.provider != provider {
                 continue;
             }
-            let delivery = match &subscriber.scope {
-                FeedScope::Channel(channel) if channel != login => {
-                    let Some(metadata) = &metadata else { continue };
-                    metadata
-                }
-                FeedScope::User { scope, target } => {
-                    let matches = match &frame.event {
-                        FeedEvent::Message { message } => {
-                            scope.matches_entry(message)
-                                && message.matches_user(target.user_id.as_deref(), &target.login)
-                        }
-                        FeedEvent::Translation { .. } => {
-                            let channel_matches = match (scope, &translation_author) {
-                                (UserHistoryScope::All, _) => true,
-                                (
-                                    UserHistoryScope::Channel {
-                                        channel_id,
-                                        channel_login,
-                                    },
-                                    Some(author),
-                                ) => {
-                                    (!channel_id.is_empty() && author.broadcaster_id == *channel_id)
-                                        || (!channel_login.is_empty()
-                                            && channel_login.eq_ignore_ascii_case(login))
-                                }
-                                (scope, None) => scope.matches_channel_login(login),
-                            };
-                            channel_matches
-                                && translation_author.as_ref().is_none_or(|author| {
-                                    target.matches_author(&author.user_id, &author.login)
-                                })
-                        }
-                        FeedEvent::Users => true,
-                        _ => false,
-                    };
-                    if matches {
-                        &frame
-                    } else if let Some(metadata) = &metadata {
-                        metadata
-                    } else {
-                        continue;
+            let deliver = match &subscriber.scope {
+                FeedScope::Channel(channel) => channel == login,
+                FeedScope::User { scope, target } => match &frame.event {
+                    FeedEvent::Message { message } => {
+                        scope.matches_entry(message)
+                            && message.matches_user(target.user_id.as_deref(), &target.login)
                     }
-                }
-                _ => &frame,
+                    FeedEvent::Translation { .. } => {
+                        let channel_matches = match (scope, &translation_author) {
+                            (UserHistoryScope::All, _) => true,
+                            (
+                                UserHistoryScope::Channel {
+                                    channel_id,
+                                    channel_login,
+                                },
+                                Some(author),
+                            ) => {
+                                (!channel_id.is_empty() && author.broadcaster_id == *channel_id)
+                                    || (!channel_login.is_empty()
+                                        && channel_login.eq_ignore_ascii_case(login))
+                            }
+                            (scope, None) => scope.matches_channel_login(login),
+                        };
+                        channel_matches
+                            && translation_author.as_ref().is_none_or(|author| {
+                                target.matches_author(&author.user_id, &author.login)
+                            })
+                    }
+                    _ => false,
+                },
+                FeedScope::All => true,
             };
-            if subscriber.lagged {
+            if !deliver || subscriber.lagged {
                 continue;
             }
             if subscriber.queue.len() >= FEED_CAPACITY {
                 subscriber.queue.clear();
                 subscriber.lagged = true;
             } else {
-                subscriber.queue.push_back(delivery.clone());
+                subscriber.queue.push_back(frame.clone());
             }
         }
     }
@@ -1086,7 +1125,6 @@ impl FeedSubscription {
                     cursor: s.cursor,
                     timestamp_format: None,
                     event,
-                    users: Some(s.user_snapshot(sub.provider)),
                 }));
             }
             while sub.in_flight.len() < DELIVERY_WINDOW {

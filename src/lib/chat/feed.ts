@@ -1,5 +1,4 @@
 import { Channel } from '@tauri-apps/api/core';
-import { userDirectory, type UserDirectory } from './users.svelte';
 import {
 	commands,
 	type ChatFeedContext,
@@ -69,11 +68,9 @@ const nativeUserHistoryTransport: UserHistoryFeedTransport = {
 let nextRevision = 0;
 
 function openManagedFeed<T>(
-	provider: string,
 	subscribe: (request: ChatFeedRequest, receive: (frame: FeedFrame) => void) => Promise<T>,
 	receive: (frame: FeedFrame) => void,
-	transport: BaseFeedTransport,
-	directory: UserDirectory
+	transport: BaseFeedTransport
 ) {
 	const revision = ++nextRevision;
 	let request: ChatFeedRequest | undefined;
@@ -97,10 +94,8 @@ function openManagedFeed<T>(
 			unsubscribe();
 			throw new Error('subscription canceled');
 		}
-		directory.begin(provider ? context.epoch + ':' + provider : context.epoch);
 		return subscribe(request, (frame) => {
 			if (closed || frame.cursor < cursor) return;
-			if (frame.users) directory.apply(frame.users);
 			receive(frame);
 			cursor = frame.cursor;
 			pendingCount += 1;
@@ -123,15 +118,12 @@ function openManagedFeed<T>(
 export function openRoomFeed(
 	room: ChatRoomRef,
 	receive: (frame: FeedFrame) => void,
-	transport: RoomFeedTransport = nativeRoomTransport,
-	directory: UserDirectory = userDirectory
+	transport: RoomFeedTransport = nativeRoomTransport
 ) {
 	return openManagedFeed(
-		room.provider,
 		(request, onFrame) => transport.subscribe(room, request, onFrame),
 		receive,
-		transport,
-		directory
+		transport
 	);
 }
 
@@ -139,14 +131,11 @@ export function openUserHistoryFeed(
 	scope: ChatUserHistoryScope,
 	target: UserHistoryTarget,
 	receive: (frame: FeedFrame) => void,
-	transport: UserHistoryFeedTransport = nativeUserHistoryTransport,
-	directory: UserDirectory = userDirectory
+	transport: UserHistoryFeedTransport = nativeUserHistoryTransport
 ) {
 	return openManagedFeed(
-		scope.type === 'channel' ? scope.provider : '',
 		(request, onFrame) => transport.subscribe(scope, target, request, onFrame),
 		receive,
-		transport,
-		directory
+		transport
 	);
 }

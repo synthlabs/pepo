@@ -3,7 +3,6 @@ use crate::chat::moderation::ModerationAction;
 use crate::chat::notices::NoticeAction;
 use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
 use crate::chat::timeline::ChatTimelineEntry;
-use crate::chat::users::UserDirectoryUpdate;
 use crate::chat::{ChatFeedRequest, FeedEvent, FeedFrame, FeedScope, FEED_CAPACITY};
 use crate::emote::cache::{EmoteCache, MultiCache};
 use crate::types::MentionAlertMode;
@@ -203,9 +202,11 @@ fn identical_native_ids_are_isolated_in_history_and_live_feeds() {
             matches!(&snapshot[0].event, FeedEvent::Snapshot { messages }
             if messages.len() == 1 && messages[0].as_chat().unwrap().chatter_user_name == name)
         );
-        assert!(
-            matches!(&snapshot[0].users, Some(UserDirectoryUpdate::Snapshot { users })
-            if users.iter().any(|user| user.user_id == "author-id" && user.display_name == name))
+        assert_eq!(
+            engine
+                .cached_user_for(provider, Some("author-id"), "author")
+                .map(|user| user.display_name),
+            Some(name.into())
         );
     }
     assert_eq!(
@@ -270,8 +271,4 @@ fn assert_chat_frame(frame: &FeedFrame, name: &str) {
     };
     assert_eq!(message.chatter_user_name, name);
     assert_eq!(message.channel_sequence, 0);
-    assert!(
-        matches!(&frame.users, Some(UserDirectoryUpdate::Delta { upserts, .. })
-        if upserts.iter().any(|user| user.user_id == "author-id" && user.display_name == name))
-    );
 }

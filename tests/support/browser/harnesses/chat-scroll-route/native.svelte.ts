@@ -9,6 +9,51 @@ export const authState = {
 export const getNormalizedAppSettings = () => settings;
 export const native: { settings: typeof settings; feed: any } = { settings, feed: null };
 export const listen = async () => () => {};
+const sharedStores: Record<string, SyncedState> = {};
+
+export class SyncedState {
+	readonly name: string;
+	readonly mode = 'delta' as const;
+	readonly conflictPolicy = 'backend-wins' as const;
+	obj: any = $state({});
+	ready = $state(true);
+	revision: number | undefined = $state(1);
+	initialized = Promise.resolve();
+	released = false;
+	constructor(key: string, fallback: any) {
+		this.name = key;
+		this.obj = structuredClone(fallback ?? {});
+	}
+	async sync() {
+		this.revision = (this.revision ?? 0) + 1;
+		return { status: 'synced' as const, revision: this.revision };
+	}
+	resync() {
+		return Promise.resolve();
+	}
+	close() {
+		return Promise.resolve();
+	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedState(key: string, fallback?: any) {
+	let store = sharedStores[key];
+	if (!store) {
+		store = new SyncedState(key, fallback);
+		sharedStores[key] = store;
+	}
+	return store;
+}
+
+export const useSyncedState = acquireSyncedState;
+
+export async function closeAllSyncedStates() {
+	for (const key of Object.keys(sharedStores)) delete sharedStores[key];
+}
 export class Channel {
 	onmessage: (message: any) => void;
 	constructor(callback: (message: any) => void) {

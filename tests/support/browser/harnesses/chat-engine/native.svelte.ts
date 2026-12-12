@@ -96,15 +96,45 @@ native.custom = (channel: string, overrides: Record<string, any>) => {
 	}
 };
 
-native.observe = (user: any) => {
-	native.users.set(user.user_id, user);
-	const cursor = ++sequence;
-	for (const feed of native.feeds.values()) {
-		feed.onmessage({
-			cursor,
-			event: { type: 'users' },
-			users: { type: 'delta', upserts: [user], removed: [] }
-		});
+native.observe = (user: any, provider = 'twitch') => {
+	const normalized = {
+		user_id: user.user_id,
+		login: user.login.toLowerCase(),
+		display_name: user.display_name,
+		color: user.color ?? null,
+		profile_image_url: user.profile_image_url ?? null,
+		profile_url: user.profile_url ?? `https://www.twitch.tv/${user.login.toLowerCase()}`,
+		badges: user.badges ?? {}
+	};
+	native.users.set(normalized.user_id, normalized);
+	if (native.userDirectory) {
+		const providers = native.userDirectory.obj.providers;
+		if (!providers[provider]) {
+			providers[provider] = { users: {}, logins: {} };
+		}
+		const dir = providers[provider];
+		const existing = dir.users[normalized.user_id];
+		if (existing) {
+			if (
+				existing.login !== normalized.login &&
+				dir.logins[existing.login] === normalized.user_id
+			) {
+				delete dir.logins[existing.login];
+			}
+			Object.assign(existing, normalized);
+		} else {
+			dir.users[normalized.user_id] = normalized;
+		}
+		dir.logins[normalized.login] = normalized.user_id;
+		native.userDirectory.revision = (native.userDirectory.revision ?? 0) + 1;
+	}
+};
+
+native.clearUsers = () => {
+	native.users.clear();
+	if (native.userDirectory) {
+		native.userDirectory.obj.providers = { twitch: { users: {}, logins: {} } };
+		native.userDirectory.revision = (native.userDirectory.revision ?? 0) + 1;
 	}
 };
 
@@ -171,8 +201,7 @@ native.reset = () => {
 	for (const feed of native.feeds.values()) {
 		feed.onmessage({
 			cursor: sequence,
-			event: { type: 'reset', messages: structuredClone(histories.get(feed.channel) ?? []) },
-			users: { type: 'snapshot', users: [...native.users.values()] }
+			event: { type: 'reset', messages: structuredClone(histories.get(feed.channel) ?? []) }
 		});
 	}
 };
@@ -232,6 +261,10 @@ export class SyncedState {
 			};
 		}
 		if (key === 'app_settings') native.settings = this;
+		if (key === 'user_directory') {
+			this.obj = { providers: { twitch: { users: {}, logins: {} } } };
+			native.userDirectory = this;
+		}
 	}
 	async sync() {
 		this.obj = structuredClone($state.snapshot(this.obj));
@@ -290,8 +323,7 @@ export const commands = {
 		native.feeds.set(request, { channel, onmessage: sink.onmessage });
 		sink.onmessage({
 			cursor: sequence,
-			event: { type: 'snapshot', messages: structuredClone(histories.get(channel) ?? []) },
-			users: { type: 'snapshot', users: [...native.users.values()] }
+			event: { type: 'snapshot', messages: structuredClone(histories.get(channel) ?? []) }
 		});
 		if (native.roomFailures[channel]) {
 			sink.onmessage({

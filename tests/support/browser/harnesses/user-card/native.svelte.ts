@@ -6,13 +6,13 @@ const callbacks = new Set<(event: { payload: any }) => void>();
 const preferences = $state(structuredClone(DEFAULT_APP_SETTINGS));
 
 let current: any = {
-	user: { user_id: '1', login: 'maya', display_name: '마야', color: null },
 	provider: 'twitch',
+	user_id: '1',
+	login: 'maya',
+	display_name: '마야',
 	profile_url: 'https://www.twitch.tv/maya',
-	profile_image_url: null,
 	channel_id: 'room',
 	channel_login: 'room',
-	badges: null,
 	profile_status: 'ready',
 	error: null,
 	pinned: false,
@@ -21,6 +21,83 @@ let current: any = {
 	revision: 1
 };
 
+const sharedStores = new Map<string, SyncedState>();
+
+export class SyncedState {
+	readonly name: string;
+	readonly mode = 'delta' as const;
+	readonly conflictPolicy = 'backend-wins' as const;
+	obj: any = $state({});
+	ready = $state(true);
+	revision: number | undefined = $state(1);
+	initialized = Promise.resolve();
+	released = false;
+	constructor(key: string, fallback: any) {
+		this.name = key;
+		if (key === 'user_directory') {
+			this.obj = {
+				providers: {
+					twitch: {
+						users: {
+							'1': {
+								user_id: '1',
+								login: 'maya',
+								display_name: '마야',
+								color: '#9146ff',
+								profile_image_url: null,
+								profile_url: 'https://www.twitch.tv/maya',
+								badges: {}
+							},
+							'2': {
+								user_id: '2',
+								login: 'bob',
+								display_name: 'Bob',
+								color: '#1e90ff',
+								profile_image_url: null,
+								profile_url: 'https://www.twitch.tv/bob',
+								badges: {}
+							}
+						},
+						logins: { maya: '1', bob: '2' }
+					}
+				}
+			};
+			native.userDirectory = this;
+		} else {
+			this.obj = structuredClone(fallback ?? {});
+		}
+	}
+	async sync() {
+		this.revision = (this.revision ?? 0) + 1;
+		return { status: 'synced' as const, revision: this.revision };
+	}
+	resync() {
+		return Promise.resolve();
+	}
+	close() {
+		return Promise.resolve();
+	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedState(key: string, fallback?: any) {
+	let store = sharedStores.get(key);
+	if (!store) {
+		store = new SyncedState(key, fallback);
+		sharedStores.set(key, store);
+	}
+	return store;
+}
+
+export const useSyncedState = acquireSyncedState;
+
+export async function closeAllSyncedStates() {
+	sharedStores.clear();
+}
+
 function makeChatMessage(index: number, id: string, text: string, extra: Record<string, any> = {}) {
 	return {
 		kind: 'chat',
@@ -28,9 +105,9 @@ function makeChatMessage(index: number, id: string, text: string, extra: Record<
 		broadcaster_user_id: current.channel_id,
 		broadcaster_user_name: current.channel_login,
 		broadcaster_user_login: current.channel_login,
-		chatter_user_id: current.user.user_id || '1',
-		chatter_user_login: current.user.login,
-		chatter_user_name: current.user.display_name,
+		chatter_user_id: current.user_id || '1',
+		chatter_user_login: current.login,
+		chatter_user_name: current.display_name,
 		message_id: id,
 		text,
 		fragments: [{ Text: { index: 0, text } }],
@@ -107,6 +184,7 @@ const native: any = (window.cardNative = {
 	ready: false,
 	heights: [] as number[],
 	resizeHeights: [] as number[],
+	titles: [] as string[],
 	closes: 0,
 	retries: 0,
 	urls: [] as string[],
@@ -115,9 +193,43 @@ const native: any = (window.cardNative = {
 	subscriptions: [] as { scope: any; target: any; request: any }[],
 	acks: [] as number[],
 	unsubscribes: 0,
+	userDirectory: null as SyncedState | null,
 	update(patch: Record<string, any>) {
 		current = { ...current, ...patch, revision: current.revision + 1 };
 		for (const callback of callbacks) callback({ payload: current });
+	},
+	updateUser(userId: string, patch: Record<string, any>, provider = 'twitch') {
+		const dir = this.userDirectory?.obj.providers[provider];
+		if (!dir) return;
+		const existing = dir.users[userId];
+		if (existing) {
+			if (patch.login && existing.login !== patch.login && dir.logins[existing.login] === userId) {
+				delete dir.logins[existing.login];
+			}
+			Object.assign(existing, patch);
+			if (patch.login) {
+				dir.logins[patch.login.toLowerCase()] = userId;
+			}
+		} else {
+			dir.users[userId] = {
+				user_id: userId,
+				login: patch.login ?? userId,
+				display_name: patch.display_name ?? patch.login ?? userId,
+				color: null,
+				profile_image_url: null,
+				profile_url: patch.login ? `https://www.twitch.tv/${patch.login}` : null,
+				badges: {},
+				...patch
+			};
+			dir.logins[dir.users[userId].login.toLowerCase()] = userId;
+		}
+		this.userDirectory!.revision = (this.userDirectory!.revision ?? 0) + 1;
+	},
+	setBadges(userId: string, channelId: string, badges: any[], provider = 'twitch') {
+		const user = this.userDirectory?.obj.providers[provider]?.users[userId];
+		if (!user) return;
+		user.badges[channelId] = badges;
+		this.userDirectory!.revision = (this.userDirectory!.revision ?? 0) + 1;
 	},
 	policy(value: boolean) {
 		preferences.chat.user_card_close_on_unfocus = value;
@@ -225,13 +337,6 @@ export const commands = {
 		cursor += 1;
 		onEvent.onmessage?.({
 			cursor,
-			users: {
-				type: 'snapshot',
-				users: [
-					{ user_id: '1', login: 'maya', display_name: '마야', color: '#9146ff' },
-					{ user_id: '2', login: 'bob', display_name: 'Bob', color: '#1e90ff' }
-				]
-			},
 			event: { type: 'snapshot', messages }
 		});
 		return ok(null);
@@ -253,6 +358,9 @@ export const getCurrentWindow = () => ({
 	},
 	async close() {
 		native.closes++;
+	},
+	async setTitle(title: string) {
+		native.titles.push(title);
 	}
 });
 export const appSettings = { initialized: Promise.resolve() };

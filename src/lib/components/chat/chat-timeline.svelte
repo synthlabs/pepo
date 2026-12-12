@@ -42,7 +42,12 @@
 		type PendingTranslations
 	} from '$lib/chat/translation';
 	import { formatUsername, type UsernameActivation } from '$lib/chat/username';
-	import { userDirectory } from '$lib/chat/users.svelte';
+	import {
+		activeRoomUsernameLayout,
+		hasUsernameLayoutChange,
+		type UsernameLayoutSnapshot
+	} from '$lib/chat/username-layout';
+	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
 	import { cn } from '$lib/utils';
 
 	const CHAT_MESSAGE_SELECTOR = '[data-chat-message-index]';
@@ -51,6 +56,8 @@
 	const RESUME_TRIM_CHUNK_SIZE = 64;
 
 	let {
+		provider,
+		users = usersStore,
 		chatSettings,
 		emoteSettings,
 		translationLayout,
@@ -68,6 +75,8 @@
 		empty,
 		onContentChange
 	}: {
+		provider: string;
+		users?: UsersStore;
 		chatSettings: ChatSettings;
 		emoteSettings: EmoteSettings;
 		translationLayout: ChatTranslationLayout;
@@ -110,7 +119,6 @@
 	let historyBoundary: HistoryBoundary | null = $state(null);
 	let initialHistoryLoaded = false;
 	let msgs: ChatTimelineEntry[] = $state.raw([]);
-	let systemMessageCount = $state(0);
 	let historyStart = $state(0);
 	let historyRenderQueued = false;
 	let historyScheduleGeneration = 0;
@@ -192,21 +200,23 @@
 		untrack(() => timestamps.configure(timestamp_locale, timestamp_style, show_timestamps));
 	});
 
-	const trackDirectoryLayout = $derived(
-		chatSettings.use_display_names_in_mentions || systemMessageCount > 0
-	);
 	const usernameLayout = $derived(
-		[
-			chatSettings.show_login_for_different_display_name,
-			chatSettings.use_display_names_in_mentions,
-			chatSettings.bold_mentions,
-			trackDirectoryLayout ? userDirectory.revision : 0
-		].join(':')
+		activeRoomUsernameLayout(provider, renderedMessages, users, {
+			showAuthor,
+			showLogin: chatSettings.show_login_for_different_display_name,
+			useDisplayNamesInMentions: chatSettings.use_display_names_in_mentions,
+			boldMentions: chatSettings.bold_mentions
+		})
 	);
+	let previousUsernameLayout: UsernameLayoutSnapshot | undefined;
 	$effect.pre(() => {
-		void usernameLayout;
+		const next = usernameLayout;
 		untrack(() => {
-			if (scrollController.beforeContentChange('username')) scrollController.afterContentChange();
+			const previous = previousUsernameLayout;
+			previousUsernameLayout = next;
+			if (previous && hasUsernameLayoutChange(previous, next)) {
+				if (scrollController.beforeContentChange('username')) scrollController.afterContentChange();
+			}
 		});
 	});
 
@@ -238,14 +248,6 @@
 	$effect(() => {
 		messageHistory.update();
 	});
-
-	function countSystemMessages(entries: readonly ChatTimelineEntry[]): number {
-		let count = 0;
-		for (const entry of entries) {
-			if (entry.kind === 'system') count += 1;
-		}
-		return count;
-	}
 
 	function cancelResumeTrim(): void {
 		resumeTrimGeneration += 1;
@@ -399,7 +401,6 @@
 				}
 				const wasPinned = scrollController.beforeReset();
 				msgs = historyTranslations.reset(msgs, frame.event.messages, frame.cursor);
-				systemMessageCount = countSystemMessages(msgs);
 				if (stageHistory) {
 					historySpacerHeight = 0;
 					const initialRows = Math.max(
@@ -436,7 +437,6 @@
 		unreadMessageCount = 0;
 		historySpacerHeight = 0;
 		msgs = [];
-		systemMessageCount = 0;
 		scrollController.resumeToBottom();
 		onContentChange?.(0);
 	}
@@ -456,7 +456,6 @@
 			attachPendingTranslation(message, pendingTranslations)
 		);
 		msgs = [...msgs, ...appended];
-		systemMessageCount += countSystemMessages(appended);
 
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
@@ -474,12 +473,7 @@
 				window.devicePixelRatio
 			);
 		}
-		let removedSystemMessages = 0;
-		for (let index = 0; index < count && index < msgs.length; index++) {
-			if (msgs[index].kind === 'system') removedSystemMessages += 1;
-		}
 		msgs = msgs.slice(count);
-		systemMessageCount -= removedSystemMessages;
 		historyStart = Math.max(0, historyStart - count);
 		historyTranslations.retain(msgs);
 		if (shouldRestore) scrollController.afterContentChange();
@@ -670,6 +664,8 @@
 				{#if msg.kind === 'system'}
 					<SystemMessageRow
 						message={msg}
+						{provider}
+						{users}
 						{onactivate}
 						settings={chatSettings}
 						centered={effectiveSystemCentered}
@@ -681,6 +677,12 @@
 						{/snippet}
 					</SystemMessageRow>
 				{:else}
+					{@const author = users.ref(provider, {
+						userId: msg.chatter_user_id,
+						login: msg.chatter_user_login ?? '',
+						displayName: msg.chatter_user_name,
+						color: msg.color
+					})}
 					{@const altEven = alternateByPosition
 						? (messagePosition + historyStart) % 2 === 0
 						: msg.channel_sequence % 2 === 0}
@@ -704,10 +706,7 @@
 							{#if showAuthor}
 								<span class="whitespace-nowrap">
 									<Username
-										userId={msg.chatter_user_id}
-										login={msg.chatter_user_login ?? ''}
-										displayName={msg.chatter_user_name}
-										color={msg.color}
+										user={author}
 										kind="author"
 										{onactivate}
 										channelId={msg.broadcaster_user_id}
@@ -718,6 +717,8 @@
 							{/if}
 							<MessageFragments
 								fragments={msg.fragments}
+								{provider}
+								{users}
 								channelId={msg.broadcaster_user_id}
 								channelLogin={msg.broadcaster_user_login}
 								{chatSettings}
@@ -739,8 +740,8 @@
 									translation={msg.translation}
 									authorName={showAuthor
 										? formatUsername(
-												msg.chatter_user_name,
-												msg.chatter_user_login ?? '',
+												author.displayName,
+												author.login,
 												chatSettings.show_login_for_different_display_name
 											)
 										: ''}

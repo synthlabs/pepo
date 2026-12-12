@@ -1,5 +1,6 @@
 use super::provider::{ChatProvider, ProviderAccount, ProviderRegistry, ProviderTasks};
 use super::timeline::SystemMessageInput;
+use super::users::{UserDirectoryState, USER_DIRECTORY_KEY};
 use super::{
     ChatEngine, ChatFeedContext, ChatFeedRequest, EngineStatus, FeedFrame, FeedScope, ProviderId,
 };
@@ -102,7 +103,22 @@ impl ChatRuntime {
             .map(|(id, account)| Ok((self.registry.get(id.as_str())?, account)))
             .collect::<Result<Vec<_>, String>>()?;
         self.stop(app);
-        let engine = ChatEngine::new(settings.chat);
+        let publisher_app = app.clone();
+        let engine = ChatEngine::with_user_publisher(
+            settings.chat,
+            Some(Arc::new(move |snapshot| {
+                publisher_app
+                    .state::<StateSyncer>()
+                    .update(USER_DIRECTORY_KEY, snapshot, true);
+            })),
+        );
+        for (provider, _) in &providers {
+            let url_provider = provider.clone();
+            engine.register_provider_profile_url(
+                provider.id(),
+                Arc::new(move |login| url_provider.user_profile_url(login)),
+            );
+        }
         engine.configure_translation(settings.translation);
         {
             let mut session = self.session.lock().unwrap();
@@ -121,6 +137,7 @@ impl ChatRuntime {
                     app.translation(),
                 )),
                 tauri::async_runtime::spawn(run_diagnostics(engine.clone())),
+                tauri::async_runtime::spawn(run_user_directory_sync(engine.clone())),
             ]);
             *session = Some(ChatSession {
                 engine: engine.clone(),
@@ -163,6 +180,13 @@ impl ChatRuntime {
 
     pub fn stop(&self, app: &AppHandle) {
         let stopped = Self::take_session(app, &mut self.session.lock().unwrap());
+        if stopped.is_none() {
+            app.state::<StateSyncer>().update(
+                USER_DIRECTORY_KEY,
+                UserDirectoryState::default(),
+                true,
+            );
+        }
         Self::finish_stop(app, stopped);
     }
 
@@ -548,5 +572,20 @@ pub async fn run_diagnostics(engine: Arc<ChatEngine>) {
                 if result.is_err() || !engine.active() { break; }
             }
         }
+    }
+}
+
+async fn run_user_directory_sync(engine: Arc<ChatEngine>) {
+    let mut rx = engine.user_changes();
+    while rx.changed().await.is_ok() {
+        if !engine.active() {
+            break;
+        }
+        engine.flush_users();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !engine.active() {
+            break;
+        }
+        engine.flush_users();
     }
 }

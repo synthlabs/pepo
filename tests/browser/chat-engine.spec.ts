@@ -402,7 +402,7 @@ const checkUsernamesSource = `async function checkUsernames() {
 	});
 	native.settings.obj.translation.layout = 'message_text';
 	await native.settings.sync();
-	native.users.clear();
+	native.clearUsers();
 	native.seed('usernames', 0);
 	for (let i = 0; i < 100; i++)
 		native.custom('usernames', {
@@ -485,6 +485,11 @@ const checkUsernamesSource = `async function checkUsernames() {
 	const spacer = translatedRow.querySelector('[data-chat-translation] [aria-hidden="true"] .font-bold');
 	const authorSpacerWidth = spacer.getBoundingClientRect().width;
 	require(Math.abs(author.getBoundingClientRect().width - spacer.getBoundingClientRect().width) < 1, 'Translation author spacer has a different width');
+	native.observe({ user_id: 'writer', login: 'writer', display_name: '새작성자표시이름', color: '#22aa66' });
+	await flush();
+	require(author.textContent === '새작성자표시이름' && getComputedStyle(author).color === 'rgb(34, 170, 102)', 'Author username did not update reactively from user_directory');
+	require(Math.abs(author.getBoundingClientRect().width - spacer.getBoundingClientRect().width) < 1, 'Translation author spacer fell out of lockstep after live author rename');
+	require(spacer.getBoundingClientRect().width > authorSpacerWidth, 'Translation author spacer did not grow on longer author display name');
 	native.reset();
 	await flush();
 	require(mentions()[0].textContent === '@메타데이터로변경된표시이름', 'Reset lost cached metadata');

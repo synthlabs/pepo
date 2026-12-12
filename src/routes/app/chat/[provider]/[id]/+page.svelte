@@ -443,6 +443,7 @@
 			<div class="relative min-h-0 grow">
 				<ChatTimeline
 					bind:this={timeline}
+					{provider}
 					{chatSettings}
 					{emoteSettings}
 					stageInitialHistory

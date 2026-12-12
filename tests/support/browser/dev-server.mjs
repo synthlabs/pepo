@@ -58,6 +58,7 @@ function harnessAliases(name) {
 					'$utils/log',
 					'$lib/stores/auth.svelte',
 					'$lib/stores/settings.svelte',
+					'tauri-svelte-synced-store',
 					'@tauri-apps/api/event',
 					'@tauri-apps/api/core'
 				].map((find) => ({ find, replacement: native })),
@@ -151,6 +152,7 @@ function harnessAliases(name) {
 					'$lib/stores/settings.svelte',
 					'$lib/errors/controller',
 					'$utils/log',
+					'tauri-svelte-synced-store',
 					'@tauri-apps/api/core',
 					'@tauri-apps/api/window',
 					'@tauri-apps/plugin-opener'

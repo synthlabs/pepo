@@ -153,7 +153,7 @@ for (const theme of ['dark', 'light'] as const) {
 					await evaluate(`document.body.textContent.includes('Badges not observed')`),
 					false
 				);
-				await evaluate('cardNative.update({ badges: [] })');
+				await evaluate(`cardNative.setBadges('1', 'room', [])`);
 				assert.equal(
 					await evaluate(`document.body.textContent.includes('No badges observed')`),
 					false
@@ -272,12 +272,29 @@ for (const theme of ['dark', 'light'] as const) {
 				assert.equal(await evaluate('cardNative.retries'), 1);
 
 				await evaluate(
-					`cardNative.update({ profile_status: 'ready', user: { user_id: '1', login: 'maya', display_name: '마야 — A longer display name that wraps', color: null }, badges: ['broadcaster', 'moderator', 'vip', 'subscriber', 'partner'].map(set_id => ({ set_id, id: '1', info: '', badge: { set_id: '', id: '', image_url_1x: '', image_url_2x: '', image_url_4x: '', title: '', description: '' } })) });`
+					`cardNative.update({ profile_status: 'ready' }); cardNative.updateUser('1', { display_name: '마야 — A longer display name that wraps', color: '#123456' }); cardNative.setBadges('1', 'room', ['broadcaster', 'moderator', 'vip', 'subscriber', 'partner'].map(set_id => ({ set_id, id: '1', info: '', badge: { set_id: '', id: '', image_url_1x: '', image_url_2x: '', image_url_4x: '', title: '', description: '' } })));`
 				);
 				await delay(50);
 				assert.equal(
 					await evaluate(`document.querySelector('[aria-label="Channel badges"]').children.length`),
 					5
+				);
+				assert.equal(
+					await evaluate(
+						`getComputedStyle(document.querySelector('[data-user-card-login]')).color`
+					),
+					'rgb(18, 52, 86)',
+					'@login uses Twitch chat color'
+				);
+				assert.equal(
+					await evaluate(`document.querySelector('h1').style.color`),
+					'',
+					'h1 display name stays uncolored'
+				);
+				assert.equal(
+					await evaluate(`cardNative.titles.at(-1)`),
+					'마야 — A longer display name that wraps #room',
+					'native title tracks reactive display name'
 				);
 				assert.deepEqual(
 					await evaluate('cardNative.heights'),
@@ -301,7 +318,7 @@ for (const theme of ['dark', 'light'] as const) {
 				);
 
 				await evaluate(
-					`cardNative.update({ user: { user_id: '1', login: 'maya', display_name: 'Maya', color: null } }); document.querySelector('[data-user-card-scroll]').scrollTop = 0`
+					`cardNative.updateUser('1', { display_name: 'Maya', color: null }); document.querySelector('[data-user-card-scroll]').scrollTop = 0`
 				);
 				await waitFor(`document.querySelector('h1').textContent.trim() === 'Maya'`);
 				const profileHeight = await evaluate<number>(
@@ -457,7 +474,18 @@ test('user-card channel history streams live, auto-grows until capped or manuall
 		fragments: [{ Text: { index: 0, text: 'in other room' } }],
 		message_type: 'text', badges: [], color: '#9146ff', translation: null, index: 500, channel_sequence: 1
 	}])`);
-	await evaluate(`cardNative.update({ channel_id: 'room-2', channel_login: 'other_room' })`);
+	await evaluate(
+		`cardNative.setBadges('1', 'room-2', [{ set_id: 'vip', id: '1', info: '', badge: { set_id: 'vip', id: '1', image_url_1x: '', image_url_2x: '', image_url_4x: '', title: 'VIP', description: '' } }]); cardNative.update({ channel_id: 'room-2', channel_login: 'other_room' })`
+	);
+	await waitFor(
+		`document.querySelector('[data-user-card-channel]').textContent.trim() === '#other_room'`
+	);
+	await waitFor(`cardNative.titles.at(-1) === '마야 #other_room'`);
+	assert.equal(
+		await evaluate(`document.querySelector('[aria-label="Channel badges"]').children.length`),
+		1,
+		'swapping channel updates channel-scoped badges reactively'
+	);
 	await waitFor(
 		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '1' && document.body.textContent.includes('in other room')`
 	);
