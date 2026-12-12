@@ -408,9 +408,25 @@ impl ChatProvider for TwitchChatProvider {
                     && current.identity.session == snapshot.identity.session)
                     .then_some(current.token)
             });
-            attempt
-                .send(client.get_client(), &snapshot.token, retry_token)
-                .await
+            let result = attempt
+                .send_with_duplicate_lookup(
+                    client.get_client(),
+                    &snapshot.token,
+                    retry_token,
+                    |sender_id| {
+                        engine.duplicate_retry_after_ms(TWITCH, broadcaster_id, sender_id, message)
+                    },
+                )
+                .await;
+            if result.is_ok() {
+                engine.record_sent_message(
+                    TWITCH,
+                    broadcaster_id,
+                    snapshot.identity.user_id.as_str(),
+                    message,
+                );
+            }
+            result
         })
     }
 

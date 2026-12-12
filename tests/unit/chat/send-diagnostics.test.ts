@@ -151,6 +151,28 @@ describe('chat send diagnostics', () => {
 		});
 	});
 
+	it('downgrades soft cooldown rejections to compact INFO records without message text', () => {
+		const log = logger();
+		const composer = new ComposerDiagnostics();
+		for (const kind of ['duplicate', 'slow_mode', 'rate_limited'] as const) {
+			const attempt = composer.begin(`private-${kind}-text`, 'maya', '1', log);
+			attempt.failed({ kind, retry_after_ms: kind === 'duplicate' ? 14_500 : null }, 'returned');
+		}
+		expect(log.warn).not.toHaveBeenCalled();
+		const cooldownLogs = log.info.mock.calls
+			.filter(([event]) => event === 'chat.send.frontend_cooldown')
+			.map(([, payload]) => JSON.parse(payload));
+		expect(cooldownLogs).toHaveLength(3);
+		expect(cooldownLogs[0]).toMatchObject({
+			kind: 'duplicate',
+			retry_after_ms: 14_500,
+			stage: 'returned'
+		});
+		expect(JSON.stringify(log.info.mock.calls)).not.toMatch(
+			/private-(duplicate|slow_mode|rate_limited)-text/
+		);
+	});
+
 	it('does not turn a logging failure into a failed send', () => {
 		const broken = () => {
 			throw new Error('logger unavailable');

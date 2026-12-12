@@ -8,8 +8,13 @@ const NOTICE = '[data-error-notice]';
 const COUNTER = '[data-chat-counter]';
 const INLINE = '[data-chat-input-error]';
 
-function failure(kind: string, message = `${kind} guidance`, details = 'private diagnostics') {
-	return { kind, message, details };
+function failure(
+	kind: string,
+	message = `${kind} guidance`,
+	details = 'private diagnostics',
+	retry_after_ms: number | null = null
+) {
+	return { kind, message, details, retry_after_ms };
 }
 
 async function openChatSubmit(app: BrowserApp, options: { clock?: boolean } = {}) {
@@ -682,18 +687,17 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 	await wait(`${INPUT}.value === 'Kappa '`);
 });
 
-test('a Twitch duplicate refusal keeps the composer feedback and logs without a toast', async ({
+test('a Twitch refusal keeps the composer feedback and logs as handled without a toast', async ({
 	app
 }) => {
 	const { run, wait, submit, settle } = await openChatSubmit(app);
-	const message =
-		'Your message was not sent because it is identical to the previous one you sent, less than 30 seconds ago.';
-	const index = await submit('repeated message');
-	await settle(index, failure('rejected', message, 'ChatMessageDropReason { code: MsgDuplicate }'));
+	const message = 'Your message is being checked by mods and has not been sent.';
+	const index = await submit('moderated message');
+	await settle(index, failure('rejected', message, 'ChatMessageDropReason { code: MsgRejected }'));
 	await wait(
 		`document.querySelector('${INLINE}')?.textContent.trim() === ${JSON.stringify(message)}`
 	);
-	await wait('chatNative.logs.some(log => log.handled && log.message.includes("MsgDuplicate"))');
+	await wait('chatNative.logs.some(log => log.handled && log.message.includes("MsgRejected"))');
 	assert.equal(await run('chatNative.captures.length'), 0);
 	assert.equal(await app.page.locator(NOTICE).count(), 0);
 
@@ -743,6 +747,154 @@ test('app-wide native errors stay in the main webview when user cards reopen', a
 		assert.equal(await app.evaluate('chatNative.snapshotRequests'), 0);
 		assert.equal(await app.page.locator(NOTICE).count(), 1);
 	}
+});
+
+test('soft chat cooldowns show amber status countdowns, restore empty drafts, and stay non-error', async ({
+	app
+}) => {
+	const { run, wait, type, submit, settle } = await openChatSubmit(app, { clock: true });
+
+	// Duplicate with known remaining time: live countdown, restores empty draft, no appErrors log, auto-dismisses at 5s.
+	const logsBefore = await run<number>('chatNative.logs.length');
+	let index = await submit('same message');
+	await settle(
+		index,
+		failure('duplicate', 'Wait 19s before sending the same message again.', 'MsgDuplicate', 18_400)
+	);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Wait 19s before sending the same message again.')`
+	);
+	assert.equal(await run(`document.querySelector('${INLINE}').getAttribute('role')`), 'status');
+	assert.equal(
+		await run(`document.querySelector('${INLINE}').getAttribute('data-chat-input-tone')`),
+		'cooldown'
+	);
+	assert.equal(
+		await run(`${INPUT}.value`),
+		'same message',
+		'restores rejected draft into empty input'
+	);
+	assert.equal(
+		await run('chatNative.logs.length'),
+		logsBefore,
+		'soft cooldown does not log appErrors'
+	);
+	assert.equal(await run('chatNative.captures.length'), 0);
+	assert.equal(await run(`document.querySelectorAll('${NOTICE}').length`), 0);
+
+	// Ticks down live each second.
+	await app.page.clock.fastForward(1000);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Wait 18s before sending the same message again.')`
+	);
+	await app.page.clock.fastForward(1000);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Wait 17s before sending the same message again.')`
+	);
+
+	// Still auto-dismisses after the usual 5s timeout.
+	await app.page.clock.fastForward(3200);
+	await wait(`!document.querySelector('${INLINE}')`, 8000);
+
+	// Duplicate with short remaining time (<5s) dismisses once countdown reaches 0s.
+	index = await submit('almost ready');
+	await settle(
+		index,
+		failure('duplicate', 'Wait 2s before sending the same message again.', 'MsgDuplicate', 1900)
+	);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Wait 2s before sending the same message again.')`
+	);
+	await app.page.clock.fastForward(1000);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Wait 1s before sending the same message again.')`
+	);
+	await app.page.clock.fastForward(1100);
+	await wait(`!document.querySelector('${INLINE}')`, 8000);
+
+	// Non-empty draft typed while in flight is NOT overwritten on soft cooldown.
+	index = await submit('first draft');
+	await type('keep typing');
+	await settle(
+		index,
+		failure(
+			'duplicate',
+			'Your message is identical to the one you sent within the last 30 seconds.',
+			'MsgDuplicate',
+			null
+		)
+	);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('identical to the one you sent within the last 30 seconds')`
+	);
+	assert.equal(await run(`${INPUT}.value`), 'keep typing', 'preserves non-empty draft');
+	assert.equal(await run(`document.querySelector('${INLINE}').getAttribute('role')`), 'status');
+
+	// Slow mode ticks down live and restores empty draft; successful send clears active cooldown notice.
+	await type('');
+	index = await submit('slow mode msg');
+	await settle(
+		index,
+		failure(
+			'slow_mode',
+			'This room is in slow mode and you are sending messages too quickly. You will be able to talk again in 12 seconds.',
+			'MsgSlowmode',
+			12_000
+		)
+	);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Slow mode is active — wait 12s before sending again.')`
+	);
+	assert.equal(await run(`${INPUT}.value`), 'slow mode msg');
+	await app.page.clock.fastForward(1000);
+	await wait(
+		`document.querySelector('${INLINE}')?.textContent.includes('Slow mode is active — wait 11s before sending again.')`
+	);
+	index = await submit('different message');
+	await settle(index);
+	await wait(`!document.querySelector('${INLINE}')`, 8000);
+
+	// Contrast & layout check for cooldown tone in light and dark themes.
+	const inspectCooldownContrast = `(() => {
+		const notice = document.querySelector('[data-chat-input-error]');
+		const style = getComputedStyle(notice);
+		const context = document.createElement('canvas').getContext('2d');
+		const luminance = (color) => {
+			context.clearRect(0, 0, 1, 1);
+			context.fillStyle = color;
+			context.fillRect(0, 0, 1, 1);
+			const rgb = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map((channel) => {
+				const value = channel / 255;
+				return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+			});
+			return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+		};
+		const foreground = luminance(style.color);
+		const background = luminance(style.backgroundColor);
+		return {
+			role: notice.getAttribute('role'),
+			tone: notice.getAttribute('data-chat-input-tone'),
+			contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+		};
+	})()`;
+	index = await submit('contrast check');
+	await settle(
+		index,
+		failure('duplicate', 'Wait 15s before sending the same message again.', 'MsgDuplicate', 15_000)
+	);
+	await wait(`!!document.querySelector('${INLINE}')`);
+	for (const theme of ['light', 'dark']) {
+		await run(`document.documentElement.classList.toggle('dark', ${theme === 'dark'})`);
+		const state = await run<{ role: string; tone: string; contrast: number }>(
+			inspectCooldownContrast
+		);
+		assert.equal(state.role, 'status', theme);
+		assert.equal(state.tone, 'cooldown', theme);
+		assert(state.contrast >= 4.5, `${theme} cooldown contrast ${state.contrast}`);
+	}
+	await run("document.documentElement.classList.remove('dark')");
+	assert.equal(await run('chatNative.logs.length'), logsBefore);
+	assert.equal(await run('chatNative.captures.length'), 0);
 });
 
 test('native log errors and window error capture toggle', async ({ app }) => {

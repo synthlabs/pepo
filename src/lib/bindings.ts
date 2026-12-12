@@ -246,9 +246,10 @@ export type ChatSendError = {
 	message: string,
 	details: string,
 	attempt_id: string | null,
+	retry_after_ms: number | null,
 };
 
-export type ChatSendErrorKind = "authentication" | "permission_denied" | "rate_limited" | "rejected" | "connection" | "timeout" | "unexpected";
+export type ChatSendErrorKind = "authentication" | "permission_denied" | "duplicate" | "slow_mode" | "rate_limited" | "rejected" | "connection" | "timeout" | "unexpected";
 
 export type ChatSendKeyEvent = {
 	key: string,

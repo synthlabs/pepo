@@ -4,6 +4,7 @@ import type {
 	Emote,
 	EmoteCompletionDiagnostics
 } from '$lib/bindings';
+import { isSoftCooldownKind } from './send-errors';
 
 interface DiagnosticLogger {
 	info: (...values: unknown[]) => void;
@@ -151,6 +152,19 @@ class ChatSendAttempt {
 
 	failed(error: unknown, stage: 'returned' | 'invoke') {
 		const kind = error && typeof error === 'object' && 'kind' in error ? error.kind : null;
+		if (stage === 'returned' && isSoftCooldownKind(kind)) {
+			const retryAfterMs =
+				error && typeof error === 'object' && 'retry_after_ms' in error
+					? error.retry_after_ms
+					: null;
+			this.log('info', 'frontend_cooldown', {
+				...this.record(),
+				stage,
+				kind,
+				retry_after_ms: typeof retryAfterMs === 'number' ? retryAfterMs : null
+			});
+			return;
+		}
 		this.log('warn', 'frontend_failure', {
 			...this.record(),
 			stage,

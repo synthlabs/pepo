@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use store::{
     MemoryRepository, MessageAuthor, MessageRepository, StoreMetrics, UserHistoryScope,
     UserHistoryTarget,
@@ -132,6 +132,90 @@ pub struct RoomLease {
     provider: ProviderId,
 }
 
+const MAX_RECENT_SENDS_PER_SENDER: usize = 32;
+const RECENT_SEND_RETENTION: Duration = Duration::from_secs(35);
+const MAX_NEGATIVE_CLOCK_SKEW_SECS: i64 = -2;
+
+struct RecentSentMessage {
+    normalized_text: String,
+    sent_at: Instant,
+}
+
+#[derive(Default)]
+struct RecentSends {
+    by_sender: HashMap<(String, String), VecDeque<RecentSentMessage>>,
+}
+
+impl RecentSends {
+    fn record(&mut self, broadcaster_id: &str, sender_id: &str, message: &str, now: Instant) {
+        let normalized = crate::chat_send::normalize_duplicate_key(message);
+        if normalized.is_empty() {
+            return;
+        }
+        let queue = self
+            .by_sender
+            .entry((broadcaster_id.to_owned(), sender_id.to_owned()))
+            .or_default();
+        while queue.front().is_some_and(|entry| {
+            now.saturating_duration_since(entry.sent_at) >= RECENT_SEND_RETENTION
+        }) {
+            queue.pop_front();
+        }
+        queue.push_back(RecentSentMessage {
+            normalized_text: normalized.to_owned(),
+            sent_at: now,
+        });
+        while queue.len() > MAX_RECENT_SENDS_PER_SENDER {
+            queue.pop_front();
+        }
+    }
+
+    fn duplicate_retry_after_ms(
+        &self,
+        broadcaster_id: &str,
+        sender_id: &str,
+        normalized_text: &str,
+        now: Instant,
+    ) -> Option<u32> {
+        let queue = self
+            .by_sender
+            .get(&(broadcaster_id.to_owned(), sender_id.to_owned()))?;
+        let entry = queue
+            .iter()
+            .rev()
+            .find(|entry| entry.normalized_text == normalized_text)?;
+        let elapsed = now.saturating_duration_since(entry.sent_at);
+        if elapsed >= crate::chat_send::DUPLICATE_WINDOW {
+            return None;
+        }
+        let remaining = crate::chat_send::DUPLICATE_WINDOW - elapsed;
+        let ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+        (ms > 0).then_some(ms)
+    }
+}
+
+pub(crate) fn duplicate_retry_after_ms_from_timestamp(
+    ts: &str,
+    now: jiff::Timestamp,
+) -> Option<u32> {
+    let sent_ts: jiff::Timestamp = ts.parse().ok()?;
+    let signed = now.duration_since(sent_ts);
+    if signed < jiff::SignedDuration::from_secs(MAX_NEGATIVE_CLOCK_SKEW_SECS) {
+        return None;
+    }
+    let elapsed = if signed.is_negative() {
+        Duration::ZERO
+    } else {
+        signed.unsigned_abs()
+    };
+    if elapsed >= crate::chat_send::DUPLICATE_WINDOW {
+        return None;
+    }
+    let remaining = crate::chat_send::DUPLICATE_WINDOW - elapsed;
+    let ms = remaining.as_millis().min(u32::MAX as u128) as u32;
+    (ms > 0).then_some(ms)
+}
+
 #[derive(Default)]
 pub(crate) struct ProviderRooms {
     pub membership: Membership,
@@ -139,6 +223,7 @@ pub(crate) struct ProviderRooms {
     pub failures: HashMap<String, RoomFailure>,
     pub status: EngineStatus,
     recent_limit: Option<usize>,
+    recent_sends: RecentSends,
 }
 
 pub struct EngineState {
@@ -843,6 +928,83 @@ impl ChatEngine {
     }
     pub fn metrics(&self) -> StoreMetrics {
         self.state.lock().unwrap().repository.metrics()
+    }
+
+    pub fn record_sent_message(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        sender_id: &str,
+        message: &str,
+    ) {
+        self.record_sent_message_at(provider, broadcaster_id, sender_id, message, Instant::now());
+    }
+
+    pub(crate) fn record_sent_message_at(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        sender_id: &str,
+        message: &str,
+        now: Instant,
+    ) {
+        let mut s = self.state.lock().unwrap();
+        if !s.active {
+            return;
+        }
+        s.rooms_for_mut(provider)
+            .recent_sends
+            .record(broadcaster_id, sender_id, message, now);
+    }
+
+    pub fn duplicate_retry_after_ms(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        sender_id: &str,
+        message: &str,
+    ) -> Option<u32> {
+        self.duplicate_retry_after_ms_at(
+            provider,
+            broadcaster_id,
+            sender_id,
+            message,
+            Instant::now(),
+            jiff::Timestamp::now(),
+        )
+    }
+
+    pub(crate) fn duplicate_retry_after_ms_at(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        sender_id: &str,
+        message: &str,
+        now_monotonic: Instant,
+        now_wall: jiff::Timestamp,
+    ) -> Option<u32> {
+        let normalized = crate::chat_send::normalize_duplicate_key(message);
+        if normalized.is_empty() {
+            return None;
+        }
+        let s = self.state.lock().unwrap();
+        if let Some(ms) = s.providers.get(&provider).and_then(|rooms| {
+            rooms.recent_sends.duplicate_retry_after_ms(
+                broadcaster_id,
+                sender_id,
+                normalized,
+                now_monotonic,
+            )
+        }) {
+            return Some(ms);
+        }
+        let ts = s.repository.last_matching_user_message_ts(
+            provider,
+            broadcaster_id,
+            sender_id,
+            normalized,
+        )?;
+        duplicate_retry_after_ms_from_timestamp(&ts, now_wall)
     }
     pub fn shutdown(&self) {
         let _publish = self.user_publish_lock.lock().unwrap();

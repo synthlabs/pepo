@@ -87,6 +87,13 @@ pub trait MessageRepository: Send {
         login: &str,
         message_id: &str,
     ) -> Option<MessageAuthor>;
+    fn last_matching_user_message_ts(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        user_id: &str,
+        normalized_text: &str,
+    ) -> Option<String>;
     fn translation_candidates(
         &self,
         provider: ProviderId,
@@ -264,6 +271,25 @@ impl MessageRepository for MemoryRepository {
                 user_id: message.chatter_user_id.clone(),
                 login: message.chatter_user_login.clone(),
             })
+    }
+    fn last_matching_user_message_ts(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        user_id: &str,
+        normalized_text: &str,
+    ) -> Option<String> {
+        if normalized_text.is_empty() {
+            return None;
+        }
+        let room = self.providers.get(&provider)?.rooms.get(broadcaster_id)?;
+        room.iter()
+            .rev()
+            .filter_map(|entry| entry.message.as_chat())
+            .find(|message| {
+                message.chatter_user_id == user_id && message.text.trim() == normalized_text
+            })
+            .map(|message| message.ts.clone())
     }
     fn translation_candidates(
         &self,

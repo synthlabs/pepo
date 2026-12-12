@@ -1310,3 +1310,105 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
     assert!(e.state.lock().unwrap().leases.is_empty());
     assert!(e.state.lock().unwrap().subscribers.is_empty());
 }
+
+#[test]
+fn duplicate_retry_after_uses_recent_sends_then_eventsub_history_and_clears_on_shutdown() {
+    use std::time::{Duration, Instant};
+
+    let e = engine(50);
+    let provider = crate::chat::ProviderId::TWITCH;
+    let t0 = Instant::now();
+    let wall: jiff::Timestamp = "2026-12-12T12:00:30Z".parse().unwrap();
+
+    // Primary source: monotonic recent-send tracker with whitespace trimming and room/user scoping.
+    e.record_sent_message_at(provider, "c1", "u1", "  hello world  ", t0);
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(
+            provider,
+            "c1",
+            "u1",
+            "hello world",
+            t0 + Duration::from_millis(12_400),
+            wall
+        ),
+        Some(17_600)
+    );
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(
+            provider,
+            "c2",
+            "u1",
+            "hello world",
+            t0 + Duration::from_secs(5),
+            wall
+        ),
+        None
+    );
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(
+            provider,
+            "c1",
+            "u2",
+            "hello world",
+            t0 + Duration::from_secs(5),
+            wall
+        ),
+        None
+    );
+    // Past 30s window expires cleanly.
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(
+            provider,
+            "c1",
+            "u1",
+            "hello world",
+            t0 + Duration::from_secs(30),
+            wall
+        ),
+        None
+    );
+
+    // Fallback source: EventSub room history (e.g., message sent from another Twitch client).
+    let mut from_other_client = chat_from("c1", "room1", "u1", "maya", "m-ext", "sent elsewhere");
+    from_other_client.ts = "2026-12-12T12:00:18Z".into();
+    assert!(e.insert(from_other_client));
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(
+            provider,
+            "c1",
+            "u1",
+            "sent elsewhere",
+            t0 + Duration::from_secs(40),
+            wall
+        ),
+        Some(18_000)
+    );
+
+    // Minor negative clock skew (<=2s) clamps to full 30s window; larger skew falls back to None.
+    let mut slight_skew = chat_from("c1", "room1", "u1", "maya", "m-skew-ok", "tiny skew");
+    slight_skew.ts = "2026-12-12T12:00:31Z".into();
+    assert!(e.insert(slight_skew));
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(provider, "c1", "u1", "tiny skew", t0, wall),
+        Some(30_000)
+    );
+
+    let mut bad_skew = chat_from("c1", "room1", "u1", "maya", "m-skew-bad", "bad skew");
+    bad_skew.ts = "2026-12-12T12:00:35Z".into();
+    assert!(e.insert(bad_skew));
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(provider, "c1", "u1", "bad skew", t0, wall),
+        None
+    );
+
+    // Shutdown clears recent sends and repository history.
+    e.shutdown();
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(provider, "c1", "u1", "hello world", t0, wall),
+        None
+    );
+    assert_eq!(
+        e.duplicate_retry_after_ms_at(provider, "c1", "u1", "sent elsewhere", t0, wall),
+        None
+    );
+}

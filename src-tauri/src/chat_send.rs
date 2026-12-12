@@ -16,6 +16,7 @@ use twitch_api::{HelixClient, HttpClient};
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const COMPARISON_WINDOW: Duration = Duration::from_secs(120);
 const RECENT_SEND_LIMIT: usize = 256;
+pub const DUPLICATE_WINDOW: Duration = Duration::from_secs(30);
 static RECENT_SENDS: LazyLock<Mutex<RecentSends>> = LazyLock::new(Mutex::default);
 
 #[derive(Clone, Debug, PartialEq, Serialize, specta::Type)]
@@ -23,11 +24,19 @@ static RECENT_SENDS: LazyLock<Mutex<RecentSends>> = LazyLock::new(Mutex::default
 pub enum ChatSendErrorKind {
     Authentication,
     PermissionDenied,
+    Duplicate,
+    SlowMode,
     RateLimited,
     Rejected,
     Connection,
     Timeout,
     Unexpected,
+}
+
+impl ChatSendErrorKind {
+    pub fn is_soft_cooldown(&self) -> bool {
+        matches!(self, Self::Duplicate | Self::SlowMode | Self::RateLimited)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -36,6 +45,7 @@ pub struct ChatSendError {
     pub message: String,
     pub details: String,
     pub attempt_id: Option<String>,
+    pub retry_after_ms: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, specta::Type)]
@@ -274,13 +284,27 @@ impl<'a> SendAttempt<'a> {
         attempt
     }
 
+    #[cfg(test)]
     pub async fn send<C: HttpClient<Error = reqwest::Error>>(
         &self,
         client: &C,
         token: &twitch_oauth2::UserToken,
         retry_token: Option<impl Future<Output = Option<twitch_oauth2::UserToken>>>,
     ) -> Result<(), ChatSendError> {
-        let mut outcome = self.send_once(client, token, 1).await;
+        self.send_with_duplicate_lookup(client, token, retry_token, |_| None)
+            .await
+    }
+
+    pub async fn send_with_duplicate_lookup<C: HttpClient<Error = reqwest::Error>>(
+        &self,
+        client: &C,
+        token: &twitch_oauth2::UserToken,
+        retry_token: Option<impl Future<Output = Option<twitch_oauth2::UserToken>>>,
+        lookup_duplicate_retry_after: impl Fn(&str) -> Option<u32>,
+    ) -> Result<(), ChatSendError> {
+        let mut outcome = self
+            .send_once(client, token, 1, &lookup_duplicate_retry_after)
+            .await;
         if let Some(retry_token) = retry_token.filter(|_| outcome.can_retry) {
             tokio::time::sleep(RETRY_DELAY).await;
             if let Some(retry_token) = retry_token.await {
@@ -292,7 +316,9 @@ impl<'a> SendAttempt<'a> {
                     "request_number": 2,
                 });
                 warn!("chat.send.native_retry {retry}");
-                outcome = self.send_once(client, &retry_token, 2).await;
+                outcome = self
+                    .send_once(client, &retry_token, 2, &lookup_duplicate_retry_after)
+                    .await;
             }
         }
 
@@ -307,6 +333,7 @@ impl<'a> SendAttempt<'a> {
         client: &C,
         token: &twitch_oauth2::UserToken,
         request_number: u8,
+        lookup_duplicate_retry_after: &impl Fn(&str) -> Option<u32>,
     ) -> WireOutcome {
         let metadata = OnceLock::new();
         let client = HelixClient::with_client(SendTransport {
@@ -319,7 +346,22 @@ impl<'a> SendAttempt<'a> {
             .await;
         let http = metadata.get();
         match result {
-            Ok(response) => self.response(sender_id, response, http, request_number),
+            Ok(response) => {
+                let duplicate_retry_after_ms = (!response.is_sent
+                    && matches!(
+                        response.drop_reason.as_ref().map(|reason| &reason.code),
+                        Some(ChatMessageDropCode::MsgDuplicate)
+                    ))
+                .then(|| lookup_duplicate_retry_after(sender_id))
+                .flatten();
+                self.response(
+                    sender_id,
+                    response,
+                    http,
+                    request_number,
+                    duplicate_retry_after_ms,
+                )
+            }
             Err(error) => WireOutcome {
                 result: Err(self.request_error(sender_id, error, http, request_number)),
                 comparison: None,
@@ -365,6 +407,11 @@ impl<'a> SendAttempt<'a> {
         let mut record = self.record(sender_id, http, request_number);
         record["kind"] = serde_json::json!(error.kind);
         record["outcome"] = outcome;
+        if error.kind.is_soft_cooldown() {
+            record["retry_after_ms"] = serde_json::json!(error.retry_after_ms);
+            info!("chat.send.native_cooldown {record}");
+            return error;
+        }
         record["message"] = serde_json::json!(self.message);
         record["unusual_codepoints"] = serde_json::json!(self.message.chars().enumerate()
             .filter(|(_, ch)| !ch.is_ascii_graphic())
@@ -391,6 +438,7 @@ impl<'a> SendAttempt<'a> {
         response: SendChatMessageResponse,
         http: Option<&SendResponseMetadata>,
         request_number: u8,
+        duplicate_retry_after_ms: Option<u32>,
     ) -> WireOutcome {
         let comparison = SendOutcome::from_response(&response);
         let can_retry = comparison == Some(SendOutcome::Rejected) && response.message_id.is_none();
@@ -399,7 +447,7 @@ impl<'a> SendAttempt<'a> {
             "message_id": response.message_id,
             "drop_reason": response.drop_reason,
         });
-        let result = match check_response(response) {
+        let result = match check_response(response, duplicate_retry_after_ms) {
             Ok(()) => {
                 let mut record = self.record(Some(sender_id), http, Some(request_number));
                 record["outcome"] = outcome;
@@ -451,8 +499,39 @@ impl<'a> SendAttempt<'a> {
 }
 
 const UNEXPECTED_MESSAGE: &str = "Could not send this message.";
+const DEFAULT_DUPLICATE_MESSAGE: &str =
+    "Your message is identical to the one you sent within the last 30 seconds.";
+const DEFAULT_SLOWMODE_MESSAGE: &str = "This room is in slow mode. Wait before sending again.";
+const DEFAULT_RATELIMIT_MESSAGE: &str =
+    "Your message was not sent because you are sending messages too quickly.";
 
 type RequestError = ClientRequestError<reqwest::Error>;
+
+pub fn normalize_duplicate_key(message: &str) -> &str {
+    message.trim()
+}
+
+pub fn format_duplicate_wait_message(retry_after_ms: u32) -> String {
+    let seconds = retry_after_ms.div_ceil(1000).max(1);
+    format!("Wait {seconds}s before sending the same message again.")
+}
+
+pub fn parse_slowmode_retry_after_ms(message: &str) -> Option<u32> {
+    let tokens: Vec<&str> = message.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        let unit = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        if !(unit.eq_ignore_ascii_case("second") || unit.eq_ignore_ascii_case("seconds")) {
+            continue;
+        }
+        let Ok(seconds) = pair[0].parse::<u32>() else {
+            continue;
+        };
+        if seconds > 0 {
+            return seconds.checked_mul(1000);
+        }
+    }
+    None
+}
 
 impl ChatSendError {
     pub(crate) fn unavailable_provider(
@@ -464,6 +543,7 @@ impl ChatSendError {
             message: "Could not send the chat message.".into(),
             details: error,
             attempt_id: diagnostics.map(|value| value.attempt_id.clone()),
+            retry_after_ms: None,
         }
     }
 
@@ -473,7 +553,13 @@ impl ChatSendError {
             message: message.into(),
             details,
             attempt_id: None,
+            retry_after_ms: None,
         }
+    }
+
+    fn with_retry_after_ms(mut self, retry_after_ms: Option<u32>) -> Self {
+        self.retry_after_ms = retry_after_ms.filter(|&ms| ms > 0);
+        self
     }
 
     pub fn missing_token() -> Self {
@@ -538,18 +624,57 @@ fn request_details(error: &RequestError) -> String {
     }
 }
 
-pub fn check_response(response: SendChatMessageResponse) -> Result<(), ChatSendError> {
+pub fn check_response(
+    response: SendChatMessageResponse,
+    duplicate_retry_after_ms: Option<u32>,
+) -> Result<(), ChatSendError> {
     if response.is_sent {
         return Ok(());
     }
     let details = format!("{response:?}");
     if let Some(reason) = response.drop_reason {
-        if !reason.message.trim().is_empty() {
-            return Err(ChatSendError::new(
-                ChatSendErrorKind::Rejected,
-                reason.message,
-                details,
-            ));
+        let non_empty_message = (!reason.message.trim().is_empty()).then_some(reason.message);
+        match reason.code {
+            ChatMessageDropCode::MsgDuplicate => {
+                let retry_after_ms = duplicate_retry_after_ms.filter(|&ms| ms > 0);
+                let message = retry_after_ms
+                    .map(format_duplicate_wait_message)
+                    .or(non_empty_message)
+                    .unwrap_or_else(|| DEFAULT_DUPLICATE_MESSAGE.to_owned());
+                return Err(
+                    ChatSendError::new(ChatSendErrorKind::Duplicate, message, details)
+                        .with_retry_after_ms(retry_after_ms),
+                );
+            }
+            ChatMessageDropCode::MsgSlowmode => {
+                let retry_after_ms = non_empty_message
+                    .as_deref()
+                    .and_then(parse_slowmode_retry_after_ms);
+                let message =
+                    non_empty_message.unwrap_or_else(|| DEFAULT_SLOWMODE_MESSAGE.to_owned());
+                return Err(
+                    ChatSendError::new(ChatSendErrorKind::SlowMode, message, details)
+                        .with_retry_after_ms(retry_after_ms),
+                );
+            }
+            ChatMessageDropCode::MsgRatelimit => {
+                let message =
+                    non_empty_message.unwrap_or_else(|| DEFAULT_RATELIMIT_MESSAGE.to_owned());
+                return Err(ChatSendError::new(
+                    ChatSendErrorKind::RateLimited,
+                    message,
+                    details,
+                ));
+            }
+            _ => {
+                if let Some(message) = non_empty_message {
+                    return Err(ChatSendError::new(
+                        ChatSendErrorKind::Rejected,
+                        message,
+                        details,
+                    ));
+                }
+            }
         }
     }
     Err(ChatSendError::new(
@@ -652,17 +777,21 @@ mod tests {
 
     #[test]
     fn confirms_delivery_and_preserves_known_or_unknown_refusals() {
-        assert!(check_response(response(true, serde_json::Value::Null)).is_ok());
+        assert!(check_response(response(true, serde_json::Value::Null), None).is_ok());
         for code in ["msg_rejected", "future_code"] {
-            let error = check_response(response(
-                false,
-                serde_json::json!({
-                    "code": code, "message": "Your message is being checked by mods.",
-                }),
-            ))
+            let error = check_response(
+                response(
+                    false,
+                    serde_json::json!({
+                        "code": code, "message": "Your message is being checked by mods.",
+                    }),
+                ),
+                None,
+            )
             .unwrap_err();
             assert_eq!(error.kind, ChatSendErrorKind::Rejected);
             assert_eq!(error.message, "Your message is being checked by mods.");
+            assert_eq!(error.retry_after_ms, None);
             assert!(error.details.contains("code"));
         }
     }
@@ -686,14 +815,108 @@ mod tests {
             ),
             None,
             1,
+            None,
         )
         .result
         .unwrap_err();
 
-        assert_eq!(error.kind, ChatSendErrorKind::Rejected);
+        assert_eq!(error.kind, ChatSendErrorKind::Duplicate);
         assert_eq!(error.message, message);
+        assert_eq!(error.retry_after_ms, None);
         assert_eq!(error.attempt_id.as_deref(), Some("duplicate-attempt"));
         assert!(error.details.contains("MsgDuplicate"));
+    }
+
+    #[test]
+    fn classifies_soft_cooldowns_and_parses_retry_durations() {
+        let duplicate_timed = check_response(
+            response(
+                false,
+                serde_json::json!({
+                    "code": "msg_duplicate",
+                    "message": "Your message is identical to the one you sent within the last 30 seconds.",
+                }),
+            ),
+            Some(17_200),
+        )
+        .unwrap_err();
+        assert_eq!(duplicate_timed.kind, ChatSendErrorKind::Duplicate);
+        assert!(duplicate_timed.kind.is_soft_cooldown());
+        assert_eq!(duplicate_timed.retry_after_ms, Some(17_200));
+        assert_eq!(
+            duplicate_timed.message,
+            "Wait 18s before sending the same message again."
+        );
+
+        let duplicate_unknown = check_response(
+            response(
+                false,
+                serde_json::json!({
+                    "code": "msg_duplicate",
+                    "message": "Your message is identical to the one you sent within the last 30 seconds.",
+                }),
+            ),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(duplicate_unknown.kind, ChatSendErrorKind::Duplicate);
+        assert_eq!(duplicate_unknown.retry_after_ms, None);
+        assert_eq!(
+            duplicate_unknown.message,
+            "Your message is identical to the one you sent within the last 30 seconds."
+        );
+
+        let duplicate_zero = check_response(
+            response(
+                false,
+                serde_json::json!({"code": "msg_duplicate", "message": "  "}),
+            ),
+            Some(0),
+        )
+        .unwrap_err();
+        assert_eq!(duplicate_zero.kind, ChatSendErrorKind::Duplicate);
+        assert_eq!(duplicate_zero.retry_after_ms, None);
+        assert_eq!(duplicate_zero.message, DEFAULT_DUPLICATE_MESSAGE);
+
+        let slowmode_plural = check_response(
+            response(
+                false,
+                serde_json::json!({
+                    "code": "msg_slowmode",
+                    "message": "This room is in slow mode and you are sending messages too quickly. You will be able to talk again in 15 seconds.",
+                }),
+            ),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(slowmode_plural.kind, ChatSendErrorKind::SlowMode);
+        assert!(slowmode_plural.kind.is_soft_cooldown());
+        assert_eq!(slowmode_plural.retry_after_ms, Some(15_000));
+
+        assert_eq!(
+            parse_slowmode_retry_after_ms("You will be able to talk again in 1 second."),
+            Some(1_000)
+        );
+        assert_eq!(
+            parse_slowmode_retry_after_ms("You will be able to talk again in 0 seconds."),
+            None
+        );
+        assert_eq!(parse_slowmode_retry_after_ms("Slow mode active."), None);
+
+        let ratelimit = check_response(
+            response(
+                false,
+                serde_json::json!({
+                    "code": "msg_ratelimit",
+                    "message": "Your message was not sent because you are sending messages too quickly.",
+                }),
+            ),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(ratelimit.kind, ChatSendErrorKind::RateLimited);
+        assert!(ratelimit.kind.is_soft_cooldown());
+        assert_eq!(ratelimit.retry_after_ms, None);
     }
 
     #[test]
@@ -703,7 +926,9 @@ mod tests {
             serde_json::json!({"code":"future_code", "message":"  "}),
         ] {
             assert_eq!(
-                check_response(response(false, reason)).unwrap_err().kind,
+                check_response(response(false, reason), None)
+                    .unwrap_err()
+                    .kind,
                 ChatSendErrorKind::Unexpected
             );
         }
@@ -893,6 +1118,64 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let duplicate = SendAttempt::new(
+                "1",
+                "private-duplicate-message",
+                Some(ChatSendDiagnostics {
+                    attempt_id: "duplicate-id".into(),
+                    channel_login: "maya".into(),
+                    last_completion: Some(completion.clone()),
+                    key_events: Vec::new(),
+                }),
+            );
+            let duplicate_error = duplicate
+                .send_with_duplicate_lookup(
+                    &MockTransport::new(
+                        "private-duplicate-message",
+                        Ok(refused_reply(
+                            "msg_duplicate",
+                            "",
+                            "Your message is identical to the one you sent within the last 30 seconds.",
+                        )),
+                    ),
+                    &token,
+                    NO_RETRY,
+                    |_| Some(12_300),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(duplicate_error.kind, ChatSendErrorKind::Duplicate);
+            assert_eq!(duplicate_error.retry_after_ms, Some(12_300));
+            let rate_limited_response = tauri::http::Response::builder()
+                .status(429)
+                .body(
+                    r#"{"error":"Too Many Requests","status":429,"message":"private diagnostic"}"#
+                        .into(),
+                )
+                .unwrap();
+            let rate_limited = SendAttempt::new(
+                "1",
+                "private-ratelimit-message",
+                Some(ChatSendDiagnostics {
+                    attempt_id: "ratelimit-id".into(),
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(
+                rate_limited
+                    .send(
+                        &MockTransport::new(
+                            "private-ratelimit-message",
+                            Ok(rate_limited_response),
+                        ),
+                        &token,
+                        NO_RETRY,
+                    )
+                    .await
+                    .unwrap_err()
+                    .kind,
+                ChatSendErrorKind::RateLimited
+            );
             let rejection = SendAttempt::new(
                 "1",
                 payload,
@@ -1000,6 +1283,8 @@ mod tests {
         .await;
         let output = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(!output.contains("private-success-message"));
+        assert!(!output.contains("private-duplicate-message"));
+        assert!(!output.contains("private-ratelimit-message"));
         assert!(!output.contains("private-success-emote"));
         assert!(!output.contains("secret request body"));
         assert!(!output.contains("private diagnostic"));
@@ -1010,6 +1295,16 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap())
             .collect();
+        let duplicate_record = records
+            .iter()
+            .find(|record| {
+                record["attempt_id"] == "duplicate-id" && record.get("retry_after_ms").is_some()
+            })
+            .unwrap();
+        assert_eq!(duplicate_record["kind"], "duplicate");
+        assert_eq!(duplicate_record["retry_after_ms"], 12_300);
+        assert!(duplicate_record.get("message").is_none());
+        assert!(output.contains("INFO") && output.contains("chat.send.native_cooldown"));
         let rejection = records
             .iter()
             .find(|record| {

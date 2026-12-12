@@ -5,10 +5,12 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
+	import Clock from '@lucide/svelte/icons/clock';
 	import Smile from '@lucide/svelte/icons/smile';
 	import {
 		commands,
 		type ChatRoomInfo,
+		type ChatSendErrorKind,
 		type Emote as EmoteType,
 		type MentionSuggestion
 	} from '$lib/bindings.ts';
@@ -35,7 +37,11 @@
 		type ComposerCompletionSnapshot,
 		type EmoteCompletionMode
 	} from '$lib/chat/send-diagnostics';
-	import { captureChatSendError } from '$lib/chat/send-errors';
+	import {
+		captureChatSendError,
+		formatCooldownMessage,
+		type ChatSendFeedbackTone
+	} from '$lib/chat/send-errors';
 	import { openUserCard } from '$lib/chat/user-card';
 	import { authState } from '$lib/stores/auth.svelte';
 	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
@@ -56,9 +62,26 @@
 	const composerDiagnostics = new ComposerDiagnostics();
 	let hasInput = $derived(chatInput.length > 0);
 	let showCounter = $derived(chatInput.length >= COUNTER_THRESHOLD);
-	let errorState = $state({ active: false, msg: '' });
+	interface CooldownNotice {
+		kind: ChatSendErrorKind;
+		fallback: string;
+		expiresAt: number;
+	}
+
+	let noticeState = $state<{
+		active: boolean;
+		msg: string;
+		tone: ChatSendFeedbackTone;
+		countdown: CooldownNotice | null;
+	}>({
+		active: false,
+		msg: '',
+		tone: 'error',
+		countdown: null
+	});
 	let sendPending = $state(false);
 	let messageErrorTimer: ReturnType<typeof setTimeout> | undefined;
+	let cooldownTickTimer: ReturnType<typeof setInterval> | undefined;
 	let channelInfo = $state({} as ChatRoomInfo);
 	let username = $derived(
 		authState.obj.phase === 'authorized' && authState.obj.token ? authState.obj.token.login : null
@@ -126,6 +149,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		clearTimeout(messageErrorTimer);
+		clearInterval(cooldownTickTimer);
 		clearTimeout(searchDebounceTimer);
 		roomFeed?.dispose();
 	});
@@ -168,9 +192,24 @@
 					result.error,
 					attempt.diagnostics.attempt_id
 				);
-				if (feedback && !destroyed) showMessageError(feedback);
+				if (feedback && !destroyed) {
+					if (feedback.restoreDraft && chatInput === '') {
+						chatInput = message;
+						composerDiagnostics.inputChanged(message);
+					}
+					showMessageNotice(feedback.message, {
+						tone: feedback.tone,
+						countdown:
+							feedback.retryAfterMs !== null
+								? { kind: feedback.kind, retryAfterMs: feedback.retryAfterMs }
+								: null
+					});
+				}
 			} else {
 				attempt.sent();
+				if (!destroyed && noticeState.active && noticeState.tone === 'cooldown') {
+					clearMessageNotice();
+				}
 				Logger.debug('message sent');
 			}
 		} catch (error) {
@@ -181,15 +220,63 @@
 		}
 	};
 
-	const showMessageError = (msg: string, timeout = 5000) => {
-		if (destroyed) return;
+	const clearMessageNotice = () => {
 		clearTimeout(messageErrorTimer);
-		errorState.msg = msg;
-		errorState.active = true;
-		messageErrorTimer = setTimeout(() => {
-			errorState.active = false;
-			errorState.msg = '';
-		}, timeout);
+		clearInterval(cooldownTickTimer);
+		messageErrorTimer = undefined;
+		cooldownTickTimer = undefined;
+		noticeState.active = false;
+		noticeState.msg = '';
+		noticeState.tone = 'error';
+		noticeState.countdown = null;
+	};
+
+	const showMessageNotice = (
+		msg: string,
+		options: {
+			tone?: ChatSendFeedbackTone;
+			timeout?: number;
+			countdown?: { kind: ChatSendErrorKind; retryAfterMs: number } | null;
+		} = {}
+	) => {
+		if (destroyed) return;
+		const { tone = 'error', timeout = 5000, countdown = null } = options;
+		clearTimeout(messageErrorTimer);
+		clearInterval(cooldownTickTimer);
+		cooldownTickTimer = undefined;
+
+		noticeState.tone = tone;
+		noticeState.active = true;
+		if (countdown && countdown.retryAfterMs > 0) {
+			const expiresAt = Date.now() + countdown.retryAfterMs;
+			noticeState.countdown = { kind: countdown.kind, fallback: msg, expiresAt };
+			noticeState.msg = formatCooldownMessage(countdown.kind, countdown.retryAfterMs, msg);
+			cooldownTickTimer = setInterval(() => {
+				if (destroyed || !noticeState.countdown) {
+					clearInterval(cooldownTickTimer);
+					cooldownTickTimer = undefined;
+					return;
+				}
+				const remainingMs = noticeState.countdown.expiresAt - Date.now();
+				if (remainingMs <= 0) {
+					clearMessageNotice();
+					return;
+				}
+				noticeState.msg = formatCooldownMessage(
+					noticeState.countdown.kind,
+					remainingMs,
+					noticeState.countdown.fallback
+				);
+			}, 250);
+		} else {
+			noticeState.countdown = null;
+			noticeState.msg = msg;
+		}
+		messageErrorTimer = setTimeout(clearMessageNotice, timeout);
+	};
+
+	const showMessageError = (msg: string, timeout = 5000) => {
+		showMessageNotice(msg, { tone: 'error', timeout });
 	};
 
 	const closeEmotePicker = (clearActive = true) => {
@@ -753,15 +840,32 @@
 					onactivate={(target) => void openUserCard(provider, target)}
 				/>
 			</div>
-			{#if errorState.active}
+			{#if noticeState.active}
 				<div
 					transition:slide={{ easing: quadInOut, duration: reducedMotion.current ? 0 : 250 }}
-					role="alert"
+					role={noticeState.tone === 'cooldown' ? 'status' : 'alert'}
 					data-chat-input-error
-					class="bg-background flex shrink-0 items-start gap-2 px-3 py-2 text-left text-sm leading-5 text-red-700 dark:text-red-400"
+					data-chat-input-tone={noticeState.tone}
+					class={cn(
+						'bg-background flex shrink-0 items-start gap-2 px-3 py-2 text-left text-sm leading-5',
+						noticeState.tone === 'cooldown'
+							? 'text-amber-800 dark:text-amber-400'
+							: 'text-red-700 dark:text-red-400'
+					)}
 				>
-					<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-					<span class="min-w-0 wrap-anywhere whitespace-pre-wrap">{errorState.msg}</span>
+					{#if noticeState.tone === 'cooldown'}
+						<Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+					{:else}
+						<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+					{/if}
+					<span
+						class={cn(
+							'min-w-0 wrap-anywhere whitespace-pre-wrap',
+							noticeState.countdown && 'tabular-nums'
+						)}
+					>
+						{noticeState.msg}
+					</span>
 				</div>
 			{/if}
 			<div class="relative shrink-0 border-t">
