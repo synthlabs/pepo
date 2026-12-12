@@ -157,7 +157,7 @@ fn native_usercard_focus_and_initial_sizing() {
                 {
                     let mut registry = runtime.registry.lock().unwrap();
                     let state = &mut registry.cards.get_mut(&label).unwrap().state;
-                    state.user.display_name = "마야".into();
+                    state.display_name = "마야".into();
                 }
                 runtime.publish(&handle, &label);
                 assert_eq!(card.title().unwrap(), "마야 #room");
