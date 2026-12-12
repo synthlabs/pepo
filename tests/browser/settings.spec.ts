@@ -990,7 +990,7 @@ for (const theme of ['dark', 'light'] as const) {
 				open: slot.getAttribute('data-open'),
 				label: document.querySelector('[data-settings-status-label]').textContent.trim(),
 				cycle: trigger.getAttribute('data-confirm-cycle'),
-				hasCheckPath: !!trigger.querySelector('.settings-check-trace'),
+				hasCheckPath: !!trigger.querySelector('[data-check-trace]'),
 				pillWidth: Math.round(trigger.getBoundingClientRect().width)
 			};
 		})()`);
@@ -1103,7 +1103,7 @@ test('settings status pill respects prefers-reduced-motion while keeping dwell b
 		checkOffset: string;
 	}>(`(() => {
 		const slot = document.querySelector('[data-settings-status-slot]');
-		const check = document.querySelector('.settings-check-trace');
+		const check = document.querySelector('[data-check-trace]');
 		return {
 			slotTransition: getComputedStyle(slot).transitionDuration,
 			checkAnimation: getComputedStyle(check).animationName,

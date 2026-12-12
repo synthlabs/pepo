@@ -87,7 +87,7 @@ for (const theme of ['dark', 'light'] as const) {
 			window.updateNative.emitDownload({ event: 'Progress', data: { chunkLength: 200 } });
 		`);
 		await waitFor(
-			`document.querySelector('[data-update-status]')?.textContent?.trim() === 'Downloading update... 100%'`
+			`document.querySelector('[data-update-status]')?.textContent?.trim() === 'Downloading update… 100%'`
 		);
 		const downloadingHeight = await evaluate<number>(
 			`Math.round(document.querySelector('[data-update-toast]').getBoundingClientRect().height)`
@@ -137,7 +137,7 @@ for (const theme of ['dark', 'light'] as const) {
 				height: Math.round(toast.getBoundingClientRect().height)
 			};
 		})()`);
-		assert.match(countdownState.status, /^Restarting in \ds\.\.\.$/);
+		assert.match(countdownState.status, /^Restarting in \ds…$/);
 		assert.equal(countdownState.notesOpen, 'true');
 		assert.equal(countdownState.height, initial.height);
 
@@ -171,7 +171,7 @@ test('update toast respects prefers-reduced-motion while keeping beats and count
 		const toast = document.querySelector('[data-update-toast]');
 		return {
 			notesSlot: getComputedStyle(toast.querySelector('[data-update-slot="notes"]')).transitionDuration,
-			iconLayer: getComputedStyle(toast.querySelector('.update-icon-layer')).transitionDuration
+			iconLayer: getComputedStyle(toast.querySelector('.icon-morph-layer')).transitionDuration
 		};
 	})()`);
 	assert.equal(durations.notesSlot, '0s');

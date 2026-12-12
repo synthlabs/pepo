@@ -71,7 +71,6 @@ function harnessAliases(name) {
 					'$app/state',
 					'$utils/log',
 					'$utils/updater',
-					'$lib/updater/controller.svelte',
 					'$env/static/public',
 					'tauri-svelte-synced-store',
 					'@tauri-apps/api/event',
@@ -162,9 +161,17 @@ function harnessAliases(name) {
 		case 'update-toast':
 			return [
 				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
-				...['$utils/log', '@tauri-apps/plugin-updater', '@tauri-apps/plugin-opener'].map(
-					(find) => ({ find, replacement: native })
-				),
+				{
+					find: '$env/static/public',
+					replacement: path.join(root, 'utils/configs/env-static-public-stub.ts')
+				},
+				...[
+					'$utils/log',
+					'@tauri-apps/plugin-log',
+					'@tauri-apps/plugin-updater',
+					'@tauri-apps/plugin-opener',
+					'@tauri-apps/plugin-process'
+				].map((find) => ({ find, replacement: native })),
 				...baseAliases
 			];
 		default:
@@ -211,6 +218,7 @@ async function getVite(name) {
 						'@tauri-apps/api/window',
 						'@tauri-apps/plugin-opener',
 						'@tauri-apps/plugin-updater',
+						'@tauri-apps/plugin-process',
 						'@tauri-apps/plugin-log'
 					]
 				},

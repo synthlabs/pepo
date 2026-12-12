@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActiveChannelIndicator, measureRelativeRect } from '$lib/sidebar/active-indicator.svelte';
+import { ActiveChannelIndicator, measureRelativeRect } from '$utils/motion';
 
 function makeBox(top: number, height: number, clientTop = 0): HTMLElement {
 	const el = document.createElement('div');

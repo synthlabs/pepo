@@ -20,6 +20,10 @@ vi.mock('@tauri-apps/plugin-opener', () => ({
 	openUrl: mocks.openUrl
 }));
 
+vi.mock('@tauri-apps/plugin-process', () => ({
+	relaunch: vi.fn()
+}));
+
 vi.mock('$lib/bindings', () => ({
 	commands: {
 		relaunchAfterUpdate: mocks.relaunchAfterUpdate
@@ -41,6 +45,7 @@ vi.mock('$utils/log', () => ({
 	}
 }));
 
+import { commands } from '$lib/bindings';
 import {
 	checkForAppUpdates,
 	DEFAULT_DOWNLOAD_BEAT_MS,
@@ -51,13 +56,13 @@ import {
 	ERROR_TOAST_DURATION_MS,
 	UPDATE_TOAST_ID,
 	type UpdateHandle
-} from '$lib/updater/controller.svelte';
+} from '$utils/updater';
 
 function createFakeUpdate(overrides: Partial<UpdateHandle> = {}) {
 	return {
 		version: '0.3.0',
-		download: vi.fn<UpdateHandle['download']>().mockResolvedValue(undefined),
-		install: vi.fn<UpdateHandle['install']>().mockResolvedValue(undefined),
+		download: vi.fn<NonNullable<UpdateHandle['download']>>().mockResolvedValue(undefined),
+		install: vi.fn<NonNullable<UpdateHandle['install']>>().mockResolvedValue(undefined),
 		close: vi.fn<NonNullable<UpdateHandle['close']>>().mockResolvedValue(undefined),
 		...overrides
 	};
@@ -187,7 +192,8 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 			mocks.check.mockResolvedValue(update);
 
 			const controller = await checkForAppUpdates('https://example.com/releases/latest', {
-				isWindows: false
+				isWindows: false,
+				relaunch: () => commands.relaunchAfterUpdate()
 			});
 			expect(controller).not.toBeNull();
 			expect(controller!.phase).toBe('available');
@@ -206,7 +212,7 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 
 			expect(controller!.phase).toBe('downloading');
 			expect(controller!.showReleaseNotes).toBe(true);
-			expect(controller!.statusText).toBe('Downloading update...');
+			expect(controller!.statusText).toBe('Downloading update…');
 			expect(mocks.toastCustom).toHaveBeenLastCalledWith(
 				expect.anything(),
 				expect.objectContaining({
@@ -219,7 +225,7 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 			emitDownloadEvent?.({ event: 'Started', data: { contentLength: 100 } });
 			emitDownloadEvent?.({ event: 'Progress', data: { chunkLength: 42 } });
 			expect(controller!.downloadPercent).toBe(42);
-			expect(controller!.statusText).toBe('Downloading update... 42%');
+			expect(controller!.statusText).toBe('Downloading update… 42%');
 
 			await controller!.openReleaseNotes();
 			expect(mocks.openUrl).toHaveBeenCalledTimes(1);
@@ -238,7 +244,7 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 			await vi.advanceTimersByTimeAsync(1);
 			expect(controller!.phase).toBe('installing');
 			expect(controller!.showReleaseNotes).toBe(true);
-			expect(controller!.statusText).toBe('Installing update...');
+			expect(controller!.statusText).toBe('Installing update…');
 
 			await controller!.openReleaseNotes();
 			expect(mocks.openUrl).toHaveBeenCalledTimes(2);
@@ -256,20 +262,20 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 			expect(controller!.phase).toBe('restarting');
 			expect(controller!.showReleaseNotes).toBe(true);
 			expect(controller!.remainingMs).toBe(DEFAULT_RESTART_COUNTDOWN_MS);
-			expect(controller!.statusText).toBe('Restarting in 5s...');
+			expect(controller!.statusText).toBe('Restarting in 5s…');
 			expect(mocks.relaunchAfterUpdate).not.toHaveBeenCalled();
 
 			await vi.advanceTimersByTimeAsync(2000);
 			expect(controller!.remainingSeconds).toBe(3);
-			expect(controller!.statusText).toBe('Restarting in 3s...');
+			expect(controller!.statusText).toBe('Restarting in 3s…');
 
 			await controller!.openReleaseNotes();
 			expect(mocks.openUrl).toHaveBeenCalledTimes(3);
 
-			// At 0s, shows "Restarting..." for 300ms before calling relaunchAfterUpdate.
+			// At 0s, shows "Restarting…" for 300ms before calling relaunchAfterUpdate.
 			await vi.advanceTimersByTimeAsync(3000);
 			expect(controller!.relaunching).toBe(true);
-			expect(controller!.statusText).toBe('Restarting...');
+			expect(controller!.statusText).toBe('Restarting…');
 			expect(mocks.relaunchAfterUpdate).not.toHaveBeenCalled();
 
 			await vi.advanceTimersByTimeAsync(DEFAULT_RESTARTING_BEAT_MS - 1);
@@ -314,6 +320,7 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 
 			const controller = await checkForAppUpdates('https://example.com/releases/latest', {
 				isWindows: false,
+				relaunch: () => commands.relaunchAfterUpdate(),
 				countdownMs: 1000,
 				restartingBeatMs: 300
 			});
@@ -392,7 +399,8 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 			mocks.check.mockResolvedValue(update);
 
 			const controller = await checkForAppUpdates('https://example.com/releases/latest', {
-				isWindows: false
+				isWindows: false,
+				relaunch: () => commands.relaunchAfterUpdate()
 			});
 
 			const runPromise = controller!.triggerPrimaryAction();

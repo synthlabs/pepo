@@ -11,7 +11,7 @@
 	import { Separator } from '$lib/components/ui/separator/index.ts';
 	import { commands, type AuthPhase } from '$lib/bindings.ts';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
-	import { ActiveChannelIndicator } from '$lib/sidebar/active-indicator.svelte';
+	import { ActiveChannelIndicator } from '$utils/motion';
 	import {
 		chatRoomPath,
 		directoryLoadState,

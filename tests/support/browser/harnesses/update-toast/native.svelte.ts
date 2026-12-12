@@ -70,12 +70,22 @@ export async function openUrl(url: string) {
 	updateNative.openedUrls.push(url);
 }
 
+export async function relaunch() {
+	updateNative.relaunchCalls += 1;
+}
+
 export const commands = {
 	async relaunchAfterUpdate() {
 		updateNative.relaunchCalls += 1;
 		return null;
 	}
 };
+
+export async function trace() {}
+export async function debug() {}
+export async function info() {}
+export async function warn() {}
+export async function error() {}
 
 export default {
 	debug() {},

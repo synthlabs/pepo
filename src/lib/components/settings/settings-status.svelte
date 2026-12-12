@@ -8,6 +8,7 @@
 		type SettingsStatusPhase
 	} from '$lib/settings/status-controller.svelte';
 	import { settingsState } from '$lib/stores/settings.svelte';
+	import { CheckTrace, IconMorph, IconMorphLayer, MorphSlot } from '$utils/motion';
 
 	const controller = new SettingsStatusController();
 
@@ -99,82 +100,61 @@
 	let isError = $derived(displayedPhase === 'error');
 </script>
 
-<div
-	class="settings-status-slot"
-	data-settings-status-slot
-	data-open={controller.open}
-	data-phase={controller.phase}
-	aria-hidden={!controller.open}
->
-	<div class="min-w-0 overflow-hidden">
-		<div class="flex items-center py-1 pr-1 pl-2.5">
-			<Tooltip.Provider delayDuration={0}>
-				<Tooltip.Root bind:open={tooltipOpen} disabled={!controller.open}>
-					<Tooltip.Trigger disabled={!controller.open}>
-						{#snippet child({ props })}
-							<button
-								{...props}
-								type="button"
-								aria-label={controller.detailLabel || undefined}
-								tabindex={controller.open ? 0 : -1}
-								disabled={!controller.open}
-								class="text-muted-foreground focus-visible:ring-ring focus-visible:ring-offset-background inline-flex h-6 cursor-default items-center gap-1.5 rounded-sm px-1 text-xs leading-none font-medium whitespace-nowrap outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none"
-								data-settings-status
-								data-phase={controller.phase}
-								data-confirm-cycle={controller.confirmCycle}
+<MorphSlot open={controller.open} data-settings-status-slot data-phase={controller.phase}>
+	<div class="flex items-center py-1 pr-1 pl-2.5">
+		<Tooltip.Provider delayDuration={0}>
+			<Tooltip.Root bind:open={tooltipOpen} disabled={!controller.open}>
+				<Tooltip.Trigger disabled={!controller.open}>
+					{#snippet child({ props })}
+						<button
+							{...props}
+							type="button"
+							aria-label={controller.detailLabel || undefined}
+							tabindex={controller.open ? 0 : -1}
+							disabled={!controller.open}
+							class="text-muted-foreground focus-visible:ring-ring focus-visible:ring-offset-background inline-flex h-6 cursor-default items-center gap-1.5 rounded-sm px-1 text-xs leading-none font-medium whitespace-nowrap outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2 disabled:pointer-events-none"
+							data-settings-status
+							data-phase={controller.phase}
+							data-confirm-cycle={controller.confirmCycle}
+						>
+							<IconMorph class="size-3.5">
+								<IconMorphLayer active={isLoading} class="text-muted-foreground">
+									<span class="settings-spinner inline-flex">
+										<LoaderCircle class="size-3.5" />
+									</span>
+								</IconMorphLayer>
+								<IconMorphLayer active={isSaving} class="text-primary">
+									<span class="settings-spinner inline-flex">
+										<LoaderCircle class="size-3.5" />
+									</span>
+								</IconMorphLayer>
+								<IconMorphLayer active={isSaved} class="text-primary">
+									{#if isSaved}
+										{#key controller.confirmCycle}
+											<CheckTrace animate strokeWidth={2.5} class="size-3.5" />
+										{/key}
+									{/if}
+								</IconMorphLayer>
+								<IconMorphLayer active={isError} class="text-red-700 dark:text-red-400">
+									<CircleAlert class="size-3.5" />
+								</IconMorphLayer>
+							</IconMorph>
+							<span
+								class={isError ? 'text-red-700 dark:text-red-400' : undefined}
+								data-settings-status-label
 							>
-								<span class="relative size-3.5 shrink-0" aria-hidden="true">
-									<span class="settings-icon-layer text-muted-foreground" data-active={isLoading}>
-										<span class="settings-spinner inline-flex">
-											<LoaderCircle class="size-3.5" />
-										</span>
-									</span>
-									<span class="settings-icon-layer text-primary" data-active={isSaving}>
-										<span class="settings-spinner inline-flex">
-											<LoaderCircle class="size-3.5" />
-										</span>
-									</span>
-									<span class="settings-icon-layer text-primary" data-active={isSaved}>
-										{#if isSaved}
-											{#key controller.confirmCycle}
-												<svg
-													viewBox="0 0 24 24"
-													fill="none"
-													stroke="currentColor"
-													stroke-width="2.5"
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													class="size-3.5"
-												>
-													<path class="settings-check-trace" d="M20 6 9 17l-5-5" pathLength="100" />
-												</svg>
-											{/key}
-										{/if}
-									</span>
-									<span
-										class="settings-icon-layer text-red-700 dark:text-red-400"
-										data-active={isError}
-									>
-										<CircleAlert class="size-3.5" />
-									</span>
-								</span>
-								<span
-									class={isError ? 'text-red-700 dark:text-red-400' : undefined}
-									data-settings-status-label
-								>
-									{displayedLabel}
-								</span>
-							</button>
-						{/snippet}
-					</Tooltip.Trigger>
-					{#if controller.detailLabel}
-						<Tooltip.Content data-settings-status-tooltip>{controller.detailLabel}</Tooltip.Content>
-					{/if}
-				</Tooltip.Root>
-			</Tooltip.Provider>
-		</div>
+								{displayedLabel}
+							</span>
+						</button>
+					{/snippet}
+				</Tooltip.Trigger>
+				{#if controller.detailLabel}
+					<Tooltip.Content data-settings-status-tooltip>{controller.detailLabel}</Tooltip.Content>
+				{/if}
+			</Tooltip.Root>
+		</Tooltip.Provider>
 	</div>
-</div>
+</MorphSlot>
 <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
 	{politeAnnouncement}
 </span>
@@ -183,51 +163,8 @@
 </span>
 
 <style>
-	.settings-status-slot {
-		display: grid;
-		grid-template-columns: 0fr;
-		opacity: 0;
-		pointer-events: none;
-		transition:
-			grid-template-columns 220ms cubic-bezier(0.4, 0, 1, 1),
-			opacity 160ms ease;
-	}
-
-	.settings-status-slot[data-open='true'] {
-		grid-template-columns: 1fr;
-		opacity: 1;
-		pointer-events: auto;
-		transition:
-			grid-template-columns 360ms cubic-bezier(0.16, 1, 0.3, 1),
-			opacity 240ms ease 40ms;
-	}
-
-	.settings-icon-layer {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		opacity: 0;
-		transform: scale(0.72);
-		transition:
-			opacity 240ms ease,
-			transform 300ms cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	.settings-icon-layer[data-active='true'] {
-		opacity: 1;
-		transform: scale(1);
-	}
-
 	.settings-spinner {
 		animation: pepo-settings-spin 900ms linear infinite;
-	}
-
-	.settings-check-trace {
-		stroke-dasharray: 100;
-		stroke-dashoffset: 100;
-		animation: pepo-settings-check-draw 320ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
 	}
 
 	@keyframes pepo-settings-spin {
@@ -239,29 +176,9 @@
 		}
 	}
 
-	@keyframes pepo-settings-check-draw {
-		from {
-			stroke-dashoffset: 100;
-		}
-		to {
-			stroke-dashoffset: 0;
-		}
-	}
-
 	@media (prefers-reduced-motion: reduce) {
-		.settings-status-slot,
-		.settings-status-slot[data-open='true'],
-		.settings-icon-layer {
-			transition: none;
-		}
-
-		.settings-spinner,
-		.settings-check-trace {
+		.settings-spinner {
 			animation: none;
-		}
-
-		.settings-check-trace {
-			stroke-dashoffset: 0;
 		}
 	}
 </style>

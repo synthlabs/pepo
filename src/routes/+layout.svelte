@@ -2,7 +2,8 @@
 	import { onMount, tick } from 'svelte';
 	import { PUBLIC_UPDATE_INSTALL_MODE } from '$env/static/public';
 	import '../app.css';
-	import { checkForAppUpdates, type UpdateAction } from '$lib/updater/controller.svelte';
+	import { commands } from '$lib/bindings';
+	import { checkForAppUpdates, type UpdateAction } from '$utils/updater';
 	import { Toaster } from '$lib/components/ui/sonner/index.ts';
 	import { applyThemePreference } from '$lib/settings';
 	import ErrorHost from '$lib/components/error-host.svelte';
@@ -58,6 +59,7 @@
 			if (abort.signal.aborted) return;
 			await checkForAppUpdates('https://github.com/synthlabs/pepo/releases/latest', {
 				updateAction,
+				relaunch: () => commands.relaunchAfterUpdate(),
 				withRequest: withBackgroundRequest,
 				signal: abort.signal,
 				requestTimeoutMs: getNormalizedAppSettings().network.request_timeout_secs * 1000,

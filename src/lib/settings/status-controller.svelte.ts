@@ -1,4 +1,20 @@
 import type { SettingsSaveKind, SettingsSnapshot } from '$lib/settings/autosave';
+import {
+	DEFAULT_CHECK_DRAW_MS,
+	DEFAULT_SAVED_DWELL_MS,
+	DEFAULT_SAVED_HOLD_MS,
+	DEFAULT_SPINNER_DELAY_MS,
+	DEFAULT_WORKING_BEAT_MS,
+	remainingBeatMs
+} from '$utils/motion';
+
+export {
+	DEFAULT_CHECK_DRAW_MS,
+	DEFAULT_SAVED_DWELL_MS,
+	DEFAULT_SAVED_HOLD_MS,
+	DEFAULT_SPINNER_DELAY_MS,
+	DEFAULT_WORKING_BEAT_MS
+};
 
 export type SettingsStatusPhase = 'idle' | 'loading' | 'saving' | 'saved' | 'error';
 
@@ -13,12 +29,6 @@ export interface SettingsStatusControllerOptions {
 	savedDwellMs?: number;
 	now?: () => number;
 }
-
-export const DEFAULT_SPINNER_DELAY_MS = 300;
-export const DEFAULT_WORKING_BEAT_MS = 850;
-export const DEFAULT_CHECK_DRAW_MS = 380;
-export const DEFAULT_SAVED_HOLD_MS = 1800;
-export const DEFAULT_SAVED_DWELL_MS = DEFAULT_CHECK_DRAW_MS + DEFAULT_SAVED_HOLD_MS;
 
 export class SettingsStatusController {
 	phase = $state<SettingsStatusPhase>('idle');
@@ -200,8 +210,7 @@ export class SettingsStatusController {
 
 	private remainingWorkingBeat(): number {
 		if (this.busyShownAt === null) return 0;
-		const elapsed = Math.max(0, this.now() - this.busyShownAt);
-		return Math.max(0, this.workingBeatMs - elapsed);
+		return remainingBeatMs(this.busyShownAt, this.workingBeatMs, this.now());
 	}
 
 	private enterSaved(kind: SettingsSaveKind): void {

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Toaster } from '$lib/components/ui/sonner/index.ts';
-	import { checkForAppUpdates } from '$lib/updater/controller.svelte';
+	import { commands } from '$lib/bindings';
+	import { checkForAppUpdates } from '$utils/updater';
 	import { updateNative } from './native.svelte';
 
 	let theme = $state<'dark' | 'light'>('dark');
@@ -16,6 +17,7 @@
 				'https://github.com/synthlabs/pepo/releases/latest',
 				{
 					isWindows: false,
+					relaunch: () => commands.relaunchAfterUpdate(),
 					...options
 				}
 			);

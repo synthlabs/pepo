@@ -19,6 +19,7 @@
 	import Twitch from '$lib/resources/twitch.svelte';
 	import { authState } from '$lib/stores/auth.svelte';
 	import Logger from '$utils/log';
+	import { CheckTrace, IconMorph, IconMorphLayer, MorphSlot } from '$utils/motion';
 
 	type DisplayStage = 'unauthorized' | 'waitingForDeviceCode' | 'deviceCode' | 'authorized';
 	type PostAuthStep = 'infinity' | 'check';
@@ -31,7 +32,7 @@
 	let postAuthActive = $state(false);
 	let postAuthStep = $state<PostAuthStep>('infinity');
 	let logoEl = $state<HTMLImageElement | null>(null);
-	let checkIconEl = $state<SVGSVGElement | null>(null);
+	let checkIconEl = $state<HTMLElement | null>(null);
 	let loginError = $state('');
 	let openBrowserError = $state('');
 	let cancelling = $state(false);
@@ -434,20 +435,13 @@
 							class="login-post-auth-layer absolute inset-0 inline-flex items-center justify-center"
 							data-active={postAuthStep === 'check' ? 'true' : 'false'}
 						>
-							<svg
+							<span
 								bind:this={checkIconEl}
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								stroke-width="2.25"
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								class="text-primary size-6"
+								class="text-primary inline-flex size-6 items-center justify-center"
 								data-post-auth-icon="check"
-								aria-hidden="true"
 							>
-								<path d="M20 6 9 17l-5-5" pathLength="100" class="login-check-trace" />
-							</svg>
+								<CheckTrace active={postAuthStep === 'check'} class="size-6" />
+							</span>
 						</span>
 					</div>
 				{:else}
@@ -480,30 +474,21 @@
 								disabled={primaryActionDisabled}
 								onclick={handlePrimaryAction}
 							>
-								<span class="relative inline-grid size-4 shrink-0 place-items-center">
-									<span
-										class="login-icon-layer col-start-1 row-start-1 inline-flex items-center justify-center"
-										data-active={displayStage === 'unauthorized' ? 'true' : 'false'}
-									>
+								<IconMorph class="size-4">
+									<IconMorphLayer active={displayStage === 'unauthorized'}>
 										<Twitch color="currentColor" size={18} title="" class="text-primary" />
-									</span>
-									<span
-										class="login-icon-layer col-start-1 row-start-1 inline-flex items-center justify-center"
-										data-active={displayStage === 'waitingForDeviceCode' ? 'true' : 'false'}
-									>
+									</IconMorphLayer>
+									<IconMorphLayer active={displayStage === 'waitingForDeviceCode'}>
 										<LoaderCircle
 											class="text-primary size-4 animate-spin motion-reduce:animate-none"
 											data-login-spinner={displayStage === 'waitingForDeviceCode' ? '' : undefined}
 											aria-hidden="true"
 										/>
-									</span>
-									<span
-										class="login-icon-layer login-icon-external col-start-1 row-start-1 inline-flex items-center justify-center"
-										data-active={displayStage === 'deviceCode' ? 'true' : 'false'}
-									>
+									</IconMorphLayer>
+									<IconMorphLayer active={displayStage === 'deviceCode'} delayMs={80}>
 										<ExternalLink class="text-primary size-3.5" aria-hidden="true" />
-									</span>
-								</span>
+									</IconMorphLayer>
+								</IconMorph>
 
 								<span class="login-action-label-wrap" aria-hidden={!deviceCodeVisible}>
 									<span class="overflow-hidden whitespace-nowrap">
@@ -520,25 +505,19 @@
 							{/if}
 						</Tooltip.Root>
 
-						<div
-							class="login-cancel-slot"
-							data-open={cancelVisible ? 'true' : 'false'}
-							aria-hidden={!cancelVisible}
-						>
-							<div class="overflow-hidden p-1">
-								<Button
-									variant="ghost"
-									size="sm"
-									class="text-muted-foreground hover:text-foreground h-8 px-3 text-xs select-none"
-									data-login-cancel={cancelVisible ? '' : undefined}
-									tabindex={cancelVisible ? 0 : -1}
-									onclick={cancelLogin}
-									disabled={cancelling || !cancelVisible}
-								>
-									Cancel
-								</Button>
-							</div>
-						</div>
+						<MorphSlot open={cancelVisible} class={cancelVisible ? 'ml-1' : ''} innerClass="p-1">
+							<Button
+								variant="ghost"
+								size="sm"
+								class="text-muted-foreground hover:text-foreground h-8 px-3 text-xs select-none"
+								data-login-cancel={cancelVisible ? '' : undefined}
+								tabindex={cancelVisible ? 0 : -1}
+								onclick={cancelLogin}
+								disabled={cancelling || !cancelVisible}
+							>
+								Cancel
+							</Button>
+						</MorphSlot>
 					</div>
 				{/if}
 			</div>
@@ -670,16 +649,6 @@
 		animation: pepo-infinity-loop 1.15s linear infinite;
 	}
 
-	.login-check-trace {
-		stroke-dasharray: 100;
-		stroke-dashoffset: 100;
-		transition: stroke-dashoffset 320ms cubic-bezier(0.16, 1, 0.3, 1) 60ms;
-	}
-
-	.login-post-auth-layer[data-active='true'] .login-check-trace {
-		stroke-dashoffset: 0;
-	}
-
 	@keyframes pepo-infinity-loop {
 		from {
 			stroke-dashoffset: 0;
@@ -714,25 +683,6 @@
 			opacity 380ms ease 80ms;
 	}
 
-	.login-icon-layer {
-		opacity: 0;
-		transform: scale(0.72);
-		transition:
-			opacity 240ms ease,
-			transform 300ms cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	.login-icon-layer[data-active='true'] {
-		opacity: 1;
-		transform: scale(1);
-	}
-
-	.login-icon-external[data-active='true'] {
-		transition:
-			opacity 260ms ease 80ms,
-			transform 320ms cubic-bezier(0.16, 1, 0.3, 1) 80ms;
-	}
-
 	.login-action-label-wrap {
 		display: grid;
 		grid-template-columns: 0fr;
@@ -752,29 +702,6 @@
 			grid-template-columns 420ms cubic-bezier(0.16, 1, 0.3, 1) 140ms,
 			opacity 300ms ease 180ms,
 			margin-left 420ms cubic-bezier(0.16, 1, 0.3, 1) 140ms;
-	}
-
-	.login-cancel-slot {
-		display: grid;
-		grid-template-columns: 0fr;
-		opacity: 0;
-		margin-left: 0;
-		pointer-events: none;
-		transition:
-			grid-template-columns 220ms cubic-bezier(0.4, 0, 1, 1),
-			opacity 160ms ease,
-			margin-left 220ms cubic-bezier(0.4, 0, 1, 1);
-	}
-
-	.login-cancel-slot[data-open='true'] {
-		grid-template-columns: 1fr;
-		opacity: 1;
-		margin-left: 0.25rem;
-		pointer-events: auto;
-		transition:
-			grid-template-columns 360ms cubic-bezier(0.16, 1, 0.3, 1),
-			opacity 260ms ease 80ms,
-			margin-left 360ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
 	.login-url-reveal {
@@ -806,22 +733,13 @@
 			animation: none;
 		}
 
-		.login-check-trace {
-			stroke-dashoffset: 0;
-			transition: none;
-		}
-
 		.login-logo,
 		.login-post-auth,
 		.login-post-auth-layer,
 		.login-code-slide,
 		.login-code-pocket[data-open='true'] .login-code-slide,
-		.login-icon-layer,
-		.login-icon-external[data-active='true'],
 		.login-action-label-wrap,
 		:global(.login-primary-action[data-expanded='true']) .login-action-label-wrap,
-		.login-cancel-slot,
-		.login-cancel-slot[data-open='true'],
 		.login-url-reveal,
 		.login-url-reveal[data-open='true'] {
 			transition: none;

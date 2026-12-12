@@ -1,5 +1,7 @@
 @import 'tailwindcss';
 @source '../utils/js/translate/ui';
+@source '../utils/js/motion';
+@source '../utils/js/updater';
 
 @config '../tailwind.config.ts';
 
