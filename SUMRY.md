@@ -1,16 +1,17 @@
-[commit]: # '161061a494eb739072f08cd00638d98612185f3d'
+[commit]: # '0ed1703946bce8ce1c9f45613729dd2008c40612'
 
 Features:
 
+- (usercard): improve performance of opening card
+- (chat): improve duplicate and cooldown send feedback
 - (emotes): add tab completion without a leading colon
-- (chat): share reactive user metadata across windows
-- (stores): adopt delta-capable tauri-svelte-synced-store
-- (chat): add @ mention support to chat
 
 Fixes:
 
+- (usercard): update native test for flattened user card state
 
 Misc:
 
-- (updater): version bump 0.2.35
-- (chat): share single tooltip host for badges and emotes
+- (ui): update utils and adopt shared motion and updater components
+- (deps): update utils to 8f24dd0
+- (updater): version bump 0.2.36
