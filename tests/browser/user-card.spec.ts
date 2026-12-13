@@ -75,6 +75,14 @@ for (const theme of ['dark', 'light'] as const) {
 					true,
 					'user-card header uses sidebar surface color rather than page background'
 				);
+				await waitFor(
+					`document.querySelector('[data-user-card-history-empty]')?.textContent?.trim() === 'No messages in #room yet this session.'`
+				);
+				assert.equal(
+					await evaluate(`cardNative.subscribedStores.includes('user_directory')`),
+					false,
+					'user-card route never subscribes to global user_directory'
+				);
 				assert.equal(
 					await evaluate(
 						`document.querySelector('[data-user-card-history-empty]')?.textContent?.trim()`
@@ -407,14 +415,22 @@ test('user-card channel history streams live, auto-grows until capped or manuall
 		'auto-grow stops after resizeUserCard signals manual resize'
 	);
 
-	// Populated initial open caps height at 420px, renders system notices, translations, mentions, and paused scroll.
-	await app.viewport(360, 420);
+	// Populated initial open starts compact, auto-grows to the 420px cap on history snapshot, and renders system notices, translations, mentions, and paused scroll.
+	await app.viewport(360, 240);
 	await app.page.goto('/?harness=user-card&chrome=compact&seed=populated', {
 		waitUntil: 'domcontentloaded'
 	});
 	await waitFor('window.cardNative?.ready && !!document.querySelector("[data-user-card]")');
-	const populatedMeasured = await evaluate<number>('cardNative.heights[0]');
-	assert(populatedMeasured > 420, `populated history overflows cap (${populatedMeasured}px)`);
+	const populatedInitial = await evaluate<number>('cardNative.heights[0]');
+	assert(
+		populatedInitial >= 150 && populatedInitial < 240,
+		`populated card opens at compact shell height first (${populatedInitial}px)`
+	);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '14' && cardNative.resizeHeights.length === 1`
+	);
+	const populatedMeasured = await evaluate<number>('cardNative.resizeHeights[0]');
+	assert(populatedMeasured > 420, `populated history auto-grows past cap (${populatedMeasured}px)`);
 	await app.viewport(360, 420);
 
 	assert.equal(
@@ -461,8 +477,8 @@ test('user-card channel history streams live, auto-grows until capped or manuall
 	);
 	assert.deepEqual(
 		await evaluate('cardNative.resizeHeights'),
-		[],
-		'already-capped card does not trigger auto-grow or hide its scrollbar on live updates'
+		[populatedMeasured],
+		'already-capped card does not trigger further auto-grow or hide its scrollbar on live updates'
 	);
 
 	// Switching the card to another channel resubscribes and resets history cleanly.
@@ -490,5 +506,54 @@ test('user-card channel history streams live, auto-grows until capped or manuall
 		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '1' && document.body.textContent.includes('in other room')`
 	);
 	assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+	assert.deepEqual(await evaluate('cardNative.errors'), []);
+});
+
+test('user-card activates from standby, renders immediately while history loads, and never subscribes to user_directory', async ({
+	app
+}) => {
+	const { evaluate, waitFor } = app;
+	await app.viewport(360, 240);
+	await app.page.goto('/?harness=user-card&chrome=compact&standby=1&holdHistory=1&seed=populated', {
+		waitUntil: 'domcontentloaded'
+	});
+	await delay(100);
+	assert.equal(await evaluate('window.cardNative?.ready'), false);
+	assert.deepEqual(await evaluate('cardNative.heights'), []);
+	assert.equal(await evaluate('!!document.querySelector("[data-user-card]")'), false);
+	assert.equal(
+		await evaluate(`cardNative.subscribedStores.includes('user_directory')`),
+		false,
+		'standby window never subscribes to global user_directory'
+	);
+
+	// Claiming standby renders cached user identity and shows compact shell while messages still load.
+	await evaluate('cardNative.activateStandby()');
+	await waitFor('window.cardNative?.ready && !!document.querySelector("[data-user-card]")');
+	const compactHeight = await evaluate<number>('cardNative.heights[0]');
+	assert(
+		compactHeight >= 150 && compactHeight < 240,
+		`claimed standby opens at compact height (${compactHeight}px)`
+	);
+	assert.equal(
+		await evaluate(`document.querySelector('[data-user-card-history-empty]')?.textContent?.trim()`),
+		'Loading messages…'
+	);
+	assert.deepEqual(await evaluate('cardNative.resizeHeights'), []);
+
+	// Releasing delayed history populates the timeline and triggers auto-grow.
+	await evaluate('cardNative.releaseHistory()');
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '14' && cardNative.resizeHeights.length === 1`
+	);
+	assert(
+		(await evaluate<number>('cardNative.resizeHeights[0]')) > 420,
+		'delayed history snapshot triggers auto-grow once loaded'
+	);
+	assert.equal(
+		await evaluate(`cardNative.subscribedStores.includes('user_directory')`),
+		false,
+		'active user card still never subscribes to global user_directory'
+	);
 	assert.deepEqual(await evaluate('cardNative.errors'), []);
 });

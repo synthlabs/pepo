@@ -8,7 +8,10 @@ function state(revision: number): UserCardState {
 		user_id: '1',
 		login: 'maya',
 		display_name: 'Maya',
+		color: '#9146ff',
+		profile_image_url: null,
 		profile_url: 'https://www.twitch.tv/maya',
+		badges: null,
 		channel_id: 'room',
 		channel_login: 'room',
 		profile_status: 'loading',
@@ -72,5 +75,64 @@ describe('user card session', () => {
 		expect(unlisten).toHaveBeenCalledOnce();
 		expect(snapshot).not.toHaveBeenCalled();
 		expect(ready).not.toHaveBeenCalled();
+	});
+
+	it('stays idle when snapshot is null (standby) and invokes ready once on first state event', async () => {
+		let receive!: (state: UserCardState) => void;
+		const publish = vi.fn();
+		const ready = vi.fn(async () => {});
+		const onError = vi.fn();
+		const unlisten = vi.fn<() => void>();
+		const session = new UserCardSession(
+			{
+				listen: async (listener) => {
+					receive = listener;
+					return unlisten;
+				},
+				snapshot: async () => null,
+				ready,
+				onError
+			},
+			publish
+		);
+		await session.start();
+		expect(publish).not.toHaveBeenCalled();
+		expect(ready).not.toHaveBeenCalled();
+
+		receive(state(1));
+		await Promise.resolve();
+		expect(publish).toHaveBeenCalledExactlyOnceWith(state(1));
+		expect(ready).toHaveBeenCalledOnce();
+
+		receive(state(2));
+		await Promise.resolve();
+		expect(publish).toHaveBeenCalledTimes(2);
+		expect(ready).toHaveBeenCalledOnce();
+		expect(onError).not.toHaveBeenCalled();
+	});
+
+	it('routes deferred standby ready failures to onError without unhandled rejection', async () => {
+		let receive!: (state: UserCardState) => void;
+		const failure = new Error('window closed');
+		const onError = vi.fn();
+		const unlisten = vi.fn<() => void>();
+		const session = new UserCardSession(
+			{
+				listen: async (listener) => {
+					receive = listener;
+					return unlisten;
+				},
+				snapshot: async () => null,
+				ready: async () => {
+					throw failure;
+				},
+				onError
+			},
+			vi.fn()
+		);
+		await session.start();
+		receive(state(1));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
 	});
 });

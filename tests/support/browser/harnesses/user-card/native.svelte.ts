@@ -5,12 +5,21 @@ const params = new URL(location.href).searchParams;
 const callbacks = new Set<(event: { payload: any }) => void>();
 const preferences = $state(structuredClone(DEFAULT_APP_SETTINGS));
 
+let standby = params.get('standby') === '1';
+let holdHistory = params.get('holdHistory') === '1';
+let pendingHistorySnapshots: (() => void)[] = [];
+const channelBadges = new Map<string, any[]>();
+const subscribedStores: string[] = [];
+
 let current: any = {
 	provider: 'twitch',
 	user_id: '1',
 	login: 'maya',
 	display_name: '마야',
+	color: '#9146ff',
+	profile_image_url: null,
 	profile_url: 'https://www.twitch.tv/maya',
+	badges: null,
 	channel_id: 'room',
 	channel_login: 'room',
 	profile_status: 'ready',
@@ -84,6 +93,7 @@ export class SyncedState {
 }
 
 export function acquireSyncedState(key: string, fallback?: any) {
+	if (!subscribedStores.includes(key)) subscribedStores.push(key);
 	let store = sharedStores.get(key);
 	if (!store) {
 		store = new SyncedState(key, fallback);
@@ -193,12 +203,34 @@ const native: any = (window.cardNative = {
 	subscriptions: [] as { scope: any; target: any; request: any }[],
 	acks: [] as number[],
 	unsubscribes: 0,
+	subscribedStores,
 	userDirectory: null as SyncedState | null,
+	activateStandby(patch: Record<string, any> = {}) {
+		standby = false;
+		this.update(patch);
+	},
+	releaseHistory() {
+		holdHistory = false;
+		const pending = pendingHistorySnapshots;
+		pendingHistorySnapshots = [];
+		for (const flush of pending) flush();
+	},
 	update(patch: Record<string, any>) {
-		current = { ...current, ...patch, revision: current.revision + 1 };
+		const next = { ...current, ...patch, revision: current.revision + 1 };
+		if (patch.channel_id !== undefined && patch.badges === undefined && next.user_id) {
+			next.badges = channelBadges.get(`${next.user_id}:${next.channel_id}`) ?? null;
+		}
+		current = next;
 		for (const callback of callbacks) callback({ payload: current });
 	},
 	updateUser(userId: string, patch: Record<string, any>, provider = 'twitch') {
+		if (current.user_id === userId && current.provider === provider) {
+			const cardPatch: Record<string, any> = {};
+			for (const field of ['login', 'display_name', 'color', 'profile_image_url', 'profile_url']) {
+				if (field in patch) cardPatch[field] = patch[field];
+			}
+			if (Object.keys(cardPatch).length > 0) this.update(cardPatch);
+		}
 		const dir = this.userDirectory?.obj.providers[provider];
 		if (!dir) return;
 		const existing = dir.users[userId];
@@ -226,6 +258,14 @@ const native: any = (window.cardNative = {
 		this.userDirectory!.revision = (this.userDirectory!.revision ?? 0) + 1;
 	},
 	setBadges(userId: string, channelId: string, badges: any[], provider = 'twitch') {
+		channelBadges.set(`${userId}:${channelId}`, badges);
+		if (
+			current.user_id === userId &&
+			current.channel_id === channelId &&
+			current.provider === provider
+		) {
+			this.update({ badges });
+		}
 		const user = this.userDirectory?.obj.providers[provider]?.users[userId];
 		if (!user) return;
 		user.badges[channelId] = badges;
@@ -298,7 +338,7 @@ const native: any = (window.cardNative = {
 const ok = <T>(data: T) => ({ status: 'ok' as const, data });
 export const commands = {
 	async getUserCardState() {
-		return ok(current);
+		return ok(standby ? null : current);
 	},
 	async readyUserCard(height: number) {
 		native.heights.push(height);
@@ -334,11 +374,18 @@ export const commands = {
 		native.subscriptions.push({ scope, target, request });
 		const key = scope.type === 'channel' ? scope.channel_login : 'room';
 		const messages = channelHistories.get(key) ?? [];
-		cursor += 1;
-		onEvent.onmessage?.({
-			cursor,
-			event: { type: 'snapshot', messages }
-		});
+		const emitSnapshot = () => {
+			cursor += 1;
+			onEvent.onmessage?.({
+				cursor,
+				event: { type: 'snapshot', messages }
+			});
+		};
+		if (holdHistory) {
+			pendingHistorySnapshots.push(emitSnapshot);
+		} else {
+			emitSnapshot();
+		}
 		return ok(null);
 	},
 	async acknowledgeChat(_request: any, acknowledgedCursor: number) {
@@ -363,7 +410,7 @@ export const getCurrentWindow = () => ({
 		native.titles.push(title);
 	}
 });
-export const appSettings = { initialized: Promise.resolve() };
+export const appSettings = { ready: true, initialized: Promise.resolve() };
 export const getNormalizedAppSettings = () => preferences;
 export const openUrl = async (url: string) => {
 	native.urls.push(url);

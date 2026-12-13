@@ -16,6 +16,7 @@ fn target(id: Option<&str>, login: &str, channel: &str) -> UserCardTarget {
 }
 
 fn insert(registry: &mut Registry, label: &str, target: UserCardTarget, activation: u64) {
+    let (ready_signal, _) = watch::channel(false);
     registry.cards.insert(
         label.into(),
         Card {
@@ -25,7 +26,10 @@ fn insert(registry: &mut Registry, label: &str, target: UserCardTarget, activati
                 user_id: target.user_id.clone(),
                 login: target.login.clone(),
                 display_name: target.display_name.clone(),
+                color: None,
+                profile_image_url: None,
                 profile_url: None,
+                badges: None,
                 channel_id: target.channel_id.clone(),
                 channel_login: target.channel_login.clone(),
                 profile_status: ProfileStatus::Loading,
@@ -39,6 +43,7 @@ fn insert(registry: &mut Registry, label: &str, target: UserCardTarget, activati
             activation,
             armed: false,
             native_ready: false,
+            ready_signal,
             shown: false,
             manual_resized: false,
             expected_inner_size: None,
@@ -217,4 +222,122 @@ fn manual_resize_detection_ignores_pre_show_and_hidpi_programmatic_tolerance() {
     assert!(!registry.cards["one"].manual_resized);
     assert!(registry.resized("one", (720, 500)));
     assert!(registry.cards["one"].manual_resized);
+}
+
+#[test]
+fn standby_lifecycle_claims_matching_ready_window_and_invalidates_stale_builds() {
+    let mut registry = Registry::default();
+    let gen = registry.begin_standby_schedule().unwrap();
+    assert!(registry.begin_standby_schedule().is_none());
+
+    assert!(registry.begin_standby_build(gen, "user-card-standby".into(), UserCardChrome::Compact));
+    assert!(registry.is_standby("user-card-standby"));
+    // Unready standby is not claimed and is ignored by active card queries/events.
+    assert_eq!(
+        registry.claim_standby(UserCardChrome::Compact),
+        StandbyClaim::None
+    );
+    assert!(registry
+        .find(ProviderId::TWITCH, &target(Some("1"), "maya", "room"))
+        .is_none());
+    assert!(!registry.focus("user-card-standby", false, false, true));
+    assert!(!registry.resized("user-card-standby", (400, 400)));
+
+    assert!(registry.finish_standby_build(gen, "user-card-standby"));
+    assert_eq!(
+        registry.claim_standby(UserCardChrome::Compact),
+        StandbyClaim::Ready("user-card-standby".into())
+    );
+    assert!(!registry.is_standby("user-card-standby"));
+
+    // Chrome mismatch discards the stale standby.
+    let gen2 = registry.begin_standby_schedule().unwrap();
+    assert!(registry.begin_standby_build(gen2, "user-card-2".into(), UserCardChrome::Compact));
+    assert!(registry.finish_standby_build(gen2, "user-card-2"));
+    assert_eq!(
+        registry.claim_standby(UserCardChrome::Native),
+        StandbyClaim::Mismatch("user-card-2".into())
+    );
+    assert!(!registry.is_standby("user-card-2"));
+
+    // Invalidating during an in-flight build rejects completion.
+    let gen3 = registry.begin_standby_schedule().unwrap();
+    assert!(registry.begin_standby_build(gen3, "user-card-3".into(), UserCardChrome::Native));
+    assert_eq!(
+        registry.invalidate_standby().as_deref(),
+        Some("user-card-3")
+    );
+    assert!(!registry.finish_standby_build(gen3, "user-card-3"));
+
+    // Chrome settings change invalidates a mismatched standby and requests rescheduling.
+    let gen4 = registry.begin_standby_schedule().unwrap();
+    assert!(registry.begin_standby_build(gen4, "user-card-4".into(), UserCardChrome::Compact));
+    assert!(registry.finish_standby_build(gen4, "user-card-4"));
+    assert_eq!(
+        registry.invalidate_standby_for_chrome(UserCardChrome::Compact),
+        (None, false)
+    );
+    assert_eq!(
+        registry.invalidate_standby_for_chrome(UserCardChrome::Native),
+        (Some("user-card-4".into()), true)
+    );
+}
+
+#[test]
+fn apply_cached_user_populates_channel_scoped_metadata_and_detects_changes() {
+    let provider = crate::chat::provider::twitch::TwitchChatProvider;
+    let mut state = UserCardState {
+        provider: "twitch".into(),
+        user_id: None,
+        login: "maya".into(),
+        display_name: "maya".into(),
+        color: None,
+        profile_image_url: None,
+        profile_url: None,
+        badges: None,
+        channel_id: "room-a".into(),
+        channel_login: "rooma".into(),
+        profile_status: ProfileStatus::Loading,
+        error: None,
+        pinned: false,
+        chrome: UserCardChrome::Compact,
+        native_frame: false,
+        revision: 0,
+    };
+    let badge = BadgeRef {
+        set_id: "moderator".into(),
+        id: "1".into(),
+        info: String::new(),
+        badge: Default::default(),
+    };
+    let mut badges = HashMap::new();
+    badges.insert("room-a".into(), vec![badge.clone()]);
+    let cached = UserState {
+        user_id: "42".into(),
+        login: "maya".into(),
+        display_name: "마야".into(),
+        color: Some("#9146ff".into()),
+        profile_image_url: Some("https://example.com/maya.png".into()),
+        profile_url: None,
+        badges,
+    };
+
+    assert!(apply_cached_user(&mut state, &provider, &cached, "room-a"));
+    assert_eq!(state.user_id.as_deref(), Some("42"));
+    assert_eq!(state.display_name, "마야");
+    assert_eq!(state.color.as_deref(), Some("#9146ff"));
+    assert_eq!(
+        state.profile_image_url.as_deref(),
+        Some("https://example.com/maya.png")
+    );
+    assert_eq!(
+        state.profile_url.as_deref(),
+        Some("https://www.twitch.tv/maya")
+    );
+    assert_eq!(state.badges.as_deref(), Some(&[badge][..]));
+    // Identical repeat is a no-op.
+    assert!(!apply_cached_user(&mut state, &provider, &cached, "room-a"));
+    // Switching channel clears badges when unobserved in the new channel.
+    assert!(apply_cached_user(&mut state, &provider, &cached, "room-b"));
+    assert!(state.badges.is_none());
 }

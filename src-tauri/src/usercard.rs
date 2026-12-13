@@ -1,7 +1,10 @@
 use crate::chat::{
-    provider::ChatProvider, runtime::ChatRuntime, users::UserProfile, ChatEngine, ProviderId,
+    provider::ChatProvider,
+    runtime::ChatRuntime,
+    users::{UserProfile, UserState},
+    ChatEngine, ProviderId,
 };
-use crate::types::{AppearanceTheme, UserCardChrome, UserCardPlacement};
+use crate::types::{AppearanceTheme, BadgeRef, UserCardChrome, UserCardPlacement};
 use crate::{app_settings, network::NetworkRuntime, StateSyncer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -9,6 +12,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
+use std::time::Duration;
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -17,6 +21,8 @@ use tokio::sync::watch;
 const STATE_EVENT: &str = "user-card-state";
 const MIN_CARD_HEIGHT: f64 = 120.0;
 const DEFAULT_MAX_AUTO_HEIGHT: f64 = 420.0;
+const STANDBY_INITIAL_DELAY: Duration = Duration::from_millis(500);
+const STANDBY_REPLACE_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, Deserialize, specta::Type)]
 pub struct UserCardTarget {
@@ -56,7 +62,10 @@ pub struct UserCardState {
     pub user_id: Option<String>,
     pub login: String,
     pub display_name: String,
+    pub color: Option<String>,
+    pub profile_image_url: Option<String>,
     pub profile_url: Option<String>,
+    pub badges: Option<Vec<BadgeRef>>,
     pub channel_id: String,
     pub channel_login: String,
     pub profile_status: ProfileStatus,
@@ -74,12 +83,26 @@ struct Card {
     activation: u64,
     armed: bool,
     native_ready: bool,
+    ready_signal: watch::Sender<bool>,
     shown: bool,
     manual_resized: bool,
     expected_inner_size: Option<tauri::PhysicalSize<u32>>,
     initial_placement: Option<InitialPlacement>,
     request: u64,
     tasks: Vec<tauri::async_runtime::JoinHandle<()>>,
+}
+
+struct StandbyWindow {
+    label: String,
+    chrome: UserCardChrome,
+    native_ready: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StandbyClaim {
+    Ready(String),
+    Mismatch(String),
+    None,
 }
 
 struct InitialPlacement {
@@ -99,9 +122,94 @@ impl Drop for Card {
 #[derive(Default)]
 struct Registry {
     cards: HashMap<String, Card>,
+    standby: Option<StandbyWindow>,
+    standby_generation: u64,
+    standby_scheduled: bool,
 }
 
 impl Registry {
+    fn begin_standby_schedule(&mut self) -> Option<u64> {
+        if self.standby.is_some() || self.standby_scheduled {
+            return None;
+        }
+        self.standby_scheduled = true;
+        Some(self.standby_generation)
+    }
+
+    fn cancel_standby_schedule(&mut self, expected_generation: u64) {
+        if self.standby_generation == expected_generation {
+            self.standby_scheduled = false;
+        }
+    }
+
+    fn begin_standby_build(
+        &mut self,
+        expected_generation: u64,
+        label: String,
+        chrome: UserCardChrome,
+    ) -> bool {
+        if self.standby_generation != expected_generation || self.standby.is_some() {
+            if self.standby_generation == expected_generation {
+                self.standby_scheduled = false;
+            }
+            return false;
+        }
+        self.standby_scheduled = false;
+        self.standby = Some(StandbyWindow {
+            label,
+            chrome,
+            native_ready: false,
+        });
+        true
+    }
+
+    fn finish_standby_build(&mut self, expected_generation: u64, label: &str) -> bool {
+        if self.standby_generation != expected_generation {
+            return false;
+        }
+        if let Some(standby) = self.standby.as_mut().filter(|s| s.label == label) {
+            standby.native_ready = true;
+            return true;
+        }
+        false
+    }
+
+    fn clear_standby_label(&mut self, label: &str) {
+        if self.standby.as_ref().is_some_and(|s| s.label == label) {
+            self.standby = None;
+        }
+    }
+
+    fn is_standby(&self, label: &str) -> bool {
+        self.standby.as_ref().is_some_and(|s| s.label == label)
+    }
+
+    fn claim_standby(&mut self, chrome: UserCardChrome) -> StandbyClaim {
+        match &self.standby {
+            Some(standby) if standby.native_ready && standby.chrome == chrome => {
+                StandbyClaim::Ready(self.standby.take().unwrap().label)
+            }
+            Some(standby) if standby.chrome != chrome => {
+                self.standby_generation += 1;
+                self.standby_scheduled = false;
+                StandbyClaim::Mismatch(self.standby.take().unwrap().label)
+            }
+            _ => StandbyClaim::None,
+        }
+    }
+
+    fn invalidate_standby(&mut self) -> Option<String> {
+        self.standby_generation += 1;
+        self.standby_scheduled = false;
+        self.standby.take().map(|standby| standby.label)
+    }
+
+    fn invalidate_standby_for_chrome(&mut self, chrome: UserCardChrome) -> (Option<String>, bool) {
+        if self.standby.as_ref().is_some_and(|s| s.chrome != chrome) || self.standby_scheduled {
+            return (self.invalidate_standby(), true);
+        }
+        (None, false)
+    }
     fn find(&self, provider: ProviderId, target: &UserCardTarget) -> Option<String> {
         self.cards
             .iter()
@@ -211,8 +319,16 @@ impl UserCardRuntime {
     }
 
     pub fn close_all(&self, app: &AppHandle) {
-        let cards = std::mem::take(&mut self.registry.lock().unwrap().cards);
-        let labels: Vec<_> = cards.keys().cloned().collect();
+        let (cards, standby) = {
+            let mut registry = self.registry.lock().unwrap();
+            let cards = std::mem::take(&mut registry.cards);
+            let standby = registry.invalidate_standby();
+            (cards, standby)
+        };
+        let mut labels: Vec<_> = cards.keys().cloned().collect();
+        if let Some(standby) = standby {
+            labels.push(standby);
+        }
         drop(cards);
         self.flights.lock().unwrap().clear();
         for label in labels {
@@ -220,6 +336,148 @@ impl UserCardRuntime {
                 let _ = window.close();
             }
         }
+    }
+
+    pub fn schedule_standby(&self, app: AppHandle, delay: Duration) {
+        let Some(generation) = self.registry.lock().unwrap().begin_standby_schedule() else {
+            return;
+        };
+        tauri::async_runtime::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let runtime = app.state::<UserCardRuntime>();
+            let session_active = app
+                .try_state::<ChatRuntime>()
+                .and_then(|chat| chat.current().ok())
+                .is_some_and(|engine| engine.active());
+            if !session_active || app.get_webview_window("main").is_none() {
+                runtime
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .cancel_standby_schedule(generation);
+                return;
+            }
+            let preferences = app_settings(app.state::<StateSyncer>().inner());
+            let theme = window_theme(preferences.appearance.theme);
+            let chrome = preferences.chat.user_card_chrome;
+            let label = format!("user-card-{}", runtime.next());
+            if !runtime.registry.lock().unwrap().begin_standby_build(
+                generation,
+                label.clone(),
+                chrome,
+            ) {
+                return;
+            }
+            let built = build_card_window(&app, &label, "User card", chrome, theme);
+            let card = match built {
+                Ok(card) => card,
+                Err(error) => {
+                    tracing::debug!(%error, "could not pre-warm standby user card window");
+                    runtime.registry.lock().unwrap().clear_standby_label(&label);
+                    return;
+                }
+            };
+            wire_card_window(&app, &card, chrome);
+            let still_active = app
+                .try_state::<ChatRuntime>()
+                .and_then(|chat| chat.current().ok())
+                .is_some_and(|engine| engine.active())
+                && app.get_webview_window("main").is_some();
+            let accepted = still_active
+                && runtime
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .finish_standby_build(generation, &label);
+            if !accepted {
+                runtime.registry.lock().unwrap().clear_standby_label(&label);
+                let _ = card.close();
+            }
+        });
+    }
+
+    pub fn prewarm_for_session(&self, app: AppHandle) {
+        self.schedule_standby(app, STANDBY_INITIAL_DELAY);
+    }
+
+    pub fn sync_settings(&self, app: &AppHandle, chrome: UserCardChrome) {
+        let (stale, should_reschedule) = self
+            .registry
+            .lock()
+            .unwrap()
+            .invalidate_standby_for_chrome(chrome);
+        if let Some(label) = stale {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.close();
+            }
+        }
+        if should_reschedule {
+            let session_active = app
+                .try_state::<ChatRuntime>()
+                .and_then(|chat| chat.current().ok())
+                .is_some_and(|engine| engine.active());
+            if session_active {
+                self.schedule_standby(app.clone(), STANDBY_REPLACE_DELAY);
+            }
+        }
+    }
+
+    fn sync_cache(&self, app: &AppHandle, label: &str, engine: &ChatEngine) {
+        let target = self
+            .registry
+            .lock()
+            .unwrap()
+            .cards
+            .get(label)
+            .map(|card| (card.provider.clone(), card.target.clone()));
+        let Some((provider, target)) = target else {
+            return;
+        };
+        let Some(cached) =
+            engine.cached_user_for(provider.id(), target.user_id.as_deref(), &target.login)
+        else {
+            return;
+        };
+        let changed = {
+            let mut registry = self.registry.lock().unwrap();
+            let Some(card) = registry.cards.get_mut(label) else {
+                return;
+            };
+            if card.target.channel_id != target.channel_id
+                || card.target.user_id != target.user_id
+                || card.target.login != target.login
+            {
+                return;
+            }
+            card.target.user_id = Some(cached.user_id.clone());
+            card.target.login = cached.login.clone();
+            apply_cached_user(
+                &mut card.state,
+                provider.as_ref(),
+                &cached,
+                &target.channel_id,
+            )
+        };
+        if changed {
+            self.publish(app, label);
+        }
+    }
+
+    fn watch_cache(&self, app: AppHandle, label: String, engine: Arc<ChatEngine>) {
+        let mut changes = engine.user_changes();
+        let owner = label.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            loop {
+                app.state::<UserCardRuntime>()
+                    .sync_cache(&app, &label, &engine);
+                if changes.changed().await.is_err() || !engine.active() {
+                    break;
+                }
+            }
+        });
+        self.track(&owner, task);
     }
 
     fn publish(&self, app: &AppHandle, label: &str) {
@@ -355,27 +613,17 @@ impl UserCardRuntime {
                 return;
             };
             if let Ok(Some(profile)) = &result {
-                let (user_id, login, display_name, profile_url) = match &resolved_cached {
-                    Some(cached) => (
-                        cached.user_id.clone(),
-                        cached.login.clone(),
-                        cached.display_name.clone(),
-                        cached
-                            .profile_url
-                            .clone()
-                            .or_else(|| provider.user_profile_url(&cached.login)),
-                    ),
-                    None => (
-                        profile.user_id.clone(),
-                        profile.login.to_ascii_lowercase(),
-                        profile.display_name.clone(),
-                        provider.user_profile_url(&profile.login.to_ascii_lowercase()),
-                    ),
-                };
-                card.state.user_id = Some(user_id);
-                card.state.login = login;
-                card.state.display_name = display_name;
-                card.state.profile_url = profile_url;
+                if let Some(cached) = &resolved_cached {
+                    let channel_id = card.target.channel_id.clone();
+                    apply_cached_user(&mut card.state, provider.as_ref(), cached, &channel_id);
+                } else {
+                    let login = profile.login.to_ascii_lowercase();
+                    card.state.user_id = Some(profile.user_id.clone());
+                    card.state.login = login.clone();
+                    card.state.display_name = profile.display_name.clone();
+                    card.state.profile_image_url = profile.profile_image_url.clone();
+                    card.state.profile_url = provider.user_profile_url(&login);
+                }
                 card.state.channel_id = card.target.channel_id.clone();
                 card.state.channel_login = card.target.channel_login.clone();
             }
@@ -398,6 +646,116 @@ impl UserCardRuntime {
         });
         self.track(&owner, task);
     }
+}
+
+fn apply_cached_user(
+    state: &mut UserCardState,
+    provider: &dyn ChatProvider,
+    cached: &UserState,
+    channel_id: &str,
+) -> bool {
+    let old = state.clone();
+    state.user_id = Some(cached.user_id.clone());
+    state.login = cached.login.clone();
+    state.display_name = cached.display_name.clone();
+    state.color = cached.color.clone();
+    state.profile_image_url = cached.profile_image_url.clone();
+    state.profile_url = cached
+        .profile_url
+        .clone()
+        .or_else(|| provider.user_profile_url(&cached.login));
+    state.badges = cached.badges.get(channel_id).cloned();
+    old != *state
+}
+
+fn window_theme(theme: AppearanceTheme) -> Option<tauri::Theme> {
+    match theme {
+        AppearanceTheme::Dark => Some(tauri::Theme::Dark),
+        AppearanceTheme::Light => Some(tauri::Theme::Light),
+        AppearanceTheme::System => None,
+    }
+}
+
+fn build_card_window(
+    app: &AppHandle,
+    label: &str,
+    title: &str,
+    chrome: UserCardChrome,
+    theme: Option<tauri::Theme>,
+) -> tauri::Result<WebviewWindow> {
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("user-card".into()))
+        .title(title)
+        .inner_size(360.0, 240.0)
+        .min_inner_size(320.0, MIN_CARD_HEIGHT)
+        .prevent_overflow()
+        .resizable(true)
+        .theme(theme)
+        .focused(false)
+        .visible(false)
+        .background_color(crate::window_chrome::BACKGROUND_COLOR);
+    let builder = if chrome == UserCardChrome::Native {
+        crate::window_chrome::configure(builder.decorations(true))
+    } else {
+        crate::window_chrome::configure_compact(builder)
+    };
+    builder.build()
+}
+
+fn wire_card_window(app: &AppHandle, card: &WebviewWindow, chrome: UserCardChrome) {
+    if chrome == UserCardChrome::Native {
+        crate::window_chrome::apply(card);
+    } else {
+        crate::window_chrome::apply_compact(card);
+    }
+    let event_app = app.clone();
+    let event_label = card.label().to_owned();
+    card.on_window_event(move |event| {
+        let runtime = event_app.state::<UserCardRuntime>();
+        match event {
+            WindowEvent::Focused(focused) => {
+                let native_active = !focused
+                    && event_app
+                        .get_webview_window(&event_label)
+                        .is_some_and(|card| native_foreground(&card));
+                let policy = app_settings(event_app.state::<StateSyncer>().inner())
+                    .chat
+                    .user_card_close_on_unfocus;
+                let close = runtime.registry.lock().unwrap().focus(
+                    &event_label,
+                    *focused,
+                    native_active,
+                    policy,
+                );
+                if close {
+                    runtime.registry.lock().unwrap().cards.remove(&event_label);
+                    if let Some(card) = event_app.get_webview_window(&event_label) {
+                        let _ = card.close();
+                    }
+                }
+            }
+            WindowEvent::Resized(size) => {
+                runtime
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .resized(&event_label, (size.width, size.height));
+            }
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                {
+                    let mut registry = runtime.registry.lock().unwrap();
+                    registry.cards.remove(&event_label);
+                    registry.clear_standby_label(&event_label);
+                }
+                event_app
+                    .state::<NetworkRuntime>()
+                    .release_owner(&event_label);
+                if let Ok(engine) = event_app.state::<ChatRuntime>().current() {
+                    engine.close_owner(&event_label);
+                }
+            }
+            _ => {}
+        }
+    });
 }
 
 fn user_card_title(display_name: &str, login: &str, channel_login: &str) -> String {
@@ -610,28 +968,46 @@ pub async fn open_user_card(
         return Err("This user reference is incomplete.".into());
     }
     let runtime = app.state::<UserCardRuntime>();
-    if let Some(cached) =
-        engine.cached_user_for(provider.id(), target.user_id.as_deref(), &target.login)
-    {
-        target.user_id = Some(cached.user_id);
-        target.login = cached.login;
-        target.display_name = cached.display_name;
+    let cached = engine.cached_user_for(provider.id(), target.user_id.as_deref(), &target.login);
+    if let Some(cached) = &cached {
+        target.user_id = Some(cached.user_id.clone());
+        target.login = cached.login.clone();
+        target.display_name = cached.display_name.clone();
     }
     let app_preferences = app_settings(app.state::<StateSyncer>().inner());
-    let theme = match app_preferences.appearance.theme {
-        AppearanceTheme::Dark => Some(tauri::Theme::Dark),
-        AppearanceTheme::Light => Some(tauri::Theme::Light),
-        AppearanceTheme::System => None,
-    };
+    let theme = window_theme(app_preferences.appearance.theme);
     let settings = app_preferences.chat;
     let activation = runtime.next();
-    let label = format!("user-card-{activation}");
     let display_name = if target.display_name.is_empty() {
         target.login.clone()
     } else {
         target.display_name.clone()
     };
-    let existing = {
+    let cached_color = cached.as_ref().and_then(|user| user.color.clone());
+    let cached_avatar = cached
+        .as_ref()
+        .and_then(|user| user.profile_image_url.clone());
+    let cached_profile_url = cached
+        .as_ref()
+        .and_then(|user| user.profile_url.clone())
+        .or_else(|| provider.user_profile_url(&target.login));
+    let cached_badges = cached
+        .as_ref()
+        .and_then(|user| user.badges.get(&target.channel_id).cloned());
+
+    enum OpenAction {
+        Existing(String),
+        Claimed {
+            label: String,
+            card: Box<WebviewWindow>,
+        },
+        BuildFresh {
+            label: String,
+            stale_standby: Option<String>,
+        },
+    }
+
+    let action = {
         let mut registry = runtime.registry.lock().unwrap();
         if let Some(existing) = registry.find(provider.id(), &target) {
             let card = registry.cards.get_mut(&existing).unwrap();
@@ -640,11 +1016,32 @@ pub async fn open_user_card(
             card.state.user_id = target.user_id.clone();
             card.state.login = target.login.clone();
             card.state.display_name = display_name;
-            card.state.profile_url = provider.user_profile_url(&target.login);
+            if cached.is_some() {
+                card.state.color = cached_color;
+                card.state.profile_image_url = cached_avatar;
+            }
+            card.state.profile_url = cached_profile_url;
+            card.state.badges = cached_badges;
             card.state.channel_id = target.channel_id.clone();
             card.state.channel_login = target.channel_login.clone();
-            Some(existing)
+            OpenAction::Existing(existing)
         } else {
+            let (claimed_window, stale_standby) =
+                match registry.claim_standby(settings.user_card_chrome) {
+                    StandbyClaim::Ready(standby_label) => (
+                        app.get_webview_window(&standby_label)
+                            .map(|window| (standby_label, window)),
+                        None,
+                    ),
+                    StandbyClaim::Mismatch(stale) => (None, Some(stale)),
+                    StandbyClaim::None => (None, None),
+                };
+            let (label, claimed_card) = match claimed_window {
+                Some((standby_label, standby_window)) => (standby_label, Some(standby_window)),
+                None => (format!("user-card-{activation}"), None),
+            };
+            let native_ready = claimed_card.is_some();
+            let (ready_signal, _) = watch::channel(native_ready);
             registry.cards.insert(
                 label.clone(),
                 Card {
@@ -654,7 +1051,10 @@ pub async fn open_user_card(
                         user_id: target.user_id.clone(),
                         login: target.login.clone(),
                         display_name,
-                        profile_url: provider.user_profile_url(&target.login),
+                        color: cached_color,
+                        profile_image_url: cached_avatar,
+                        profile_url: cached_profile_url,
+                        badges: cached_badges,
                         channel_id: target.channel_id.clone(),
                         channel_login: target.channel_login.clone(),
                         profile_status: ProfileStatus::Loading,
@@ -668,7 +1068,8 @@ pub async fn open_user_card(
                     target: target.clone(),
                     activation,
                     armed: false,
-                    native_ready: false,
+                    native_ready,
+                    ready_signal,
                     shown: false,
                     manual_resized: false,
                     expected_inner_size: None,
@@ -681,122 +1082,101 @@ pub async fn open_user_card(
                     tasks: Vec::new(),
                 },
             );
-            None
+            match claimed_card {
+                Some(card) => OpenAction::Claimed {
+                    label,
+                    card: Box::new(card),
+                },
+                None => OpenAction::BuildFresh {
+                    label,
+                    stale_standby,
+                },
+            }
         }
     };
-    if let Some(existing) = existing {
-        runtime.publish(&app, &existing);
-        if let Some(card) = app.get_webview_window(&existing) {
-            card.set_focus().map_err(|error| error.to_string())?;
+
+    match action {
+        OpenAction::Existing(existing) => {
+            runtime.publish(&app, &existing);
+            if let Some(card) = app.get_webview_window(&existing) {
+                card.set_focus().map_err(|error| error.to_string())?;
+            }
+            Ok(())
         }
-        return Ok(());
-    }
-    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("user-card".into()))
-        .title(user_card_title(
-            &target.display_name,
-            &target.login,
-            &target.channel_login,
-        ))
-        .inner_size(360.0, 240.0)
-        .min_inner_size(320.0, MIN_CARD_HEIGHT)
-        .prevent_overflow()
-        .resizable(true)
-        .theme(theme)
-        .focused(false)
-        .visible(false)
-        .background_color(crate::window_chrome::BACKGROUND_COLOR);
-    let builder = if settings.user_card_chrome == UserCardChrome::Native {
-        crate::window_chrome::configure(builder.decorations(true))
-    } else {
-        crate::window_chrome::configure_compact(builder)
-    };
-    let built = builder.build();
-    let card = match built {
-        Ok(card)
-            if engine.active() && runtime.registry.lock().unwrap().cards.contains_key(&label) =>
-        {
-            card
+        OpenAction::Claimed { label, card } => {
+            let title = user_card_title(&target.display_name, &target.login, &target.channel_login);
+            let _ = card.set_title(&title);
+            let _ = card.set_theme(theme);
+            if let Err(error) =
+                place_card(&card, &window, &target.anchor, settings.user_card_placement)
+            {
+                tracing::debug!(%error, "using desktop placement for user card");
+            }
+            runtime.watch_cache(app.clone(), label.clone(), engine.clone());
+            runtime.refresh(app.clone(), label, engine);
+            runtime.schedule_standby(app.clone(), STANDBY_REPLACE_DELAY);
+            Ok(())
         }
-        Ok(card) => {
-            let _ = card.close();
-            return Err("The chat session ended.".into());
-        }
-        Err(error) => {
-            runtime.registry.lock().unwrap().cards.remove(&label);
-            return Err(error.to_string());
-        }
-    };
-    if settings.user_card_chrome == UserCardChrome::Native {
-        crate::window_chrome::apply(&card);
-    } else {
-        crate::window_chrome::apply_compact(&card);
-    }
-    if let Err(error) = place_card(&card, &window, &target.anchor, settings.user_card_placement) {
-        tracing::debug!(%error, "using desktop placement for user card");
-    }
-    let event_app = app.clone();
-    let event_label = label.clone();
-    card.on_window_event(move |event| {
-        let runtime = event_app.state::<UserCardRuntime>();
-        match event {
-            WindowEvent::Focused(focused) => {
-                let native_active = !focused
-                    && event_app
-                        .get_webview_window(&event_label)
-                        .is_some_and(|card| native_foreground(&card));
-                let policy = app_settings(event_app.state::<StateSyncer>().inner())
-                    .chat
-                    .user_card_close_on_unfocus;
-                let close = runtime.registry.lock().unwrap().focus(
-                    &event_label,
-                    *focused,
-                    native_active,
-                    policy,
-                );
-                if close {
-                    runtime.registry.lock().unwrap().cards.remove(&event_label);
-                    if let Some(card) = event_app.get_webview_window(&event_label) {
-                        let _ = card.close();
-                    }
+        OpenAction::BuildFresh {
+            label,
+            stale_standby,
+        } => {
+            if let Some(stale) = stale_standby {
+                if let Some(stale_window) = app.get_webview_window(&stale) {
+                    let _ = stale_window.close();
                 }
             }
-            WindowEvent::Resized(size) => {
-                runtime
-                    .registry
-                    .lock()
-                    .unwrap()
-                    .resized(&event_label, (size.width, size.height));
-            }
-            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
-                runtime.registry.lock().unwrap().cards.remove(&event_label);
-                event_app
-                    .state::<NetworkRuntime>()
-                    .release_owner(&event_label);
-                if let Ok(engine) = event_app.state::<ChatRuntime>().current() {
-                    engine.close_owner(&event_label);
+            let title = user_card_title(&target.display_name, &target.login, &target.channel_login);
+            let built = build_card_window(&app, &label, &title, settings.user_card_chrome, theme);
+            let card = match built {
+                Ok(card)
+                    if engine.active()
+                        && runtime.registry.lock().unwrap().cards.contains_key(&label) =>
+                {
+                    card
                 }
+                Ok(card) => {
+                    let _ = card.close();
+                    return Err("The chat session ended.".into());
+                }
+                Err(error) => {
+                    runtime.registry.lock().unwrap().cards.remove(&label);
+                    return Err(error.to_string());
+                }
+            };
+            wire_card_window(&app, &card, settings.user_card_chrome);
+            if let Err(error) =
+                place_card(&card, &window, &target.anchor, settings.user_card_placement)
+            {
+                tracing::debug!(%error, "using desktop placement for user card");
             }
-            _ => {}
+            if let Some(entry) = runtime.registry.lock().unwrap().cards.get_mut(&label) {
+                entry.native_ready = true;
+                entry.ready_signal.send_replace(true);
+            }
+            runtime.watch_cache(app.clone(), label.clone(), engine.clone());
+            runtime.refresh(app.clone(), label, engine);
+            runtime.schedule_standby(app.clone(), STANDBY_REPLACE_DELAY);
+            Ok(())
         }
-    });
-    if let Some(entry) = runtime.registry.lock().unwrap().cards.get_mut(&label) {
-        entry.native_ready = true;
     }
-    runtime.refresh(app.clone(), label, engine);
-    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_user_card_state(app: AppHandle, window: WebviewWindow) -> Result<UserCardState, String> {
-    app.state::<UserCardRuntime>()
-        .registry
-        .lock()
-        .unwrap()
-        .cards
-        .get(window.label())
-        .map(|card| card.state.clone())
-        .ok_or("This user card has closed.".into())
+pub fn get_user_card_state(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<UserCardState>, String> {
+    let runtime = app.state::<UserCardRuntime>();
+    let registry = runtime.registry.lock().unwrap();
+    if let Some(card) = registry.cards.get(window.label()) {
+        return Ok(Some(card.state.clone()));
+    }
+    if registry.is_standby(window.label()) {
+        return Ok(None);
+    }
+    Err("This user card has closed.".into())
 }
 
 #[tauri::command]
@@ -808,7 +1188,7 @@ pub async fn ready_user_card(
 ) -> Result<bool, String> {
     fit_height(content_height, None)?;
     let placement = loop {
-        {
+        let mut ready_rx = {
             let runtime = app.state::<UserCardRuntime>();
             let mut registry = runtime.registry.lock().unwrap();
             let card = registry
@@ -818,8 +1198,11 @@ pub async fn ready_user_card(
             if card.native_ready {
                 break card.initial_placement.take();
             }
+            card.ready_signal.subscribe()
+        };
+        if ready_rx.wait_for(|ready| *ready).await.is_err() {
+            return Err("This user card has closed.".into());
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     };
     let mut can_auto_grow = false;
     if let Some(placement) = placement {
@@ -905,7 +1288,8 @@ pub fn set_user_card_pinned(
 #[tauri::command]
 #[specta::specta]
 pub async fn refresh_user_card(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    get_user_card_state(app.clone(), window.clone())?;
+    get_user_card_state(app.clone(), window.clone())?
+        .ok_or_else(|| "This user card has closed.".to_string())?;
     let engine = app.state::<ChatRuntime>().current()?;
     app.state::<UserCardRuntime>()
         .refresh(app.clone(), window.label().into(), engine);

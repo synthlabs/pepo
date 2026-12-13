@@ -77,11 +77,15 @@ fn update_state(
             settings.chat.desktop_mention_notifications,
             settings.chat.desktop_mention_notification_sound,
         );
+        let user_card_chrome = settings.chat.user_card_chrome;
         if let Some(chat_runtime) = app_handle.try_state::<ChatRuntime>() {
             if let Ok(engine) = chat_runtime.current() {
                 engine.configure_translation(settings.translation);
                 engine.configure(settings.chat);
             }
+        }
+        if let Some(cards) = app_handle.try_state::<UserCardRuntime>() {
+            cards.sync_settings(&app_handle, user_card_chrome);
         }
     }
     Ok(outcome)

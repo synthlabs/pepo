@@ -2,14 +2,14 @@
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { openUrl } from '@tauri-apps/plugin-opener';
-	import { commands, type UserCardState } from '$lib/bindings';
+	import { commands, type BadgeRef, type UserCardState } from '$lib/bindings';
 	import { openUserHistoryFeed } from '$lib/chat/feed';
 	import { openUserCard } from '$lib/chat/user-card';
 	import { UserCardSession } from '$lib/chat/user-card-session';
 	import UserCard from '$lib/components/chat/user-card.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { getNormalizedAppSettings, appSettings } from '$lib/stores/settings.svelte';
-	import { usersStore } from '$lib/stores/users.svelte';
+	import { createLocalUsersStore, type UserRef } from '$lib/stores/users.svelte';
 	import { appErrors } from '$lib/errors/controller';
 
 	type CommandResult<T, E> = { status: 'ok'; data: T } | { status: 'error'; error: E };
@@ -32,22 +32,27 @@
 	let historyGeneration = 0;
 	let windowReady = false;
 	let canAutoGrow = true;
+	let pendingAutoGrow = false;
 	let autoGrowing = $state(false);
 	let autoGrowQueued = false;
 	let autoGrowToken = 0;
 	let autoGrowFrame: number | undefined;
 	let destroyed = false;
 
-	const user = $derived(
-		cardState
-			? usersStore.ref(cardState.provider, {
-					userId: cardState.user_id,
-					login: cardState.login,
-					displayName: cardState.display_name,
-					profileUrl: cardState.profile_url
-				})
-			: null
-	);
+	const cardUsers = createLocalUsersStore();
+	const user = $derived.by<UserRef | null>(() => {
+		const state = cardState;
+		if (!state) return null;
+		return {
+			userId: state.user_id,
+			login: state.login,
+			displayName: state.display_name || state.login,
+			color: state.color,
+			profileImageUrl: state.profile_image_url,
+			profileUrl: state.profile_url,
+			badges: (channelId: string) => (channelId === state.channel_id ? state.badges : null)
+		};
+	});
 	const windowTitle = $derived(
 		cardState && user ? `${user.displayName || user.login} #${cardState.channel_login}` : null
 	);
@@ -92,6 +97,7 @@
 		stopHistoryFeed();
 		activeHistoryKey = key;
 		const generation = historyGeneration;
+		pendingAutoGrow = false;
 		historyLoading = true;
 		historyError = null;
 		card?.clearHistory();
@@ -155,7 +161,11 @@
 	}
 
 	function requestAutoGrow() {
-		if (destroyed || !windowReady || !canAutoGrow) return;
+		if (destroyed || !canAutoGrow) return;
+		if (!windowReady) {
+			pendingAutoGrow = true;
+			return;
+		}
 		autoGrowToken += 1;
 		autoGrowing = true;
 		if (autoGrowFrame !== undefined) {
@@ -186,19 +196,37 @@
 	}
 
 	async function ready() {
-		// Individual singletons already capture initialization errors; fall back to defaults.
-		await Promise.allSettled([appSettings.initialized, usersStore.initialized]);
+		if (!appSettings.ready) {
+			// Individual singletons already capture initialization errors; fall back to defaults.
+			await Promise.allSettled([appSettings.initialized]);
+		}
 		await tick();
 		if (cardState && user && historyTargetKey && activeHistoryKey !== historyTargetKey) {
-			await startHistoryFeed(
+			void startHistoryFeed(
 				cardState,
 				{ user_id: user.userId, login: user.login },
 				historyTargetKey
 			);
-			await tick();
 		}
 		const height =
 			card?.measureContentHeight() ?? errorContent?.getBoundingClientRect().height ?? 120;
+		canAutoGrow = unwrap(await commands.readyUserCard(height));
+		windowReady = true;
+		if (cardState && user && historyTargetKey && activeHistoryKey !== historyTargetKey) {
+			void startHistoryFeed(
+				cardState,
+				{ user_id: user.userId, login: user.login },
+				historyTargetKey
+			);
+		} else if (pendingAutoGrow && canAutoGrow) {
+			pendingAutoGrow = false;
+			requestAutoGrow();
+		}
+	}
+
+	async function showErrorWindow() {
+		await tick();
+		const height = errorContent?.getBoundingClientRect().height ?? 120;
 		canAutoGrow = unwrap(await commands.readyUserCard(height));
 		windowReady = true;
 	}
@@ -210,9 +238,36 @@
 		} catch (failure) {
 			error = 'Could not load this user card.';
 			appErrors.capture(failure, { source: 'user-card.load', title: error });
-			await perform(ready);
+			if (!windowReady) await perform(showErrorWindow);
 		}
 	}
+
+	$effect(() => {
+		if (!cardState?.user_id) {
+			cardUsers.state.obj = { providers: {} };
+			return;
+		}
+		const badges: Record<string, BadgeRef[]> = {};
+		if (cardState.badges) badges[cardState.channel_id] = cardState.badges;
+		cardUsers.state.obj = {
+			providers: {
+				[cardState.provider]: {
+					users: {
+						[cardState.user_id]: {
+							user_id: cardState.user_id,
+							login: cardState.login,
+							display_name: cardState.display_name || cardState.login,
+							color: cardState.color,
+							profile_image_url: cardState.profile_image_url,
+							profile_url: cardState.profile_url,
+							badges
+						}
+					},
+					logins: { [cardState.login.toLowerCase()]: cardState.user_id }
+				}
+			}
+		};
+	});
 
 	$effect(() => {
 		const title = windowTitle;
@@ -243,7 +298,11 @@
 				listen: (receive) =>
 					window.listen<UserCardState>('user-card-state', ({ payload }) => receive(payload)),
 				snapshot: async () => unwrap(await commands.getUserCardState()),
-				ready
+				ready,
+				onError: (failure) => {
+					error = 'Could not load this user card.';
+					appErrors.capture(failure, { source: 'user-card.load', title: error });
+				}
 			},
 			(value) => {
 				cardState = value;
@@ -281,6 +340,7 @@
 			bind:this={card}
 			state={cardState}
 			{user}
+			users={cardUsers.store}
 			{closeOnUnfocus}
 			{chatSettings}
 			{emoteSettings}

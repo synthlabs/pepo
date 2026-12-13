@@ -175,6 +175,9 @@ impl ChatRuntime {
                 }
             }
         }
+        if let Some(cards) = app.try_state::<crate::usercard::UserCardRuntime>() {
+            cards.prewarm_for_session(app.clone());
+        }
         Ok(engine)
     }
 
