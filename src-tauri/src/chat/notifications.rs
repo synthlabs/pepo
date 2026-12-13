@@ -122,6 +122,17 @@ impl DesktopMention {
     }
 }
 
+pub(super) fn mentions_recipient(
+    message: &ChannelMessage,
+    non_prose_ranges: &[Range<usize>],
+    recipient: &MentionRecipient,
+    settings: &ChatSettings,
+) -> bool {
+    message.chatter_user_id != recipient.user_id
+        && contains_mention(&message.text, &recipient.login, non_prose_ranges, settings)
+}
+
+#[cfg(test)]
 pub(super) fn mention_candidate(
     message: &ChannelMessage,
     non_prose_ranges: &[Range<usize>],
@@ -129,10 +140,8 @@ pub(super) fn mention_candidate(
     settings: &ChatSettings,
     room_is_joined: impl FnOnce() -> bool,
 ) -> Option<MentionNotification> {
-    (message.chatter_user_id != recipient.user_id
-        && contains_mention(&message.text, &recipient.login, non_prose_ranges, settings)
-        && room_is_joined())
-    .then(|| MentionNotification::from(message))
+    (mentions_recipient(message, non_prose_ranges, recipient, settings) && room_is_joined())
+        .then(|| MentionNotification::from(message))
 }
 
 fn contains_mention(

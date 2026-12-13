@@ -36,6 +36,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		use_display_names_in_mentions: false,
 		bold_mentions: true,
 		mention_autocomplete_enabled: true,
+		highlight_mentions: true,
 		desktop_mention_notifications: false,
 		desktop_mention_notification_sound: true,
 		mention_alert_mode: 'every_joined_chat',
@@ -193,6 +194,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				typeof chat.mention_autocomplete_enabled === 'boolean'
 					? chat.mention_autocomplete_enabled
 					: true,
+			highlight_mentions: chat.highlight_mentions !== false,
 			desktop_mention_notifications: chat.desktop_mention_notifications === true,
 			desktop_mention_notification_sound: chat.desktop_mention_notification_sound !== false,
 			mention_alert_mode:

@@ -434,6 +434,7 @@ pub struct ChatSettings {
     pub use_display_names_in_mentions: bool,
     pub bold_mentions: bool,
     pub mention_autocomplete_enabled: bool,
+    pub highlight_mentions: bool,
     pub desktop_mention_notifications: bool,
     pub desktop_mention_notification_sound: bool,
     pub mention_alert_mode: MentionAlertMode,
@@ -471,6 +472,7 @@ impl Default for ChatSettings {
             use_display_names_in_mentions: false,
             bold_mentions: true,
             mention_autocomplete_enabled: true,
+            highlight_mentions: true,
             desktop_mention_notifications: false,
             desktop_mention_notification_sound: true,
             mention_alert_mode: MentionAlertMode::EveryJoinedChat,
@@ -1074,6 +1076,9 @@ pub struct ChannelMessage {
     pub index: u64,
     // Repository-assigned message position within this broadcaster.
     pub channel_sequence: u64,
+    /// Whether this message mentions the signed-in user according to the mention matching rules at ingress.
+    #[serde(default)]
+    pub mentions_current_user: bool,
 }
 
 pub(crate) fn translation_input_from_fragments(fragments: &[message::Fragment]) -> Option<String> {
@@ -1116,11 +1121,13 @@ mod tests {
         assert!(!defaults.use_display_names_in_mentions);
         assert!(defaults.bold_mentions);
         assert!(defaults.mention_autocomplete_enabled);
+        assert!(defaults.highlight_mentions);
         let settings: super::ChatSettings = serde_json::from_value(serde_json::json!({
             "show_login_for_different_display_name": false,
             "use_display_names_in_mentions": true,
             "bold_mentions": false,
-            "mention_autocomplete_enabled": false
+            "mention_autocomplete_enabled": false,
+            "highlight_mentions": false
         }))
         .unwrap();
         let saved = serde_json::to_value(settings).unwrap();
@@ -1128,6 +1135,7 @@ mod tests {
         assert_eq!(saved["use_display_names_in_mentions"], true);
         assert_eq!(saved["bold_mentions"], false);
         assert_eq!(saved["mention_autocomplete_enabled"], false);
+        assert_eq!(saved["highlight_mentions"], false);
     }
 
     #[test]

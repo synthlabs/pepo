@@ -61,7 +61,8 @@ const config: Config = {
 				content: {
 					primary: 'hsl(var(--content-primary))',
 					secondary: 'hsl(var(--content-secondary))',
-					system: 'hsl(var(--content-system))'
+					system: 'hsl(var(--content-system))',
+					mention: 'hsl(var(--content-mention))'
 				}
 			},
 			borderRadius: {

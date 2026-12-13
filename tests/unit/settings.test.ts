@@ -15,6 +15,19 @@ describe('settings helpers', () => {
 			expect(normalizeAppSettings(settings).chat.initial_history_rows).toBe(valid);
 		}
 	});
+	it('defaults mention highlighting on for legacy settings and preserves opt-out', () => {
+		expect(DEFAULT_APP_SETTINGS.chat.highlight_mentions).toBe(true);
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.chat.highlight_mentions;
+		expect(normalizeAppSettings(legacy).chat.highlight_mentions).toBe(true);
+		for (const enabled of [true, false]) {
+			legacy.chat.highlight_mentions = enabled;
+			expect(normalizeAppSettings(legacy).chat.highlight_mentions).toBe(enabled);
+		}
+		legacy.chat.highlight_mentions = 'no';
+		expect(normalizeAppSettings(legacy).chat.highlight_mentions).toBe(true);
+	});
+
 	it('defaults desktop notification sound on for legacy settings and preserves opt-out', () => {
 		expect(DEFAULT_APP_SETTINGS.chat.desktop_mention_notification_sound).toBe(true);
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));

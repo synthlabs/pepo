@@ -8,6 +8,7 @@ use crate::emote::cache::{EmoteCache, MultiCache};
 use crate::types::MentionAlertMode;
 
 pub(crate) struct FixtureContext {
+    pub settings: std::sync::Mutex<ChatSettings>,
     pub caches: Vec<EmoteCache>,
     pub badge: Option<Badge>,
     pub recipient: Option<MentionRecipient>,
@@ -17,6 +18,7 @@ pub(crate) struct FixtureContext {
 impl Default for FixtureContext {
     fn default() -> Self {
         Self {
+            settings: std::sync::Mutex::new(ChatSettings::default()),
             caches: Vec::new(),
             badge: None,
             recipient: None,
@@ -27,7 +29,10 @@ impl Default for FixtureContext {
 
 impl IngressContext for FixtureContext {
     fn settings(&self) -> (ChatSettings, EmoteSettings) {
-        (ChatSettings::default(), EmoteSettings::default())
+        (
+            self.settings.lock().unwrap().clone(),
+            EmoteSettings::default(),
+        )
     }
 
     fn emote_cache(
@@ -271,4 +276,195 @@ fn assert_chat_frame(frame: &FeedFrame, name: &str) {
     };
     assert_eq!(message.chatter_user_name, name);
     assert_eq!(message.channel_sequence, 0);
+}
+
+#[test]
+fn ingress_stamps_mentions_current_user_using_match_rules_and_keeps_retained_values_stable() {
+    let settings = Arc::new(std::sync::Mutex::new(ChatSettings {
+        desktop_mention_notifications: false,
+        ..Default::default()
+    }));
+
+    struct SharedSettingsContext {
+        settings: Arc<std::sync::Mutex<ChatSettings>>,
+        caches: Vec<EmoteCache>,
+        recipient: MentionRecipient,
+    }
+
+    impl IngressContext for SharedSettingsContext {
+        fn settings(&self) -> (ChatSettings, EmoteSettings) {
+            (
+                self.settings.lock().unwrap().clone(),
+                EmoteSettings::default(),
+            )
+        }
+
+        fn emote_cache(
+            &self,
+            _: &ChatRoomInfo,
+            _: &[MessagePart],
+            _: &EmoteSettings,
+        ) -> Box<dyn EmoteCacheTrait> {
+            Box::new(MultiCache::new(self.caches.clone()))
+        }
+
+        fn resolve_badge(&self, _: &ChatRoomInfo, _: &IncomingBadge) -> Option<Badge> {
+            None
+        }
+
+        fn mention_recipient(&self) -> Option<&MentionRecipient> {
+            Some(&self.recipient)
+        }
+
+        fn room_is_joined(&self, _: &ChatRoomInfo) -> bool {
+            true
+        }
+    }
+
+    let emote_cache = EmoteCache::new("room-id".into(), "TestProvider".into());
+    emote_cache.set_emote(
+        "maya".into(),
+        crate::emote::Emote {
+            id: "emote-1".into(),
+            name: "maya".into(),
+            ..Default::default()
+        },
+    );
+
+    let engine = ChatEngine::new(settings.lock().unwrap().clone());
+    let channel_feed = engine.subscribe(FeedScope::Channel("room".into()));
+    let user_feed = engine.subscribe(FeedScope::User {
+        scope: UserHistoryScope::Channel {
+            channel_id: "room-id".into(),
+            channel_login: "room".into(),
+        },
+        target: UserHistoryTarget {
+            user_id: Some("author-id".into()),
+            login: "viewer".into(),
+        },
+    });
+    let ingress = ChatIngress::new(
+        &engine,
+        ProviderId::TWITCH,
+        SharedSettingsContext {
+            settings: Arc::clone(&settings),
+            caches: vec![emote_cache],
+            recipient: MentionRecipient {
+                user_id: "recipient-id".into(),
+                login: "maya".into(),
+            },
+        },
+    );
+
+    let submit = |id: &str, author_id: &str, text: &str| {
+        let mut msg = message(id, "Viewer");
+        msg.author_id = author_id.into();
+        msg.text = text.into();
+        assert!(matches!(
+            ingress.submit(IncomingChatEvent::Message(msg)),
+            IngestOutcome::Accepted(None)
+        ));
+    };
+
+    submit("bare-match", "author-id", "hey Maya!");
+    submit("at-match", "author-id", "hello @MAYA");
+    submit("own-message", "recipient-id", "talking to @maya");
+    submit("emote-only", "author-id", "maya");
+    submit("url-only", "author-id", "https://twitch.tv/maya");
+
+    {
+        let mut current = settings.lock().unwrap();
+        current.mention_match_bare_username = false;
+        current.mention_match_case = true;
+    }
+
+    submit("bare-after-rule-change", "author-id", "hey maya");
+    submit("upper-after-case-change", "author-id", "hey @MAYA");
+    submit("exact-after-rule-change", "author-id", "hey @maya");
+
+    let history = engine.history_for(ProviderId::TWITCH, "room");
+    let flags: Vec<(&str, bool)> = history
+        .iter()
+        .map(|entry| {
+            let chat = entry.as_chat().unwrap();
+            (chat.message_id.as_str(), chat.mentions_current_user)
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        vec![
+            ("bare-match", true),
+            ("at-match", true),
+            ("own-message", false),
+            ("emote-only", false),
+            ("url-only", false),
+            ("bare-after-rule-change", false),
+            ("upper-after-case-change", false),
+            ("exact-after-rule-change", true),
+        ]
+    );
+
+    // Channel live frames and User Card history frames/snapshots both carry the stamped flag.
+    let live_channel_flags: Vec<(String, bool)> = channel_feed
+        .poll()
+        .into_iter()
+        .filter_map(|frame| match &frame.event {
+            FeedEvent::Message {
+                message: ChatTimelineEntry::Chat(chat),
+            } => Some((chat.message_id.clone(), chat.mentions_current_user)),
+            _ => None,
+        })
+        .collect();
+    let expected_channel_flags: Vec<(String, bool)> = flags
+        .iter()
+        .map(|(id, flag)| ((*id).to_owned(), *flag))
+        .collect();
+    assert_eq!(live_channel_flags, expected_channel_flags);
+
+    let user_live_flags: Vec<(String, bool)> = user_feed
+        .poll()
+        .into_iter()
+        .filter_map(|frame| match &frame.event {
+            FeedEvent::Message {
+                message: ChatTimelineEntry::Chat(chat),
+            } => Some((chat.message_id.clone(), chat.mentions_current_user)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        user_live_flags,
+        vec![
+            ("bare-match".into(), true),
+            ("at-match".into(), true),
+            ("emote-only".into(), false),
+            ("url-only".into(), false),
+            ("bare-after-rule-change".into(), false),
+            ("upper-after-case-change".into(), false),
+            ("exact-after-rule-change".into(), true),
+        ]
+    );
+
+    let user_snapshot = engine
+        .subscribe(FeedScope::User {
+            scope: UserHistoryScope::Channel {
+                channel_id: "room-id".into(),
+                channel_login: "room".into(),
+            },
+            target: UserHistoryTarget {
+                user_id: Some("author-id".into()),
+                login: "viewer".into(),
+            },
+        })
+        .poll();
+    let FeedEvent::Snapshot { messages } = &user_snapshot[0].event else {
+        panic!("expected user history snapshot");
+    };
+    let snapshot_flags: Vec<(String, bool)> = messages
+        .iter()
+        .map(|entry| {
+            let chat = entry.as_chat().unwrap();
+            (chat.message_id.clone(), chat.mentions_current_user)
+        })
+        .collect();
+    assert_eq!(snapshot_flags, user_live_flags);
 }

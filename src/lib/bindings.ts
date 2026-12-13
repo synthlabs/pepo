@@ -169,6 +169,8 @@ export type ChannelMessage = {
 	/**  Session event position used for message identity and history boundaries. */
 	index: number,
 	channel_sequence: number,
+	/**  Whether this message mentions the signed-in user according to the mention matching rules at ingress. */
+	mentions_current_user?: boolean,
 };
 
 export type ChannelMessageTranslation = {
@@ -286,6 +288,7 @@ export type ChatSettings = {
 	use_display_names_in_mentions: boolean,
 	bold_mentions: boolean,
 	mention_autocomplete_enabled: boolean,
+	highlight_mentions: boolean,
 	desktop_mention_notifications: boolean,
 	desktop_mention_notification_sound: boolean,
 	mention_alert_mode: MentionAlertMode,

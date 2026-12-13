@@ -686,12 +686,17 @@
 					{@const altEven = alternateByPosition
 						? (messagePosition + historyStart) % 2 === 0
 						: msg.channel_sequence % 2 === 0}
+					{@const mentionHighlighted =
+						chatSettings.highlight_mentions && Boolean(msg.mentions_current_user)}
 					<div
 						data-chat-message-index={msg.index}
+						data-chat-mention-highlight={mentionHighlighted ? 'true' : undefined}
 						class={cn(
 							'block w-full px-2 py-1 text-sm',
-							chatSettings.alternate_backgrounds &&
-								(altEven ? 'bg-content-primary' : 'bg-content-secondary')
+							mentionHighlighted
+								? 'bg-content-mention'
+								: chatSettings.alternate_backgrounds &&
+										(altEven ? 'bg-content-primary' : 'bg-content-secondary')
 						)}
 					>
 						<div class="min-w-0 text-wrap wrap-anywhere">

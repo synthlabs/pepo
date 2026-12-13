@@ -144,7 +144,7 @@ impl ChatIngress {
                 badge.into_ref(resolved)
             })
             .collect();
-        let rendered = ChannelMessage {
+        let mut rendered = ChannelMessage {
             ts: message.timestamp,
             formatted_time: String::new(),
             timestamp_generation: 0,
@@ -163,16 +163,19 @@ impl ChatIngress {
             translation: None,
             index: 0,
             channel_sequence: 0,
+            mentions_current_user: false,
         };
-        let mention = self.context.mention_recipient().and_then(|recipient| {
-            notifications::mention_candidate(
+        let mentions_current_user = self.context.mention_recipient().is_some_and(|recipient| {
+            notifications::mentions_recipient(
                 &rendered,
                 &parsed.non_prose_ranges,
                 recipient,
                 &settings,
-                || self.context.room_is_joined(&message.room),
             )
         });
+        rendered.mentions_current_user = mentions_current_user;
+        let mention = (mentions_current_user && self.context.room_is_joined(&message.room))
+            .then(|| notifications::MentionNotification::from(&rendered));
         engine.insert_live_message(self.provider, rendered, mention)
     }
 }

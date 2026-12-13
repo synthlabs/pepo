@@ -104,6 +104,14 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 	{
+		id: 'chat.highlight_mentions',
+		path: 'chat.highlight_mentions',
+		category: 'chat',
+		label: 'Highlight mentions',
+		description: 'Tint messages in chat when someone mentions your Twitch username.',
+		kind: 'toggle'
+	},
+	{
 		id: 'chat.desktop_mention_notifications',
 		path: 'chat.desktop_mention_notifications',
 		category: 'chat',

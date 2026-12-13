@@ -1353,3 +1353,96 @@ for (const scale of [1, 1.25] as const) {
 		}
 	});
 }
+
+test('mention highlight renders full-bleed tint across dark/light themes and toggles live', async ({
+	browser
+}) => {
+	const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+	const page = await context.newPage();
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	const evaluate = <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>;
+	const waitFor = (expression: string) => waitForExpression(page, expression, 10000);
+
+	try {
+		await page.goto(`${capturedBaseURL()}/app/chat/twitch/rooma?harness=chat-engine`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
+
+		await evaluate(`chatNative.custom('rooma', {
+			text: 'hey @viewer check this out',
+			fragments: [{ Text: { index: 0, text: 'hey @viewer check this out' } }],
+			mentions_current_user: true
+		})`);
+		await waitFor('!!document.querySelector(\'[data-chat-mention-highlight="true"]\')');
+
+		for (const theme of ['dark', 'light'] as const) {
+			await evaluate(
+				`document.documentElement.classList.toggle('dark', ${theme === 'dark'}); document.documentElement.classList.toggle('light', ${theme === 'light'})`
+			);
+			const shades = await evaluate<{
+				primary: string;
+				secondary: string;
+				mention: string;
+				borderLeftWidth: string;
+			}>(`(() => {
+				const rows = [...document.querySelectorAll('[data-chat-message-index]')];
+				return {
+					primary: getComputedStyle(rows[0]).backgroundColor,
+					secondary: getComputedStyle(rows[1]).backgroundColor,
+					mention: getComputedStyle(rows[3]).backgroundColor,
+					borderLeftWidth: getComputedStyle(rows[3]).borderLeftWidth
+				};
+			})()`);
+			assert.notEqual(
+				shades.mention,
+				shades.primary,
+				`Mention tint must differ from primary row in ${theme} theme`
+			);
+			assert.notEqual(
+				shades.mention,
+				shades.secondary,
+				`Mention tint must differ from secondary row in ${theme} theme`
+			);
+			assert.notEqual(
+				shades.mention,
+				'rgba(0, 0, 0, 0)',
+				`Mention tint must be visible in ${theme} theme`
+			);
+			assert.equal(shades.borderLeftWidth, '0px', 'Mention highlight should have no left bar');
+		}
+
+		// Disabling alternating backgrounds keeps the mention tint visible.
+		await evaluate(
+			'chatNative.settings.obj.chat.alternate_backgrounds = false; chatNative.settings.sync()'
+		);
+		await waitFor(
+			"!document.querySelectorAll('[data-chat-message-index]')[0].classList.contains('bg-content-primary')"
+		);
+		const mentionBgWithoutStriping = await evaluate<string>(
+			`getComputedStyle(document.querySelector('[data-chat-mention-highlight="true"]')).backgroundColor`
+		);
+		assert.notEqual(mentionBgWithoutStriping, 'rgba(0, 0, 0, 0)');
+
+		// Toggling highlight_mentions off immediately clears the highlight on retained rows.
+		await evaluate(
+			'chatNative.settings.obj.chat.alternate_backgrounds = true; chatNative.settings.obj.chat.highlight_mentions = false; chatNative.settings.sync()'
+		);
+		await waitFor('!document.querySelector(\'[data-chat-mention-highlight="true"]\')');
+		const reverted = await evaluate<boolean>(
+			`document.querySelectorAll('[data-chat-message-index]')[3].classList.contains('bg-content-secondary')`
+		);
+		assert.equal(reverted, true, 'Disabling mention highlighting restores alternating row shade');
+
+		// Toggling highlight_mentions back on restores the highlight immediately.
+		await evaluate(
+			'chatNative.settings.obj.chat.highlight_mentions = true; chatNative.settings.sync()'
+		);
+		await waitFor('!!document.querySelector(\'[data-chat-mention-highlight="true"]\')');
+
+		assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+	} finally {
+		await context.close();
+	}
+});

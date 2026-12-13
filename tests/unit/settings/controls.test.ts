@@ -15,8 +15,9 @@ import {
 } from '$lib/settings/controls';
 
 describe('settings controls', () => {
-	it('defaults and autosaves mention matching and desktop notification settings', async () => {
+	it('defaults and autosaves mention highlighting, matching, and desktop notification settings', async () => {
 		const defaults = {
+			highlight_mentions: true,
 			desktop_mention_notifications: false,
 			desktop_mention_notification_sound: true,
 			mention_alert_mode: 'every_joined_chat',
@@ -40,6 +41,7 @@ describe('settings controls', () => {
 		writer.receive(saved);
 
 		const changes = {
+			highlight_mentions: false,
 			desktop_mention_notifications: true,
 			desktop_mention_notification_sound: false,
 			mention_alert_mode: 'only_when_unfocused',
@@ -50,11 +52,14 @@ describe('settings controls', () => {
 		for (const [field, value] of Object.entries(changes)) {
 			const control = SETTINGS_CONTROLS.find((control) => control.id === `chat.${field}`)!;
 			expect(matchingControls(control.label)).toContain(control);
-			expect(control.more ?? false).toBe(field !== 'desktop_mention_notifications');
+			expect(control.more ?? false).toBe(
+				field !== 'highlight_mentions' && field !== 'desktop_mention_notifications'
+			);
 			expect(await writer.update(controlUpdate(control, value))).toBe(true);
 		}
 		expect(saved.chat).toMatchObject(changes);
 		expect(resetSettingsPatch('chat').chat).toMatchObject(defaults);
+		expect(resetSettingsPatch('all').chat).toMatchObject(defaults);
 	});
 
 	it('defaults, searches, resets, and persists user-card behavior settings', async () => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import type { ChatTimelineEntry, FeedFrame } from '$lib/bindings';
 import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
+import ChatTimelineFixture from '../../support/unit/fixtures/chat-timeline.svelte';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 import { createLocalUsersStore } from '$lib/stores/users.svelte';
 
@@ -594,5 +595,80 @@ describe('shared ChatTimeline component', () => {
 		// Historical per-message badge snapshot on the chat row stays intact.
 		expect(target.querySelectorAll('[data-chat-message-index="1"] img')).toHaveLength(1);
 		expect(target.querySelector('[data-chat-translation]')?.textContent).toContain('마야 (maya)');
+	});
+
+	it('highlights messages mentioning the signed-in user in room and user-card modes and reacts live to highlight_mentions', () => {
+		for (const compact of [false, true]) {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+			const instance = mount(ChatTimelineFixture, {
+				target,
+				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'message_text',
+					showAuthor: !compact,
+					showBadges: !compact,
+					showHistoryDivider: !compact,
+					alternateByPosition: compact
+				}
+			});
+			mounted = instance;
+
+			const plain = chatEntry(1, 'm1', 'ordinary hello', 0);
+			const mentioned = chatEntry(2, 'm2', 'hey @jerod!', 1);
+			if (mentioned.kind === 'chat') mentioned.mentions_current_user = true;
+			const sys = systemEntry(3, 'sys1');
+			const after = chatEntry(4, 'm3', 'another hello', 2);
+
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 4,
+					event: { type: 'snapshot', messages: [plain, mentioned, sys, after] }
+				})
+			);
+
+			const row = (index: number) =>
+				target.querySelector<HTMLElement>(`[data-chat-message-index="${index}"]`)!;
+
+			expect(row(1).dataset.chatMentionHighlight).toBeUndefined();
+			expect(row(1).classList.contains('bg-content-primary')).toBe(true);
+			expect(row(1).classList.contains('bg-content-mention')).toBe(false);
+
+			expect(row(2).dataset.chatMentionHighlight).toBe('true');
+			expect(row(2).classList.contains('bg-content-mention')).toBe(true);
+			expect(row(2).classList.contains('bg-content-primary')).toBe(false);
+			expect(row(2).classList.contains('bg-content-secondary')).toBe(false);
+
+			expect(row(3).dataset.chatMentionHighlight).toBeUndefined();
+			expect(row(3).classList.contains('bg-content-mention')).toBe(false);
+
+			expect(row(4).dataset.chatMentionHighlight).toBeUndefined();
+			expect(row(4).classList.contains('bg-content-mention')).toBe(false);
+
+			// Disabling alternating backgrounds keeps the mention highlight active.
+			flushSync(() => instance.updateSettings({ alternate_backgrounds: false }));
+			expect(row(1).classList.contains('bg-content-primary')).toBe(false);
+			expect(row(2).classList.contains('bg-content-mention')).toBe(true);
+			expect(row(2).dataset.chatMentionHighlight).toBe('true');
+
+			// Toggling highlight_mentions off immediately clears the highlight on retained rows.
+			flushSync(() =>
+				instance.updateSettings({ alternate_backgrounds: true, highlight_mentions: false })
+			);
+			expect(row(2).dataset.chatMentionHighlight).toBeUndefined();
+			expect(row(2).classList.contains('bg-content-mention')).toBe(false);
+			expect(row(2).classList.contains('bg-content-secondary')).toBe(true);
+
+			// Toggling highlight_mentions back on immediately restores the highlight.
+			flushSync(() => instance.updateSettings({ highlight_mentions: true }));
+			expect(row(2).dataset.chatMentionHighlight).toBe('true');
+			expect(row(2).classList.contains('bg-content-mention')).toBe(true);
+
+			unmount(instance);
+			mounted = undefined;
+			target.remove();
+		}
 	});
 });

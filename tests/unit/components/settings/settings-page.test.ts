@@ -650,7 +650,8 @@ describe('settings page', () => {
 		await session.dispose();
 	});
 	it('starts with Chat essentials and searches editable collapsed controls and choice labels', async () => {
-		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(8);
+		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(9);
+		expect(element('#setting-chat-highlight_mentions').ariaChecked).toBe('true');
 		expect(element('#setting-chat-desktop_mention_notifications').ariaChecked).toBe('false');
 		expect(document.querySelector('#setting-chat-mention_alert_mode')).toBeNull();
 		await search('only when pepo is unfocused');
