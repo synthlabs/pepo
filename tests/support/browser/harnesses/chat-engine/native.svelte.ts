@@ -195,8 +195,7 @@ native.translate = (channel: string, text: string, id?: string) => {
 	}
 };
 
-native.go = (channel: string | null) =>
-	goto(channel ? '/app/chat/twitch/' + channel : '/app/settings');
+native.go = (channel: string | null) => goto(channel ? '/app/chat/twitch/' + channel : '/app');
 native.reset = () => {
 	for (const feed of native.feeds.values()) {
 		feed.onmessage({

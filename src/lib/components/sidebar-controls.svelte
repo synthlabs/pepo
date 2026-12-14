@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { mergeProps } from 'bits-ui';
@@ -7,6 +8,11 @@
 	import * as Sidebar from '$lib/components/ui/sidebar';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import SearchForm from '$lib/components/search-form.svelte';
+	import {
+		CONTENT_OVERLAY_CONTEXT,
+		type AppOverlayPanel,
+		type ContentOverlayController
+	} from '$lib/overlay/content-overlay.svelte';
 	import { cn } from '$lib/utils';
 
 	let {
@@ -15,6 +21,9 @@
 	}: { value?: string; onsubmit?: (channel: string) => void } = $props();
 
 	const sidebar = Sidebar.useSidebar();
+	const contentOverlay = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(
+		CONTENT_OVERLAY_CONTEXT
+	);
 	let searchFocused = $state(false);
 	let isHome = $derived(page.url.pathname === resolve('/app'));
 	let showHome = $derived(
@@ -55,7 +64,12 @@
 				<Tooltip.Trigger>
 					{#snippet child({ props })}
 						<Button
-							{...mergeProps(props, { onclick: () => (value = '') })}
+							{...mergeProps(props, {
+								onclick: () => {
+									value = '';
+									contentOverlay?.close({ restoreFocus: false });
+								}
+							})}
 							href={resolve('/app')}
 							variant="ghost"
 							size="icon"

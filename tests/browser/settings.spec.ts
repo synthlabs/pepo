@@ -24,7 +24,7 @@ for (const scenario of cases) {
 			await evaluate('new Promise(requestAnimationFrame)');
 		};
 		const pressKey = async (key: string, code = key) => {
-			const virtualKeyCode = { Enter: 13, Space: 32, Tab: 9 }[code];
+			const virtualKeyCode = { Enter: 13, Escape: 27, Space: 32, Tab: 9 }[code];
 			for (const type of ['keyDown', 'keyUp']) {
 				await send('Input.dispatchKeyEvent', {
 					type,
@@ -37,6 +37,12 @@ for (const scenario of cases) {
 			}
 		};
 		const openSettings = async () => {
+			if (scenario.width < 768) {
+				await evaluate(`document.querySelector('[data-sidebar="trigger"]').click()`);
+				await waitFor(
+					`!!document.querySelector('[data-sidebar="footer"] [data-sidebar="menu-button"]')`
+				);
+			}
 			await evaluate(
 				`document.querySelector('[data-sidebar="footer"] [data-sidebar="menu-button"]').focus()`
 			);
@@ -49,8 +55,11 @@ for (const scenario of cases) {
 			);
 			await pressKey('Enter');
 			await waitFor(
-				`location.pathname === '/app/settings' && !!document.querySelector('[data-settings-page]')`
+				`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]') && !!document.querySelector('[data-settings-page]')`
 			);
+			if (scenario.width < 768) {
+				await waitFor(`!document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]')`);
+			}
 			await waitFor(`getComputedStyle(document.body).pointerEvents !== 'none'`);
 		};
 		const search = async (value: string) => {
@@ -66,11 +75,13 @@ for (const scenario of cases) {
 			open: String(scenario.open),
 			theme: scenario.theme
 		});
-		await app.page.goto(`/app/settings?${params}`, { waitUntil: 'domcontentloaded' });
-		await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
+		await app.page.goto(`/app?${params}`, { waitUntil: 'domcontentloaded' });
+		await waitFor(`!!document.querySelector('img[alt="The project logo"]')`);
 		await app.waitForAnimations(
 			'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search]'
 		);
+		await openSettings();
+		await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 
 		const layout = await evaluate<{
 			overflow: boolean;
@@ -79,12 +90,30 @@ for (const scenario of cases) {
 			dark: boolean;
 			sidebar: number | undefined;
 			rows: number;
+			inset: boolean;
+			hasShadow: boolean;
+			staysOnHome: boolean;
 		}>(`(() => {
 			const shell = document.querySelector('[data-settings-page]'), nav = document.querySelector('[aria-label="Settings categories"]');
-			return { overflow: document.documentElement.scrollWidth > innerWidth, shellWidth: shell.clientWidth,
-				direction: getComputedStyle(nav).flexDirection, dark: document.documentElement.classList.contains('dark'),
+			const mainRect = document.querySelector('main').getBoundingClientRect();
+			const card = document.querySelector('[data-content-overlay]');
+			const cardRect = card.getBoundingClientRect();
+			return {
+				overflow: document.documentElement.scrollWidth > innerWidth,
+				shellWidth: shell.clientWidth,
+				direction: getComputedStyle(nav).flexDirection,
+				dark: document.documentElement.classList.contains('dark'),
 				sidebar: document.querySelector('[data-sidebar="panel"]')?.getBoundingClientRect().width,
-				rows: document.querySelectorAll('[data-setting-row]').length };
+				rows: document.querySelectorAll('[data-setting-row]').length,
+				inset:
+					cardRect.top > mainRect.top &&
+					cardRect.left > mainRect.left &&
+					cardRect.right < mainRect.right &&
+					cardRect.bottom < mainRect.bottom,
+				hasShadow: getComputedStyle(card).boxShadow !== 'none',
+				staysOnHome:
+					location.pathname === '/app' && !!document.querySelector('img[alt="The project logo"]')
+			};
 		})()`);
 		assert.equal(layout.overflow, false, scenario.name + ' page overflow');
 		assert.equal(layout.rows, 8, scenario.name + ' Chat essentials');
@@ -94,6 +123,9 @@ for (const scenario of cases) {
 			scenario.name + ' content-width navigation'
 		);
 		assert.equal(layout.dark, scenario.theme === 'dark', scenario.name + ' theme');
+		assert.equal(layout.inset, true, scenario.name + ' floating card inset inside main');
+		assert.equal(layout.hasShadow, true, scenario.name + ' floating card elevation');
+		assert.equal(layout.staysOnHome, true, scenario.name + ' underlying home view stays mounted');
 		if (scenario.width >= 768) {
 			assert.equal(
 				layout.sidebar,
@@ -104,76 +136,62 @@ for (const scenario of cases) {
 
 		assert.deepEqual(
 			await evaluate(`(() => {
-				const slot = document.querySelector('[data-settings-back-slot]');
-				const button = document.querySelector('[data-settings-back]');
+				const header = document.querySelector('[data-content-overlay] header');
+				const title = header.querySelector('h1');
+				const button = header.querySelector('[data-overlay-close]');
 				const icon = button.querySelector('svg');
-				const header = slot.closest('header');
+				const titleRect = title.getBoundingClientRect();
+				const buttonRect = button.getBoundingClientRect();
 				return {
-					slotWidth: slot.getBoundingClientRect().width,
-					slotHeight: slot.getBoundingClientRect().height,
 					headerHeight: header.clientHeight,
-					divider: getComputedStyle(slot).borderRightWidth,
-					buttonWidth: button.getBoundingClientRect().width,
+					title: title.textContent?.trim(),
+					saveStatus: !!header.querySelector('[data-settings-status]'),
+					buttonWidth: buttonRect.width,
 					iconWidth: icon.getBoundingClientRect().width,
 					label: button.ariaLabel,
-					titleFollows: slot.nextElementSibling.querySelector('h1')?.textContent,
-					saveStatus: !!header.querySelector('[data-settings-status]')
+					closeOnRight: buttonRect.left > titleRect.right
 				};
 			})()`),
 			{
-				slotWidth: 48,
-				slotHeight: 47,
 				headerHeight: 47,
-				divider: '1px',
+				title: 'Settings',
+				saveStatus: true,
 				buttonWidth: 32,
 				iconWidth: 20,
-				label: 'Back',
-				titleFollows: 'Settings',
-				saveStatus: true
+				label: 'Close settings',
+				closeOnRight: true
 			},
-			scenario.name + ' back button matches video slot'
+			scenario.name + ' overlay header layout'
 		);
 
-		const backCenter = await evaluate<{ x: number; y: number }>(`(() => {
-			const r = document.querySelector('[data-settings-back]').getBoundingClientRect();
+		const closeCenter = await evaluate<{ x: number; y: number }>(`(() => {
+			const r = document.querySelector('[data-overlay-close]').getBoundingClientRect();
 			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
 		})()`);
-		await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...backCenter });
-		await waitFor(`!!document.querySelector('[data-settings-back-tooltip][data-state$="open"]')`);
+		await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...closeCenter });
+		await waitFor(`!!document.querySelector('[data-overlay-close-tooltip][data-state$="open"]')`);
 		assert.equal(
-			await evaluate(`document.querySelector('[data-settings-back-tooltip]').textContent`),
-			'Back',
-			scenario.name + ' back hover tooltip'
+			await evaluate(`document.querySelector('[data-overlay-close-tooltip]').textContent`),
+			'Close',
+			scenario.name + ' close hover tooltip'
 		);
 		await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 100 });
-		await waitFor(`!document.querySelector('[data-settings-back-tooltip][data-state$="open"]')`);
+		await waitFor(`!document.querySelector('[data-overlay-close-tooltip][data-state$="open"]')`);
 		await pressKey('Tab');
-		await evaluate(`document.querySelector('[data-settings-back]').focus()`);
-		await waitFor(`!!document.querySelector('[data-settings-back-tooltip][data-state$="open"]')`);
-		await send('Page.resetNavigationHistory');
-		assert.equal(await evaluate('history.length'), 1, 'direct settings entry has no history');
-		assert.equal(
-			await evaluate('window.navigation?.canGoBack ?? false'),
-			false,
-			'direct settings entry cannot go back'
-		);
-		if (scenario.name === 'collapsed-light') {
-			await evaluate(
-				`void Object.defineProperty(window, 'navigation', { value: undefined, configurable: true })`
+		await evaluate(`document.querySelector('[data-overlay-close]').focus()`);
+		await waitFor(`!!document.querySelector('[data-overlay-close-tooltip][data-state$="open"]')`);
+		await pressKey('Enter');
+		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+		assert.equal(await evaluate(`location.pathname`), '/app', scenario.name + ' stays on Home');
+		if (scenario.width >= 768) {
+			assert.equal(
+				await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+				true,
+				scenario.name + ' close restores focus to account trigger'
 			);
 		}
-		await pressKey('Enter');
-		await waitFor(
-			`location.pathname === '/app' && !!document.querySelector('img[alt="The project logo"]')`
-		);
-		assert.equal(
-			await evaluate('history.length'),
-			1,
-			scenario.name + ' Home fallback replaces Settings'
-		);
-		assert.equal(await evaluate(`!!document.querySelector('[data-settings-back]')`), false);
 
-		await app.page.goto(`/app/settings?${params}`, { waitUntil: 'domcontentloaded' });
+		await openSettings();
 		await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 
 		await search('connector');
@@ -520,65 +538,80 @@ for (const scenario of cases) {
 				`document.querySelector('[data-sidebar="panel"]').getBoundingClientRect().width === ${scenario.open ? 256 : 48}`
 			);
 			const chatUrl = await evaluate<string>('location.href');
-			const videoSlot = await evaluate(`(() => {
-				const r = document.querySelector('[aria-label="Stream video coming soon"]').parentElement.getBoundingClientRect();
-				return { x: r.x, width: r.width };
-			})()`);
-			await openSettings();
-			assert.equal(await evaluate('location.pathname'), '/app/settings', 'profile menu navigation');
-			assert.deepEqual(
-				await evaluate(`(() => {
-					const r = document.querySelector('[data-settings-back-slot]').getBoundingClientRect();
-					return { x: r.x, width: r.width };
-				})()`),
-				videoSlot,
-				scenario.name + ' back and video slots align'
-			);
-			const historyLength = await evaluate<number>('history.length');
-			for (const action of ['click', 'Enter', 'Space'] as const) {
-				if (action === 'click') {
-					await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...backCenter });
+			for (const action of ['click', 'Enter', 'Space', 'Escape', 'scrim'] as const) {
+				await openSettings();
+				assert.equal(await evaluate('location.href'), chatUrl, 'overlay keeps chat URL');
+				assert.equal(
+					await evaluate(`!!document.querySelector('[data-chat-fixture]')`),
+					true,
+					'chat stays mounted behind Settings overlay'
+				);
+				await click('[data-settings-category="notifications"]');
+				await search('emote');
+				if (action === 'Escape') {
+					// Nested AlertDialog consumes the first Escape; Settings stays open until the second Escape.
+					await click('[aria-label="Reset settings"] > button');
+					await waitFor(`!!document.querySelector('[role="alertdialog"][data-state="open"]')`);
+					await pressKey('Escape');
+					await waitFor(`!document.querySelector('[role="alertdialog"]')`);
+					assert.equal(
+						await evaluate(`!!document.querySelector('[data-content-overlay]')`),
+						true,
+						'Escape closes nested dialog without closing Settings'
+					);
+					await pressKey('Escape');
+				} else if (action === 'scrim') {
+					await evaluate(`document.querySelector('[data-content-overlay-scrim]').click()`);
+				} else if (action === 'click') {
+					const point = await evaluate<{ x: number; y: number }>(`(() => {
+						const r = document.querySelector('[data-overlay-close]').getBoundingClientRect();
+						return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+					})()`);
+					await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
 					for (const type of ['mousePressed', 'mouseReleased']) {
 						await send('Input.dispatchMouseEvent', {
 							type,
-							...backCenter,
+							...point,
 							button: 'left',
 							clickCount: 1
 						});
 					}
 				} else {
-					await evaluate(`document.querySelector('[data-settings-back]').focus()`);
+					await evaluate(`document.querySelector('[data-overlay-close]').focus()`);
 					await pressKey(action === 'Space' ? ' ' : action, action);
 				}
-				await waitFor(
-					`location.href === ${JSON.stringify(chatUrl)} && !!document.querySelector('[data-chat-fixture]')`
+				await waitFor(`!document.querySelector('[data-content-overlay]')`);
+				assert.equal(
+					await evaluate(
+						`location.href === ${JSON.stringify(chatUrl)} && !!document.querySelector('[data-chat-fixture]')`
+					),
+					true,
+					action + ' returns to live chat underneath'
 				);
 				assert.equal(
-					await evaluate('history.length'),
-					historyLength,
-					action + ' traverses existing history'
-				);
-				assert.equal(await evaluate(`!!document.querySelector('[data-settings-back]')`), false);
-				await evaluate('history.forward()');
-				await waitFor(
-					`location.pathname === '/app/settings' && !!document.querySelector('[data-settings-back]')`
+					await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+					true,
+					action + ' restores focus to account trigger'
 				);
 			}
-			await app.page.goto(`/app?${params}`, { waitUntil: 'domcontentloaded' });
-			await waitFor(`!!document.querySelector('img[alt="The project logo"]')`);
+
+			// Reopening resets category to Chat and clears search.
 			await openSettings();
-			await click('[data-settings-back]');
-			await waitFor(
-				`location.pathname === '/app' && !!document.querySelector('img[alt="The project logo"]')`
+			assert.equal(
+				await evaluate(`document.querySelector('#settings-category-title').textContent.trim()`),
+				'Chat',
+				scenario.name + ' reopen resets category to Chat'
 			);
-			await evaluate('history.forward()');
-			await waitFor(
-				`location.pathname === '/app/settings' && !!document.querySelector('[data-settings-back]')`
+			assert.equal(
+				await evaluate(`document.querySelector('[aria-label="Search settings"]').value`),
+				'',
+				scenario.name + ' reopen clears search'
 			);
 		}
 
 		if (scenario.width >= 768) {
-			// Wait for the 200ms header search transition after navigating back from /app.
+			await app.page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+			await waitFor(`!!document.querySelector('[data-chat-fixture]')`);
 			await app.waitForAnimations(
 				'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search]'
 			);
@@ -586,7 +619,9 @@ for (const scenario of cases) {
 				`document.querySelector('[data-sidebar-search] input')?.getBoundingClientRect().width`
 			);
 			for (const source of ['settings', 'chat'] as const) {
-				if (source === 'chat') {
+				if (source === 'settings') {
+					await openSettings();
+				} else {
 					await click('[data-sidebar="content"] a[href="/app/chat/twitch/maya"]');
 					await waitFor(`!!document.querySelector('[data-chat-fixture]')`);
 				}
@@ -643,7 +678,7 @@ for (const scenario of cases) {
 					});
 				}
 				await waitFor(
-					`location.pathname === '/app' && !!document.querySelector('img[alt="The project logo"]')`
+					`location.pathname === '/app' && !!document.querySelector('img[alt="The project logo"]') && !document.querySelector('[data-content-overlay]')`
 				);
 				assert.equal(
 					await evaluate(`!!document.querySelector('[data-sidebar-home]')`),
@@ -697,9 +732,10 @@ for (const scenario of cases) {
 				await waitFor(`document.querySelector('img[alt="The project logo"]').naturalWidth > 0`);
 				await evaluate('history.back()');
 				await waitFor(
-					`location.pathname === '/app/${source === 'settings' ? 'settings' : 'chat/twitch/maya'}' && !!document.querySelector('[data-sidebar-home]')`
+					`location.pathname === '/app/chat/twitch/maya' && !!document.querySelector('[data-sidebar-home]')`
 				);
 			}
+			// Clicking a channel in the sidebar while Settings is open over Home closes Settings and opens that channel.
 			await app.page.goto(`/app?${params}`, { waitUntil: 'domcontentloaded' });
 			await waitFor(
 				`!!document.querySelector('img[alt="The project logo"]') && !!document.querySelector('[data-sidebar-search]')`
@@ -708,6 +744,11 @@ for (const scenario of cases) {
 				await evaluate(`!!document.querySelector('[data-sidebar-home]')`),
 				false,
 				scenario.name + ' Home hidden on direct entry'
+			);
+			await openSettings();
+			await click('[data-sidebar="content"] a[href="/app/chat/twitch/maya"]');
+			await waitFor(
+				`location.pathname === '/app/chat/twitch/maya' && !document.querySelector('[data-content-overlay]') && !!document.querySelector('[data-chat-fixture]')`
 			);
 		}
 	});
@@ -736,6 +777,23 @@ test('settings persistence, save status, provider order, and sidebar local state
 			});
 		}
 	};
+	const openSettings = async () => {
+		await evaluate(
+			`document.querySelector('[data-sidebar="footer"] [data-sidebar="menu-button"]').focus()`
+		);
+		await pressKey('Enter');
+		await waitFor(
+			`Array.from(document.querySelectorAll('[role="menuitem"]')).some(item => item.textContent.trim() === 'Settings')`
+		);
+		await evaluate(
+			`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === 'Settings').focus()`
+		);
+		await pressKey('Enter');
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]') && !!document.querySelector('[data-settings-page]')`
+		);
+		await waitFor(`getComputedStyle(document.body).pointerEvents !== 'none'`);
+	};
 	const search = async (value: string) => {
 		await evaluate(
 			`(() => { const input = document.querySelector('[aria-label="Search settings"]'); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`
@@ -744,9 +802,11 @@ test('settings persistence, save status, provider order, and sidebar local state
 	};
 
 	await app.viewport(1200, 800);
-	await app.page.goto('/app/settings?harness=settings&open=true&theme=dark', {
+	await app.page.goto('/app?harness=settings&open=true&theme=dark', {
 		waitUntil: 'domcontentloaded'
 	});
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+	await openSettings();
 	await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 
 	await evaluate(`window.settingsNative.hold = true`);
@@ -781,6 +841,8 @@ test('settings persistence, save status, provider order, and sidebar local state
 	await waitFor(`window.settingsNative.writes.at(-1)?.emotes.inline_emote_px === 36`);
 	await waitFor(`document.querySelector('[data-settings-status]').ariaLabel === 'Settings saved'`);
 	await app.page.reload({ waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+	await openSettings();
 	await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 	await search('emote size');
 	assert.equal(
@@ -839,7 +901,9 @@ test('settings persistence, save status, provider order, and sidebar local state
 		localStorage.removeItem('sidebar:state');
 		document.cookie = 'sidebar:state=false; path=/';
 	})()`);
-	await app.page.goto('/app/settings', { waitUntil: 'domcontentloaded' });
+	await app.page.goto('/app', { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+	await openSettings();
 	await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 	await waitFor(`document.querySelector('[data-collapsible]')?.dataset.state === 'expanded'`);
 	assert.equal(
@@ -865,10 +929,12 @@ test('settings persistence, save status, provider order, and sidebar local state
 		true,
 		'collapse does not replace the old cookie'
 	);
-	for (const route of ['settings', 'chat/twitch/maya', 'settings']) {
-		await app.page.goto(`/app/${route}`, { waitUntil: 'domcontentloaded' });
+	for (const route of ['/app', '/app/chat/twitch/maya', '/app']) {
+		await app.page.goto(route, { waitUntil: 'domcontentloaded' });
 		await waitFor(`document.querySelector('[data-collapsible]')?.dataset.state === 'collapsed'`);
 	}
+	await openSettings();
+	await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 	await click('[data-settings-category="app"]');
 	assert.equal(await evaluate(`!!document.querySelector('#setting-layout-sidebar_open')`), false);
 	await search('sidebar');
@@ -939,7 +1005,7 @@ test('settings persistence, save status, provider order, and sidebar local state
 		'false',
 		'logout preserves the local sidebar preference'
 	);
-	await app.page.goto('/app/settings', { waitUntil: 'domcontentloaded' });
+	await app.page.goto('/app', { waitUntil: 'domcontentloaded' });
 	await waitFor(`document.querySelector('[data-collapsible]')?.dataset.state === 'collapsed'`);
 });
 
@@ -949,10 +1015,15 @@ for (const theme of ['dark', 'light'] as const) {
 	}) => {
 		const { evaluate, page, waitFor, waitForAnimations } = app;
 		await app.viewport(1200, 800);
-		await app.page.goto(`/app/settings?harness=settings&open=true&theme=${theme}`, {
+		await app.page.goto(`/app?harness=settings&open=true&theme=${theme}`, {
 			waitUntil: 'domcontentloaded'
 		});
-		await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
+		await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+		await page.locator('[data-account-menu-trigger]').click();
+		await page.getByRole('menuitem', { name: 'Settings' }).click();
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-state="open"]') && document.querySelector('#setting-chat-show_badges')?.disabled === false`
+		);
 		await evaluate(`window.settingsNative.delay = 0`);
 
 		// Quiet idle header at mount: collapsed to 0px and unfocusable.
@@ -1110,7 +1181,7 @@ for (const theme of ['dark', 'light'] as const) {
 		// Narrow header check: pill fits without horizontal overflow.
 		await app.viewport(480, 800);
 		const narrowHeader = await evaluate<{ overflow: boolean }>(`(() => {
-			const header = document.querySelector('header');
+			const header = document.querySelector('[data-content-overlay] header');
 			const pill = document.querySelector('[data-settings-status]');
 			return {
 				overflow: pill.getBoundingClientRect().right > header.getBoundingClientRect().right
@@ -1132,10 +1203,15 @@ test('settings status pill respects prefers-reduced-motion while keeping dwell b
 	const { evaluate, page, waitFor } = app;
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await app.viewport(960, 720);
-	await page.goto('/app/settings?harness=settings&open=true&theme=dark', {
+	await page.goto('/app?harness=settings&open=true&theme=dark', {
 		waitUntil: 'domcontentloaded'
 	});
-	await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+	await page.locator('[data-account-menu-trigger]').click();
+	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-state="open"]') && document.querySelector('#setting-chat-show_badges')?.disabled === false`
+	);
 	await evaluate(`window.settingsNative.delay = 0`);
 
 	await page.locator('#setting-chat-show_badges').click();
@@ -1165,4 +1241,8 @@ test('settings status pill respects prefers-reduced-motion while keeping dwell b
 		`document.querySelector('[data-settings-status-slot]')?.getAttribute('data-open') === 'false'`,
 		5000
 	);
+
+	// Escape closes cleanly under reduced motion as well.
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-content-overlay]')`);
 });

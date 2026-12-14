@@ -962,13 +962,29 @@ for (const width of [1200, 375] as const) {
 			assert.equal(await evaluate('chatNative.metadataRequests'), 0);
 
 			await evaluate('chatNative.go(null)');
-			await waitFor("!!document.querySelector('[data-settings-page]')");
+			await waitFor("!!document.querySelector('[data-home-fixture]')");
 			assert.equal(await evaluate('chatNative.feeds.size'), 0);
+			if (width < 768) {
+				await evaluate('document.querySelector(\'[data-sidebar="trigger"]\').click()');
+				await waitFor("!!document.querySelector('[data-account-menu-trigger]')");
+			}
+			await evaluate("document.querySelector('[data-account-menu-trigger]').click()");
+			await waitFor(
+				`Array.from(document.querySelectorAll('[role="menuitem"]')).some(item => item.textContent.trim() === 'Settings')`
+			);
+			await evaluate(
+				`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === 'Settings').click()`
+			);
+			await waitFor(
+				`!!document.querySelector('[data-content-overlay][data-overlay-state="open"]') && !!document.querySelector('[data-settings-page]')`
+			);
 			await evaluate(`document.querySelector('[aria-controls="settings-more-chat"]').click()`);
 			await waitFor("document.body.textContent.includes('2 joined')");
 
 			await evaluate("chatNative.push('rooma','while-settings'); chatNative.go('rooma')");
-			await waitFor("document.body.textContent.includes('while-settings')");
+			await waitFor(
+				"!document.querySelector('[data-content-overlay]') && document.body.textContent.includes('while-settings')"
+			);
 			assert.equal(
 				await evaluate("document.querySelector('[data-chat-history-divider]').nextElementSibling"),
 				null
@@ -1025,7 +1041,7 @@ for (const width of [1200, 375] as const) {
 			await waitFor("document.body.textContent.includes('403 Forbidden')");
 			assert.equal(await evaluate('chatNative.feeds.size'), 1);
 			await evaluate('chatNative.go(null)');
-			await waitFor("!!document.querySelector('[data-settings-page]')");
+			await waitFor("!!document.querySelector('[data-home-fixture]')");
 			await evaluate("chatNative.go('rooma')");
 			await waitFor("document.body.textContent.includes('403 Forbidden')");
 			assert.equal(

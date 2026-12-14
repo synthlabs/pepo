@@ -8,9 +8,6 @@
 	import { cn } from '$lib/utils';
 	import { page } from '$app/state';
 	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
-	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tooltip from '$lib/components/ui/tooltip';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { hasUsableAuth } from '$lib/auth';
@@ -23,9 +20,13 @@
 	import { authState } from '$lib/stores/auth.svelte';
 	import { channelCache } from '$lib/stores/channel-cache.svelte';
 	import { getNormalizedAppSettings, settingsState } from '$lib/stores/settings.svelte';
-	import SettingsStatus from '$lib/components/settings/settings-status.svelte';
+	import AppContentOverlay from '$lib/components/overlay/app-content-overlay.svelte';
+	import {
+		CONTENT_OVERLAY_CONTEXT,
+		ContentOverlayController,
+		type AppOverlayPanel
+	} from '$lib/overlay/content-overlay.svelte';
 	import NetworkStatus from '$lib/components/network-status.svelte';
-	import NetworkStatusIcon from '$lib/components/network-status-icon.svelte';
 	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
 	import { InternalRoot } from '$internal';
 	import { channelHeader } from '$lib/chat/channel-header';
@@ -35,6 +36,10 @@
 	let normalizedAppSettings = $derived(getNormalizedAppSettings());
 	const translation = setContext(TRANSLATION_CONTEXT, new TranslationSession());
 	const network = setContext(NETWORK_STATUS_CONTEXT, new NetworkStatusController());
+	const contentOverlay = setContext(
+		CONTENT_OVERLAY_CONTEXT,
+		new ContentOverlayController<AppOverlayPanel>()
+	);
 	$effect(() => {
 		const ready = settingsState.ready;
 		const enabled = normalizedAppSettings.translation.enabled;
@@ -54,10 +59,18 @@
 	let header = $derived(
 		channelHeader(activeRoom?.login, channelStatus(channelCache.obj, activeRoom))
 	);
-	let isSettings = $derived(page.url.pathname === resolve('/app/settings'));
-	let showHeader = $derived(isSettings || header !== null);
+	let showHeader = $derived(header !== null);
 	let shellEl = $state<HTMLDivElement | null>(null);
 	let headerEl = $state<HTMLElement | null>(null);
+	let previousPathname = untrack(() => page.url.pathname);
+
+	$effect(() => {
+		const pathname = page.url.pathname;
+		if (pathname !== previousPathname) {
+			previousPathname = pathname;
+			untrack(() => contentOverlay.close({ restoreFocus: false }));
+		}
+	});
 
 	onMount(() => {
 		const handoff = consumeLoginHandoff('shell');
@@ -114,56 +127,20 @@
 			}
 		};
 	});
-
-	function goBack() {
-		const canGoBack = window.navigation?.canGoBack ?? window.history.length > 1;
-		if (canGoBack) window.history.back();
-		else void goto(resolve('/app'), { replaceState: true });
-	}
 </script>
 
 <Sidebar.Provider bind:ref={shellEl} class="h-dvh min-h-0 overflow-hidden">
 	<AppSidebar collapsible="icon"></AppSidebar>
-	<main class="flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden">
+	<main
+		class="relative flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden"
+	>
 		{#if showHeader}
 			<header
 				bind:this={headerEl}
 				class="flex h-12 min-w-0 shrink-0 items-center overflow-hidden border-b"
 			>
 				<Sidebar.Trigger class="mx-2 shrink-0 md:hidden" />
-				{#if isSettings}
-					<div
-						class="flex h-full w-12 shrink-0 items-center justify-center border-r"
-						data-settings-back-slot
-					>
-						<Tooltip.Provider delayDuration={0}>
-							<Tooltip.Root>
-								<Tooltip.Trigger onclick={goBack}>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="ghost"
-											size="icon"
-											class="size-8 [&_svg]:size-5"
-											aria-label="Back"
-											data-settings-back
-										>
-											<ArrowLeft aria-hidden="true" />
-										</Button>
-									{/snippet}
-								</Tooltip.Trigger>
-								<Tooltip.Content data-settings-back-tooltip>Back</Tooltip.Content>
-							</Tooltip.Root>
-						</Tooltip.Provider>
-					</div>
-					<div class="flex min-w-0 items-center px-4">
-						<h1 class="shrink-0 text-base font-semibold">Settings</h1>
-						<SettingsStatus />
-						<NetworkStatusIcon />
-					</div>
-				{:else}
-					<ChannelHeader {header} />
-				{/if}
+				<ChannelHeader {header} />
 			</header>
 		{:else}
 			<Sidebar.Trigger class="fixed top-2 left-2 z-20 md:hidden" />
@@ -173,6 +150,7 @@
 				{@render children?.()}
 			{/key}
 		</div>
+		<AppContentOverlay controller={contentOverlay} />
 	</main>
 	<NetworkStatus controller={network} showButton={false} />
 	<InternalRoot />

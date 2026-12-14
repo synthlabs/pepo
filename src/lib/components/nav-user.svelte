@@ -1,10 +1,16 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import { mergeProps } from 'bits-ui';
-	import { page } from '$app/state';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import NetworkTooltip from './network-tooltip.svelte';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import { captureElementRect } from '$lib/overlay/card-morph';
+	import {
+		CONTENT_OVERLAY_CONTEXT,
+		type AppOverlayPanel,
+		type ContentOverlayController
+	} from '$lib/overlay/content-overlay.svelte';
+	import { cn } from '$lib/utils';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -17,8 +23,6 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Settings from '@lucide/svelte/icons/settings';
-	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { ReportWizard } from '$utils/inbound';
 	import TwitchIcon from '$lib/resources/twitch.svelte';
@@ -50,10 +54,30 @@
 	const sidebar = useSidebar();
 	let reportOpen = $state(false);
 	let accountMenuOpen = $state(false);
+	let morphingToOverlay = $state(false);
+	let triggerEl = $state<HTMLButtonElement | null>(null);
+	let menuContentEl = $state<HTMLElement | null>(null);
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
-	let showNetworkStatus = $derived(
-		Boolean(network?.issues.length) && page.url.pathname !== resolve('/app/settings')
+	const contentOverlay = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(
+		CONTENT_OVERLAY_CONTEXT
 	);
+	let showNetworkStatus = $derived(
+		Boolean(network?.issues.length) && !contentOverlay?.isPanelOpen('settings')
+	);
+
+	function openOverlayPanel(panel: AppOverlayPanel) {
+		if (!contentOverlay) return;
+		const sourceRect = captureElementRect(menuContentEl);
+		morphingToOverlay = true;
+		accountMenuOpen = false;
+		if (sidebar.isMobile) {
+			sidebar.setOpenMobile(false);
+		}
+		contentOverlay.open(panel, {
+			sourceRect,
+			returnFocusEl: triggerEl
+		});
+	}
 	let activeAccount = $derived(
 		accounts.find((account) => account.id === activeAccountId) ?? accounts[0] ?? null
 	);
@@ -93,12 +117,18 @@
 	<Sidebar.MenuItem>
 		<Tooltip.Provider delayDuration={200}>
 			<Tooltip.Root disabled={!showNetworkStatus || accountMenuOpen}>
-				<DropdownMenu.Root bind:open={accountMenuOpen}>
+				<DropdownMenu.Root
+					bind:open={accountMenuOpen}
+					onOpenChange={(open) => {
+						if (open) morphingToOverlay = false;
+					}}
+				>
 					<Tooltip.Trigger>
 						{#snippet child({ props: tooltipProps })}
 							<DropdownMenu.Trigger>
 								{#snippet child({ props })}
 									<Sidebar.MenuButton
+										bind:ref={triggerEl}
 										size="sm"
 										class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground mb-1 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:p-2"
 										{...mergeProps(tooltipProps, props)}
@@ -142,10 +172,20 @@
 						{/snippet}
 					</Tooltip.Trigger>
 					<DropdownMenu.Content
-						class="border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl"
+						bind:ref={menuContentEl}
+						class={cn(
+							'border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl',
+							morphingToOverlay && 'data-[state=closed]:animate-none data-[state=closed]:duration-0'
+						)}
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"
 						sideOffset={10}
+						onCloseAutoFocus={(event) => {
+							if (morphingToOverlay) {
+								event.preventDefault();
+								morphingToOverlay = false;
+							}
+						}}
 					>
 						<DropdownMenu.Label class="p-0 font-normal">
 							<div class="flex items-center gap-3 px-2 py-2.5 text-left">
@@ -218,7 +258,7 @@
 						<DropdownMenu.Group>
 							<DropdownMenu.Item
 								class="rounded-md px-2 py-2"
-								onclick={() => goto(resolve('/app/settings'))}
+								onclick={() => openOverlayPanel('settings')}
 							>
 								<Settings />
 								Settings

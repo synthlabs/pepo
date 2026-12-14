@@ -1,0 +1,225 @@
+<script lang="ts" generics="T extends string = string">
+	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+	import X from '@lucide/svelte/icons/x';
+	import { Button } from '$lib/components/ui/button';
+	import * as Tooltip from '$lib/components/ui/tooltip';
+	import {
+		captureElementRect,
+		runCardCollapseMorph,
+		runCardExpandMorph,
+		type MorphHandle
+	} from '$lib/overlay/card-morph';
+	import type { ContentOverlayController } from '$lib/overlay/content-overlay.svelte';
+
+	interface Props {
+		controller: ContentOverlayController<T>;
+		title: string;
+		closeLabel?: string;
+		headerExtras?: Snippet;
+		children: Snippet;
+	}
+
+	let { controller, title, closeLabel, headerExtras, children }: Props = $props();
+
+	let scrimEl = $state<HTMLDivElement | null>(null);
+	let cardEl = $state<HTMLDivElement | null>(null);
+	let innerEl = $state<HTMLDivElement | null>(null);
+	let titleEl = $state<HTMLHeadingElement | null>(null);
+
+	let activeMorph: MorphHandle | null = null;
+	let transitionToken = 0;
+
+	function cancelMorph() {
+		activeMorph?.cancel();
+		activeMorph = null;
+	}
+
+	function focusHeading() {
+		titleEl?.focus({ preventScroll: true });
+	}
+
+	function hasOpenHigherLayer(): boolean {
+		if (typeof document === 'undefined') return false;
+		if (
+			document.querySelector(
+				'[role="alertdialog"][data-state="open"], [role="alertdialog"]:not([data-state]), [role="menu"][data-state="open"], [data-popover-content][data-state="open"], [data-sidebar="sidebar"][data-mobile="true"]'
+			)
+		) {
+			return true;
+		}
+		for (const dialog of document.querySelectorAll('[role="dialog"][data-state="open"]')) {
+			if (!dialog.hasAttribute('data-content-overlay')) return true;
+		}
+		return false;
+	}
+
+	function hasOpenTooltip(): boolean {
+		return (
+			typeof document !== 'undefined' &&
+			Boolean(document.querySelector('[data-tooltip-content][data-state$="open"]'))
+		);
+	}
+
+	function handleWindowKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape') return;
+		if (!controller.isOpen) return;
+		if (hasOpenHigherLayer()) return;
+		// Hover/focus tooltips call preventDefault() on Escape via bits-ui EscapeLayer;
+		// don't let a tooltip (e.g., on the close button) trap Escape from closing the overlay.
+		if (event.defaultPrevented && !hasOpenTooltip()) return;
+		event.preventDefault();
+		controller.close();
+	}
+
+	$effect(() => {
+		const phase = controller.phase;
+		const sequence = controller.openSequence;
+		void sequence;
+
+		if (phase === 'opening') {
+			const token = ++transitionToken;
+			untrack(() => {
+				cancelMorph();
+				void (async () => {
+					await tick();
+					if (token !== transitionToken || controller.phase !== 'opening') return;
+					if (!cardEl || !innerEl) {
+						controller.markOpen();
+						return;
+					}
+					const targetRect = captureElementRect(cardEl);
+					activeMorph = runCardExpandMorph({
+						cardEl,
+						innerEl,
+						scrimEl,
+						fromRect: controller.sourceRect,
+						targetRect,
+						onComplete: () => {
+							if (token !== transitionToken) return;
+							activeMorph = null;
+							controller.markOpen();
+						}
+					});
+				})();
+			});
+			return;
+		}
+
+		if (phase === 'closing') {
+			const token = ++transitionToken;
+			untrack(() => {
+				cancelMorph();
+				if (!cardEl || !innerEl) {
+					controller.finishClose();
+					return;
+				}
+				const fromRect = captureElementRect(cardEl);
+				const targetRect = captureElementRect(controller.closeTargetEl);
+				activeMorph = runCardCollapseMorph({
+					cardEl,
+					innerEl,
+					scrimEl,
+					fromRect,
+					targetRect,
+					onComplete: () => {
+						if (token !== transitionToken) return;
+						activeMorph = null;
+						controller.finishClose();
+					}
+				});
+			});
+			return;
+		}
+
+		if (phase === 'closed') {
+			transitionToken += 1;
+			untrack(cancelMorph);
+		}
+	});
+
+	$effect(() => {
+		const isOpen = controller.phase === 'open';
+		const token = controller.focusToken;
+		const heading = titleEl;
+		void token;
+		if (!isOpen || !heading) return;
+		untrack(() => {
+			if (!cardEl?.contains(document.activeElement)) {
+				focusHeading();
+			}
+		});
+	});
+
+	onDestroy(() => {
+		transitionToken += 1;
+		cancelMorph();
+	});
+
+	let resolvedCloseLabel = $derived(closeLabel ?? `Close ${title.toLowerCase()}`);
+</script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
+
+{#if controller.visible}
+	<div data-content-overlay-backdrop class="absolute inset-0 z-30 flex p-2 sm:p-3">
+		<div
+			bind:this={scrimEl}
+			data-content-overlay-scrim
+			class="absolute inset-0 bg-black/25 dark:bg-black/45"
+			aria-hidden="true"
+			onclick={() => controller.close()}
+		></div>
+		<div
+			bind:this={cardEl}
+			role="dialog"
+			aria-modal="false"
+			aria-labelledby="content-overlay-title"
+			data-content-overlay
+			data-overlay-panel={controller.panel}
+			data-overlay-state={controller.phase}
+			class="bg-background relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-lg border shadow-xl"
+		>
+			<div bind:this={innerEl} class="flex h-full min-h-0 w-full min-w-0 flex-col">
+				<header
+					class="flex h-12 min-w-0 shrink-0 items-center justify-between gap-2 overflow-hidden border-b px-4"
+				>
+					<div class="flex min-w-0 items-center">
+						<h1
+							bind:this={titleEl}
+							id="content-overlay-title"
+							tabindex="-1"
+							class="shrink-0 text-base font-semibold outline-hidden"
+						>
+							{title}
+						</h1>
+						{@render headerExtras?.()}
+					</div>
+					<Tooltip.Provider delayDuration={0}>
+						<Tooltip.Root>
+							<Tooltip.Trigger onclick={() => controller.close()}>
+								{#snippet child({ props })}
+									<Button
+										{...props}
+										variant="ghost"
+										size="icon"
+										class="size-8 shrink-0 [&_svg]:size-5"
+										aria-label={resolvedCloseLabel}
+										data-overlay-close
+									>
+										<X aria-hidden="true" />
+									</Button>
+								{/snippet}
+							</Tooltip.Trigger>
+							<Tooltip.Content data-overlay-close-tooltip>Close</Tooltip.Content>
+						</Tooltip.Root>
+					</Tooltip.Provider>
+				</header>
+				<div class="flex min-h-0 w-full flex-1 overflow-hidden">
+					{#key controller.openSequence}
+						{@render children()}
+					{/key}
+				</div>
+			</div>
+		</div>
+	</div>
+{/if}

@@ -3,10 +3,9 @@
 	import { onMount, tick } from 'svelte';
 	import Layout from '../../../../../src/routes/app/+layout.svelte';
 	import NetworkStatus from '$lib/components/network-status.svelte';
-	import SettingsPage from '$lib/components/settings/settings-page.svelte';
 	import { applyThemePreference } from '$lib/settings';
 	import { appErrors } from '$lib/errors/controller';
-	import { native, page, goto, params } from './native.svelte';
+	import { native, params } from './native.svelte';
 	import { settingsState } from './settings.svelte';
 
 	let verdict = $state('running');
@@ -96,6 +95,33 @@
 		await waitUntil(() => !drawer(), 'Drawer did not close');
 		await flush();
 	}
+	async function openSettingsOverlay() {
+		avatar().click();
+		await waitUntil(
+			() => document.querySelector('[role="menu"]'),
+			'Account avatar stopped opening its menu'
+		);
+		await flush();
+		await click('Settings');
+		await waitUntil(
+			() =>
+				document.querySelector(
+					'[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]'
+				),
+			'Settings overlay did not open'
+		);
+		await flush();
+	}
+	async function closeSettingsOverlay() {
+		const closeButton = document.querySelector<HTMLElement>('[data-overlay-close]');
+		check(closeButton, 'Missing settings overlay close button');
+		closeButton.click();
+		await waitUntil(
+			() => !document.querySelector('[data-content-overlay]'),
+			'Settings overlay did not close'
+		);
+		await flush();
+	}
 
 	onMount(() => {
 		void (async () => {
@@ -173,17 +199,20 @@
 			await click('Settings');
 			await waitUntil(
 				() =>
-					page.url.pathname === '/app/settings' &&
-					document.querySelector('[data-network-header-status]'),
-				'Settings navigation failed'
+					document.querySelector(
+						'[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]'
+					) && document.querySelector('[data-network-header-status]'),
+				'Settings overlay failed to open'
 			);
+			await flush();
 			check(
 				!document.querySelector('[data-network-avatar-status]'),
 				'Settings retained the avatar indicator'
 			);
 			const icon = document.querySelector<HTMLElement>('[data-network-header-status]')!;
 			check(
-				icon && document.querySelector('header h1')?.parentElement?.contains(icon),
+				icon &&
+					document.querySelector('[data-content-overlay] header h1')?.parentElement?.contains(icon),
 				'Settings status icon was outside the left title group'
 			);
 			check(
@@ -272,7 +301,7 @@
 				settingsState.value.network.request_timeout_secs === 30,
 				'Provider override changed the API timeout'
 			);
-			await goto('/app/chat/twitch/maya');
+			await closeSettingsOverlay();
 			emit([seven, bttv]);
 			await flush();
 			emit([bttv]);
@@ -312,8 +341,7 @@
 			await flush();
 			const view = params.get('view') ?? 'chat';
 			if (view !== 'chat') {
-				await goto('/app/settings');
-				await flush();
+				await openSettingsOverlay();
 			}
 			if (view === 'drawer') {
 				await click('Background activity');
@@ -345,11 +373,7 @@
 
 {#if mounted}
 	<Layout>
-		{#if page.url.pathname === '/app/settings'}
-			<SettingsPage />
-		{:else}
-			<p class="p-4 text-sm">Chat remains available while emotes refresh.</p>
-		{/if}
+		<p class="p-4 text-sm">Chat remains available while emotes refresh.</p>
 	</Layout>
 {/if}
 {#if login}

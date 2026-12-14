@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, onDestroy, type ComponentProps } from 'svelte';
+	import { mergeProps } from 'bits-ui';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -11,6 +12,11 @@
 	import { Separator } from '$lib/components/ui/separator/index.ts';
 	import { commands, type AuthPhase } from '$lib/bindings.ts';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import {
+		CONTENT_OVERLAY_CONTEXT,
+		type AppOverlayPanel,
+		type ContentOverlayController
+	} from '$lib/overlay/content-overlay.svelte';
 	import { ActiveChannelIndicator } from '$utils/motion';
 	import {
 		chatRoomPath,
@@ -31,6 +37,9 @@
 
 	const LOADING_SKELETON_ROWS = [0, 1, 2, 3];
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
+	const contentOverlay = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(
+		CONTENT_OVERLAY_CONTEXT
+	);
 	const sidebar = Sidebar.useSidebar();
 	const activeIndicator = new ActiveChannelIndicator();
 
@@ -53,6 +62,7 @@
 	function joinChannel(login: string) {
 		const normalized = normalizeChannelLogin(login);
 		if (!normalized) return;
+		contentOverlay?.close({ restoreFocus: false });
 		void goto(resolve(chatRoomPath({ provider: DEFAULT_CHAT_PROVIDER, login: normalized })));
 	}
 
@@ -71,6 +81,7 @@
 	let authPhase: AuthPhase = $derived(authState.obj.phase);
 
 	async function logout() {
+		contentOverlay?.close({ immediate: true, restoreFocus: false });
 		let result = await commands.logout();
 		if (result.status == 'ok') {
 			goto(resolve('/'));
@@ -155,7 +166,9 @@
 				<a
 					href={resolve(chatRoomPath(channel))}
 					aria-current={isActive ? 'page' : undefined}
-					{...props}
+					{...mergeProps(props, {
+						onclick: () => contentOverlay?.close({ restoreFocus: false })
+					})}
 				>
 					<div class="relative">
 						<Avatar.Root class="size-8">
