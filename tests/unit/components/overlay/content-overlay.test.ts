@@ -46,6 +46,10 @@ import {
 	CARD_EXPAND_DURATION_MS,
 	CARD_EXPAND_EASING,
 	OVERLAY_CLOSE_ANCHOR_SIZE_PX,
+	OVERLAY_REVEAL_BASE_DELAY_MS,
+	OVERLAY_REVEAL_DURATION_MS,
+	OVERLAY_REVEAL_EASING,
+	OVERLAY_REVEAL_STAGGER_MS,
 	captureElementRect,
 	createCornerAnchorRect,
 	runCardCollapseMorph,
@@ -215,10 +219,10 @@ describe('card-morph helpers', () => {
 			onComplete: onExpandDone
 		});
 
-		expect(CARD_EXPAND_DURATION_MS).toBe(360);
-		expect(CARD_EXPAND_EASING).toBe('cubic-bezier(0.4, 0, 0.2, 1)');
-		expect(CARD_COLLAPSE_DURATION_MS).toBe(260);
-		expect(CARD_COLLAPSE_EASING).toBe('cubic-bezier(0.4, 0, 0.2, 1)');
+		expect(CARD_EXPAND_DURATION_MS).toBe(440);
+		expect(CARD_EXPAND_EASING).toBe('cubic-bezier(0.55, 0, 0.18, 1)');
+		expect(CARD_COLLAPSE_DURATION_MS).toBe(320);
+		expect(CARD_COLLAPSE_EASING).toBe('cubic-bezier(0.55, 0, 0.18, 1)');
 
 		expect(cardEl.style.position).toBe('fixed');
 		expect(innerEl.style.width).toBe('920px');
@@ -328,6 +332,122 @@ describe('card-morph helpers', () => {
 		});
 		expect(animate).toHaveBeenCalled();
 		stopOff();
+	});
+
+	it('staggers header, nav, and body reveal beats and animates the layout ghost during expand morphs', async () => {
+		const cardEl = document.createElement('div');
+		const skeletonEl = document.createElement('div');
+		const innerEl = document.createElement('div');
+		const headerChrome = document.createElement('header');
+		headerChrome.dataset.overlayRevealChrome = 'header';
+		const headerMotion = document.createElement('div');
+		headerMotion.dataset.overlayRevealMotion = 'header';
+		headerChrome.append(headerMotion);
+
+		const navChrome = document.createElement('aside');
+		navChrome.dataset.overlayRevealChrome = 'nav';
+		const navMotion = document.createElement('div');
+		navMotion.dataset.overlayRevealMotion = 'nav';
+		navChrome.append(navMotion);
+
+		const bodyChrome = document.createElement('section');
+		bodyChrome.dataset.overlayRevealChrome = 'body';
+		const bodyMotion = document.createElement('div');
+		bodyMotion.dataset.overlayRevealMotion = 'body';
+		bodyChrome.append(bodyMotion);
+
+		innerEl.append(headerChrome, navChrome, bodyChrome);
+		cardEl.append(skeletonEl, innerEl);
+		document.body.append(cardEl);
+
+		const makeAnimate = () =>
+			vi.fn(() => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation);
+
+		for (const el of [
+			cardEl,
+			skeletonEl,
+			innerEl,
+			headerChrome,
+			headerMotion,
+			navChrome,
+			navMotion,
+			bodyChrome,
+			bodyMotion
+		]) {
+			el.animate = makeAnimate();
+		}
+
+		const fromRect: MorphRect = { left: 266, top: 440, width: 272, height: 320 };
+		const targetRect: MorphRect = { left: 268, top: 12, width: 920, height: 776 };
+
+		runCardExpandMorph({
+			cardEl,
+			innerEl,
+			skeletonEl,
+			fromRect,
+			targetRect,
+			onComplete: vi.fn()
+		});
+
+		expect(skeletonEl.animate).toHaveBeenCalledWith(
+			[
+				{ opacity: 0, offset: 0 },
+				{ opacity: 1, offset: 0.38 },
+				{ opacity: 0, offset: 1 }
+			],
+			expect.objectContaining({
+				duration: 220,
+				delay: 40,
+				fill: 'both'
+			})
+		);
+
+		const expectedTiming = (beatIndex: number) =>
+			expect.objectContaining({
+				duration: OVERLAY_REVEAL_DURATION_MS,
+				delay: OVERLAY_REVEAL_BASE_DELAY_MS + beatIndex * OVERLAY_REVEAL_STAGGER_MS,
+				fill: 'backwards',
+				easing: OVERLAY_REVEAL_EASING
+			});
+
+		expect(headerChrome.animate).toHaveBeenCalledWith(
+			[{ opacity: 0 }, { opacity: 1 }],
+			expectedTiming(0)
+		);
+		expect(headerMotion.animate).toHaveBeenCalledWith(
+			[{ transform: 'translateY(5px)' }, { transform: 'translateY(0)' }],
+			expectedTiming(0)
+		);
+		expect(navChrome.animate).toHaveBeenCalledWith(
+			[{ opacity: 0 }, { opacity: 1 }],
+			expectedTiming(1)
+		);
+		expect(navMotion.animate).toHaveBeenCalledWith(
+			[{ transform: 'translateY(8px)' }, { transform: 'translateY(0)' }],
+			expectedTiming(1)
+		);
+		expect(bodyChrome.animate).toHaveBeenCalledWith(
+			[{ opacity: 0 }, { opacity: 1 }],
+			expectedTiming(2)
+		);
+		expect(bodyMotion.animate).toHaveBeenCalledWith(
+			[{ transform: 'translateY(10px) scale(0.992)' }, { transform: 'translateY(0) scale(1)' }],
+			expectedTiming(2)
+		);
+		expect(innerEl.animate).not.toHaveBeenCalled();
+
+		// Fallback fade (no fromRect) skips the layout ghost.
+		const fallbackSkeleton = document.createElement('div');
+		fallbackSkeleton.animate = makeAnimate();
+		runCardExpandMorph({
+			cardEl,
+			innerEl,
+			skeletonEl: fallbackSkeleton,
+			fromRect: null,
+			targetRect,
+			onComplete: vi.fn()
+		});
+		expect(fallbackSkeleton.animate).not.toHaveBeenCalled();
 	});
 });
 
@@ -494,5 +614,53 @@ describe('AppContentOverlay', () => {
 		);
 		expect(document.querySelector('[data-content-overlay]')).toBeNull();
 		expect(document.activeElement).toBe(trigger);
+	});
+
+	it('mounts the settings layout ghost only while opening and removes it once open', async () => {
+		const container = document.createElement('div');
+		document.body.append(container);
+
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(AppContentOverlay, { target: container, props: { controller } });
+		await flushUi();
+
+		const resolvers: (() => void)[] = [];
+		const origProtoAnimate = HTMLElement.prototype.animate;
+		const origProtoRect = HTMLElement.prototype.getBoundingClientRect;
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			if (this.hasAttribute('data-content-overlay')) {
+				return new DOMRect(268, 12, 920, 776);
+			}
+			return origProtoRect.call(this);
+		};
+		HTMLElement.prototype.animate = function () {
+			let resolve!: () => void;
+			const finished = new Promise<void>((r) => (resolve = r));
+			resolvers.push(resolve);
+			return { finished, cancel: resolve } as unknown as Animation;
+		};
+
+		try {
+			controller.open('settings', {
+				sourceRect: { left: 266, top: 440, width: 272, height: 320 }
+			});
+			await flushUi();
+
+			expect(controller.phase).toBe('opening');
+			const skeletonHost = document.querySelector<HTMLElement>('[data-overlay-skeleton]');
+			const settingsSkeleton = document.querySelector<HTMLElement>('[data-settings-skeleton]');
+			expect(skeletonHost).not.toBeNull();
+			expect(skeletonHost?.getAttribute('aria-hidden')).toBe('true');
+			expect(settingsSkeleton?.getAttribute('data-skeleton-layout')).toBe('wide');
+
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			expect(controller.phase).toBe('open');
+			expect(document.querySelector('[data-overlay-skeleton]')).toBeNull();
+		} finally {
+			HTMLElement.prototype.animate = origProtoAnimate;
+			HTMLElement.prototype.getBoundingClientRect = origProtoRect;
+		}
 	});
 });

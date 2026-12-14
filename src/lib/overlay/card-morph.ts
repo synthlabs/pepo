@@ -17,21 +17,77 @@ export interface CardMorphOptions {
 	cardEl: HTMLElement;
 	innerEl: HTMLElement;
 	scrimEl?: HTMLElement | null;
+	skeletonEl?: HTMLElement | null;
 	fromRect: MorphRect | null;
 	targetRect: MorphRect | null;
 	onComplete: () => void;
 }
 
-export const CARD_EXPAND_DURATION_MS = 360;
-export const CARD_EXPAND_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
-export const CARD_COLLAPSE_DURATION_MS = 260;
-export const CARD_COLLAPSE_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
+export const CARD_EXPAND_DURATION_MS = 440;
+export const CARD_EXPAND_EASING = 'cubic-bezier(0.55, 0, 0.18, 1)';
+export const CARD_COLLAPSE_DURATION_MS = 320;
+export const CARD_COLLAPSE_EASING = 'cubic-bezier(0.55, 0, 0.18, 1)';
 export const OVERLAY_CLOSE_ANCHOR_SIZE_PX = 36;
-const SCRIM_FADE_DURATION_MS = 220;
-const INNER_REVEAL_DURATION_MS = 220;
-const INNER_REVEAL_DELAY_MS = 120;
-const INNER_DISMISS_DURATION_MS = 130;
+export const OVERLAY_REVEAL_BASE_DELAY_MS = 155;
+export const OVERLAY_REVEAL_STAGGER_MS = 35;
+export const OVERLAY_REVEAL_DURATION_MS = 215;
+export const OVERLAY_REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
+const SCRIM_FADE_DURATION_MS = 260;
+const SKELETON_DELAY_MS = 40;
+const SKELETON_DURATION_MS = 220;
+const INNER_DISMISS_DURATION_MS = 150;
 const FALLBACK_FADE_DURATION_MS = 200;
+
+interface RevealBeat {
+	key: string;
+	chrome: HTMLElement[];
+	motion: HTMLElement[];
+	combined: HTMLElement[];
+}
+
+function revealTransformsForBeat(key: string): { from: string; to: string } {
+	if (key === 'header') {
+		return { from: 'translateY(5px)', to: 'translateY(0)' };
+	}
+	if (key === 'nav') {
+		return { from: 'translateY(8px)', to: 'translateY(0)' };
+	}
+	return { from: 'translateY(10px) scale(0.992)', to: 'translateY(0) scale(1)' };
+}
+
+function resolveRevealBeats(innerEl: HTMLElement): RevealBeat[] {
+	const selector =
+		'[data-overlay-reveal-chrome], [data-overlay-reveal-motion], [data-overlay-reveal]';
+	const beats = new Map<string, RevealBeat>();
+	const ensureBeat = (key: string): RevealBeat => {
+		let beat = beats.get(key);
+		if (!beat) {
+			beat = { key, chrome: [], motion: [], combined: [] };
+			beats.set(key, beat);
+		}
+		return beat;
+	};
+
+	for (const el of innerEl.querySelectorAll<HTMLElement>(selector)) {
+		const chromeKey = el.dataset.overlayRevealChrome;
+		if (chromeKey) ensureBeat(chromeKey).chrome.push(el);
+		const motionKey = el.dataset.overlayRevealMotion;
+		if (motionKey) ensureBeat(motionKey).motion.push(el);
+		const combinedKey = el.dataset.overlayReveal;
+		if (combinedKey) ensureBeat(combinedKey).combined.push(el);
+	}
+
+	const bodySlot = innerEl.querySelector<HTMLElement>('[data-overlay-body]');
+	if (bodySlot && !bodySlot.querySelector(selector)) {
+		ensureBeat('body').combined.push(bodySlot);
+	}
+
+	if (beats.size === 0) {
+		return [{ key: 'body', chrome: [], motion: [], combined: [innerEl] }];
+	}
+
+	return [...beats.values()];
+}
 
 export function createCornerAnchorRect(options: {
 	left: number;
@@ -104,7 +160,7 @@ function lockCardGeometry(cardEl: HTMLElement, innerEl: HTMLElement, rect: Morph
 }
 
 export function runCardExpandMorph(options: CardMorphOptions): MorphHandle {
-	const { cardEl, innerEl, scrimEl, fromRect, targetRect, onComplete } = options;
+	const { cardEl, innerEl, scrimEl, skeletonEl, fromRect, targetRect, onComplete } = options;
 	if (prefersReducedMotion() || typeof cardEl.animate !== 'function' || !targetRect) {
 		onComplete();
 		return { cancel() {} };
@@ -146,21 +202,55 @@ export function runCardExpandMorph(options: CardMorphOptions): MorphHandle {
 				}
 			)
 		);
-		if (typeof innerEl.animate === 'function') {
+		if (skeletonEl && typeof skeletonEl.animate === 'function') {
 			animations.push(
-				innerEl.animate(
+				skeletonEl.animate(
 					[
-						{ opacity: 0, transform: 'translateY(6px)' },
-						{ opacity: 1, transform: 'translateY(0)' }
+						{ opacity: 0, offset: 0 },
+						{ opacity: 1, offset: 0.38 },
+						{ opacity: 0, offset: 1 }
 					],
 					{
-						duration: INNER_REVEAL_DURATION_MS,
-						delay: INNER_REVEAL_DELAY_MS,
-						fill: 'backwards',
-						easing: 'ease-out'
+						duration: SKELETON_DURATION_MS,
+						delay: SKELETON_DELAY_MS,
+						fill: 'both',
+						easing: 'ease-in-out'
 					}
 				)
 			);
+		}
+		const revealBeats = resolveRevealBeats(innerEl);
+		for (const [index, beat] of revealBeats.entries()) {
+			const timing: KeyframeAnimationOptions = {
+				duration: OVERLAY_REVEAL_DURATION_MS,
+				delay: OVERLAY_REVEAL_BASE_DELAY_MS + index * OVERLAY_REVEAL_STAGGER_MS,
+				fill: 'backwards',
+				easing: OVERLAY_REVEAL_EASING
+			};
+			const { from, to } = revealTransformsForBeat(beat.key);
+			for (const el of beat.chrome) {
+				if (typeof el.animate === 'function') {
+					animations.push(el.animate([{ opacity: 0 }, { opacity: 1 }], timing));
+				}
+			}
+			for (const el of beat.motion) {
+				if (typeof el.animate === 'function') {
+					animations.push(el.animate([{ transform: from }, { transform: to }], timing));
+				}
+			}
+			for (const el of beat.combined) {
+				if (typeof el.animate === 'function') {
+					animations.push(
+						el.animate(
+							[
+								{ opacity: 0, transform: from },
+								{ opacity: 1, transform: to }
+							],
+							timing
+						)
+					);
+				}
+			}
 		}
 	} else {
 		animations.push(

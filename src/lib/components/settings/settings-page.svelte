@@ -105,47 +105,54 @@
 
 <div class="settings-shell h-full min-h-0 min-w-0 flex-1" data-settings-page>
 	<div class="settings-layout flex h-full min-h-0 flex-col">
-		<aside class="settings-navigation flex shrink-0 flex-col gap-4 border-b p-4">
-			<div class="relative">
-				<Search
-					class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"
-				/>
-				<Input
-					type="search"
-					bind:value={query}
-					aria-label="Search settings"
-					placeholder="Search settings…"
-					class="h-9 pl-8 text-sm"
-				/>
+		<aside
+			data-overlay-reveal-chrome="nav"
+			class="settings-navigation flex shrink-0 flex-col border-b p-4"
+		>
+			<div data-overlay-reveal-motion="nav" class="flex flex-col gap-4">
+				<div class="relative">
+					<Search
+						class="text-muted-foreground pointer-events-none absolute top-2.5 left-2.5 size-4"
+					/>
+					<Input
+						type="search"
+						bind:value={query}
+						aria-label="Search settings"
+						placeholder="Search settings…"
+						class="h-9 pl-8 text-sm"
+					/>
+				</div>
+				<nav class="settings-categories flex flex-wrap gap-1" aria-label="Settings categories">
+					{#each SETTINGS_CATEGORIES as item (item.id)}
+						<Button
+							variant={!searching && selected === item.id ? 'secondary' : 'ghost'}
+							size="sm"
+							class="justify-start gap-2.5"
+							aria-current={!searching && selected === item.id ? 'page' : undefined}
+							data-settings-category={item.id}
+							onclick={() => {
+								selected = item.id;
+								query = '';
+								advanced = false;
+							}}
+						>
+							{#if item.id === 'translation'}<Languages
+								/>{:else if item.id === 'chat'}<MessageSquare
+								/>{:else if item.id === 'notifications'}<Bell
+								/>{:else if item.id === 'emotes'}<Smile />{:else}<AppWindow />{/if}
+							{item.label}
+						</Button>
+					{/each}
+				</nav>
 			</div>
-			<nav class="settings-categories flex flex-wrap gap-1" aria-label="Settings categories">
-				{#each SETTINGS_CATEGORIES as item (item.id)}
-					<Button
-						variant={!searching && selected === item.id ? 'secondary' : 'ghost'}
-						size="sm"
-						class="justify-start gap-2.5"
-						aria-current={!searching && selected === item.id ? 'page' : undefined}
-						data-settings-category={item.id}
-						onclick={() => {
-							selected = item.id;
-							query = '';
-							advanced = false;
-						}}
-					>
-						{#if item.id === 'translation'}<Languages />{:else if item.id === 'chat'}<MessageSquare
-							/>{:else if item.id === 'notifications'}<Bell />{:else if item.id === 'emotes'}<Smile
-							/>{:else}<AppWindow />{/if}
-						{item.label}
-					</Button>
-				{/each}
-			</nav>
 		</aside>
 		<section
+			data-overlay-reveal-chrome="body"
 			class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 @min-[640px]/settings:px-7"
 			aria-labelledby="settings-category-title"
 			data-settings-content
 		>
-			<div class="mx-auto flex max-w-3xl flex-col gap-5">
+			<div data-overlay-reveal-motion="body" class="mx-auto flex max-w-3xl flex-col gap-5">
 				{#if !searching && selected === 'translation' && advanced}
 					<Button
 						variant="ghost"

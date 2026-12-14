@@ -187,14 +187,13 @@
 						animate={false}
 						data-account-menu-content
 						data-morphing-to-overlay={morphingToOverlay ? 'true' : undefined}
-						class="morph-popover border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl"
+						class="morph-popover border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl data-[morphing-to-overlay=true]:pointer-events-none! data-[morphing-to-overlay=true]:border-transparent data-[morphing-to-overlay=true]:bg-transparent data-[morphing-to-overlay=true]:shadow-none"
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"
 						sideOffset={sidebarSideOffset}
 						onCloseAutoFocus={(event) => {
 							if (morphingToOverlay) {
 								event.preventDefault();
-								morphingToOverlay = false;
 							}
 						}}
 					>

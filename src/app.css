@@ -205,6 +205,15 @@
 	}
 }
 
+@keyframes morph-popover-handoff {
+	0% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
 @layer components {
 	.morph-popover {
 		transform-origin: var(--bits-menu-content-transform-origin, 0% 100%);
@@ -257,5 +266,8 @@
 	.morph-popover[data-state='closed']:not([data-morphing-to-overlay='true'])
 		> .morph-popover-inner {
 		animation: morph-popover-inner-exit 90ms ease-out forwards;
+	}
+	.morph-popover[data-state='closed'][data-morphing-to-overlay='true'] {
+		animation: morph-popover-handoff 80ms ease-out forwards;
 	}
 }

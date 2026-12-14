@@ -2,6 +2,7 @@
 	import ContentOverlay from '$lib/components/overlay/content-overlay.svelte';
 	import NetworkStatusIcon from '$lib/components/network-status-icon.svelte';
 	import SettingsPage from '$lib/components/settings/settings-page.svelte';
+	import SettingsSkeleton from '$lib/components/settings/settings-skeleton.svelte';
 	import SettingsStatus from '$lib/components/settings/settings-status.svelte';
 	import type {
 		AppOverlayPanel,
@@ -19,6 +20,12 @@
 		{#if controller.panel === 'settings'}
 			<SettingsStatus />
 			<NetworkStatusIcon />
+		{/if}
+	{/snippet}
+
+	{#snippet skeleton(wide)}
+		{#if controller.panel === 'settings'}
+			<SettingsSkeleton {wide} />
 		{/if}
 	{/snippet}
 

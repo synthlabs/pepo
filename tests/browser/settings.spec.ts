@@ -1447,3 +1447,110 @@ test('in-app Reduce motion setting toggles UI animations independently of OS pre
 		.click();
 	await waitFor(`document.documentElement.dataset.reduceMotion === 'true'`);
 });
+
+test('account menu morph handoff dissolves in place without shrinking while normal close still exits', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await app.viewport(1200, 800);
+	await page.goto('/app?harness=settings&open=true&theme=dark', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+	const observeMenuClose = async () => {
+		await evaluate(`(() => {
+			const menu = document.querySelector('[data-account-menu-content]');
+			window.__menuCloseSnapshot = null;
+			const observer = new MutationObserver(() => {
+				if (menu.getAttribute('data-state') === 'closed' && !window.__menuCloseSnapshot) {
+					const style = getComputedStyle(menu);
+					window.__menuCloseSnapshot = {
+						morphingAttr: menu.getAttribute('data-morphing-to-overlay'),
+						animationName: style.animationName,
+						transform: style.transform,
+						pointerEvents: style.pointerEvents,
+						backgroundColor: style.backgroundColor,
+						borderTopColor: style.borderTopColor,
+						boxShadow: style.boxShadow
+					};
+					observer.disconnect();
+				}
+			});
+			observer.observe(menu, {
+				attributes: true,
+				attributeFilter: ['data-state', 'data-morphing-to-overlay']
+			});
+		})()`);
+	};
+
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-content]')`);
+	await app.waitForAnimations('[data-account-menu-content]');
+	await observeMenuClose();
+
+	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	await waitFor(`!!document.querySelector('[data-content-overlay][data-overlay-state="open"]')`);
+	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+
+	const handoff = await evaluate<{
+		morphingAttr: string | null;
+		animationName: string;
+		transform: string;
+		pointerEvents: string;
+		backgroundColor: string;
+		borderTopColor: string;
+		boxShadow: string;
+	} | null>(`window.__menuCloseSnapshot`);
+	assert.deepEqual(
+		handoff && {
+			morphingAttr: handoff.morphingAttr,
+			animationName: handoff.animationName,
+			transform: handoff.transform,
+			pointerEvents: handoff.pointerEvents,
+			backgroundColor: handoff.backgroundColor,
+			borderTopColor: handoff.borderTopColor
+		},
+		{
+			morphingAttr: 'true',
+			animationName: 'morph-popover-handoff',
+			transform: 'none',
+			pointerEvents: 'none',
+			backgroundColor: 'rgba(0, 0, 0, 0)',
+			borderTopColor: 'rgba(0, 0, 0, 0)'
+		}
+	);
+	assert.equal(
+		handoff?.boxShadow === 'none' ||
+			/^rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(, rgba\(0, 0, 0, 0\) 0px 0px 0px 0px)*$/.test(
+				handoff?.boxShadow ?? ''
+			),
+		true,
+		`handoff menu drops visible box-shadow (got ${handoff?.boxShadow})`
+	);
+	assert.equal(
+		await evaluate(`!!document.querySelector('[data-overlay-skeleton]')`),
+		false,
+		'layout ghost unmounts once settings overlay settles open'
+	);
+
+	// Close Settings, then re-open and dismiss the account menu normally via Escape.
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-content]')`);
+	await app.waitForAnimations('[data-account-menu-content]');
+	await observeMenuClose();
+
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+
+	const normalExit = await evaluate<{
+		morphingAttr: string | null;
+		animationName: string;
+	} | null>(`window.__menuCloseSnapshot`);
+	assert.equal(normalExit?.morphingAttr, null);
+	assert.equal(normalExit?.animationName, 'morph-popover-exit');
+});

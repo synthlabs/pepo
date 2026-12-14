@@ -16,15 +16,18 @@
 		title: string;
 		closeLabel?: string;
 		headerExtras?: Snippet;
+		skeleton?: Snippet<[boolean]>;
 		children: Snippet;
 	}
 
-	let { controller, title, closeLabel, headerExtras, children }: Props = $props();
+	let { controller, title, closeLabel, headerExtras, skeleton, children }: Props = $props();
 
 	let scrimEl = $state<HTMLDivElement | null>(null);
 	let cardEl = $state<HTMLDivElement | null>(null);
 	let innerEl = $state<HTMLDivElement | null>(null);
+	let skeletonEl = $state<HTMLDivElement | null>(null);
 	let titleEl = $state<HTMLHeadingElement | null>(null);
+	let skeletonWide = $state(true);
 
 	let activeMorph: MorphHandle | null = null;
 	let transitionToken = 0;
@@ -106,10 +109,12 @@
 						return;
 					}
 					const targetRect = captureElementRect(cardEl);
+					skeletonWide = (targetRect?.width ?? 0) >= 640;
 					activeMorph = runCardExpandMorph({
 						cardEl,
 						innerEl,
 						scrimEl,
+						skeletonEl,
 						fromRect: controller.sourceRect,
 						targetRect,
 						onComplete: () => {
@@ -199,42 +204,58 @@
 			data-overlay-state={controller.phase}
 			class="bg-background relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-lg border shadow-xl"
 		>
-			<div bind:this={innerEl} class="flex h-full min-h-0 w-full min-w-0 flex-col">
-				<header
-					class="flex h-12 min-w-0 shrink-0 items-center justify-between gap-2 overflow-hidden border-b px-4"
+			{#if skeleton && controller.phase === 'opening'}
+				<div
+					bind:this={skeletonEl}
+					data-overlay-skeleton
+					aria-hidden="true"
+					class="pointer-events-none absolute inset-0 z-0 flex flex-col overflow-hidden opacity-0"
 				>
-					<div class="flex min-w-0 items-center">
-						<h1
-							bind:this={titleEl}
-							id="content-overlay-title"
-							tabindex="-1"
-							class="shrink-0 text-base font-semibold outline-hidden"
-						>
-							{title}
-						</h1>
-						{@render headerExtras?.()}
+					{@render skeleton(skeletonWide)}
+				</div>
+			{/if}
+			<div bind:this={innerEl} class="relative z-10 flex h-full min-h-0 w-full min-w-0 flex-col">
+				<header
+					data-overlay-reveal-chrome="header"
+					class="flex h-12 min-w-0 shrink-0 items-center overflow-hidden border-b px-4"
+				>
+					<div
+						data-overlay-reveal-motion="header"
+						class="flex min-w-0 flex-1 items-center justify-between gap-2"
+					>
+						<div class="flex min-w-0 items-center">
+							<h1
+								bind:this={titleEl}
+								id="content-overlay-title"
+								tabindex="-1"
+								class="shrink-0 text-base font-semibold outline-hidden"
+							>
+								{title}
+							</h1>
+							{@render headerExtras?.()}
+						</div>
+						<Tooltip.Provider delayDuration={0}>
+							<Tooltip.Root>
+								<Tooltip.Trigger onclick={() => controller.close()}>
+									{#snippet child({ props })}
+										<Button
+											{...props}
+											variant="ghost"
+											size="icon"
+											class="size-8 shrink-0 [&_svg]:size-5"
+											aria-label={resolvedCloseLabel}
+											data-overlay-close
+										>
+											<X aria-hidden="true" />
+										</Button>
+									{/snippet}
+								</Tooltip.Trigger>
+								<Tooltip.Content data-overlay-close-tooltip>Close</Tooltip.Content>
+							</Tooltip.Root>
+						</Tooltip.Provider>
 					</div>
-					<Tooltip.Provider delayDuration={0}>
-						<Tooltip.Root>
-							<Tooltip.Trigger onclick={() => controller.close()}>
-								{#snippet child({ props })}
-									<Button
-										{...props}
-										variant="ghost"
-										size="icon"
-										class="size-8 shrink-0 [&_svg]:size-5"
-										aria-label={resolvedCloseLabel}
-										data-overlay-close
-									>
-										<X aria-hidden="true" />
-									</Button>
-								{/snippet}
-							</Tooltip.Trigger>
-							<Tooltip.Content data-overlay-close-tooltip>Close</Tooltip.Content>
-						</Tooltip.Root>
-					</Tooltip.Provider>
 				</header>
-				<div class="flex min-h-0 w-full flex-1 overflow-hidden">
+				<div data-overlay-body class="flex min-h-0 w-full flex-1 overflow-hidden">
 					{#key controller.openSequence}
 						{@render children()}
 					{/key}
