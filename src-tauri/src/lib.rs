@@ -74,15 +74,17 @@ fn update_state(
     {
         let settings = app_settings(&state_syncer);
         app_handle.state::<DesktopNotifications>().update(
-            settings.chat.desktop_mention_notifications,
-            settings.chat.desktop_mention_notification_sound,
+            settings.notifications.desktop_enabled,
+            settings.notifications.sound_enabled,
         );
         let user_card_chrome = settings.chat.user_card_chrome;
         if let Some(chat_runtime) = app_handle.try_state::<ChatRuntime>() {
             if let Ok(engine) = chat_runtime.current() {
+                engine.configure_notifications(settings.notifications.clone());
                 engine.configure_translation(settings.translation);
                 engine.configure(settings.chat);
             }
+            chat_runtime.sync_watched_channels(&app_handle, &settings.notifications);
         }
         if let Some(cards) = app_handle.try_state::<UserCardRuntime>() {
             cards.sync_settings(&app_handle, user_card_chrome);
@@ -206,8 +208,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tauri_svelte_synced_store::commands::unsubscribe_state,
             tauri_svelte_synced_store::commands::snapshot_state,
             update_state,
-            desktop_notifications::mention_notification_permission,
-            desktop_notifications::open_mention_notification_settings,
+            desktop_notifications::desktop_notification_permission,
+            desktop_notifications::open_desktop_notification_settings,
+            resolve_went_live_channel,
             search_emotes,
             chat::runtime::search_mention_users,
             get_network_status,
@@ -223,6 +226,19 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             relaunch_after_update,
         ])
         .events(tauri_specta::collect_events![])
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn resolve_went_live_channel(
+    provider: String,
+    login: String,
+    app: AppHandle,
+) -> Result<types::ChannelStatus, String> {
+    let (engine, provider) = app.state::<ChatRuntime>().provider(&provider)?;
+    provider
+        .resolve_watched_channel(&app, &engine, &login)
+        .await
 }
 
 #[tauri::command]
@@ -857,13 +873,17 @@ pub fn run() {
                 chat::users::USER_DIRECTORY_KEY,
                 chat::users::UserDirectoryState::default(),
             );
-            let settings: AppSettings = state_syncer.load(APP_SETTINGS_KEY);
-            let settings = settings.normalized();
+            let raw_settings: serde_json::Value = state_syncer.load(APP_SETTINGS_KEY);
+            let (settings, migrated_settings) = types::migrate_app_settings(raw_settings);
             app.manage(DesktopNotifications::new(
-                settings.chat.desktop_mention_notifications,
-                settings.chat.desktop_mention_notification_sound,
+                settings.notifications.desktop_enabled,
+                settings.notifications.sound_enabled,
             ));
-            state_syncer.set(APP_SETTINGS_KEY, settings.clone());
+            if migrated_settings {
+                state_syncer.update(APP_SETTINGS_KEY, settings.clone(), true);
+            } else {
+                state_syncer.set(APP_SETTINGS_KEY, settings.clone());
+            }
             app.manage(NetworkRuntime::default());
             app.manage(UserCardRuntime::default());
             let catalog_app = app.handle().clone();

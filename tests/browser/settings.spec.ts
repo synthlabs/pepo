@@ -87,7 +87,7 @@ for (const scenario of cases) {
 				rows: document.querySelectorAll('[data-setting-row]').length };
 		})()`);
 		assert.equal(layout.overflow, false, scenario.name + ' page overflow');
-		assert.equal(layout.rows, 9, scenario.name + ' Chat essentials');
+		assert.equal(layout.rows, 8, scenario.name + ' Chat essentials');
 		assert.equal(
 			layout.direction,
 			layout.shellWidth < 640 ? 'row' : 'column',
@@ -184,7 +184,18 @@ for (const scenario of cases) {
 			false,
 			'disabled startup does not connect model management'
 		);
-		await click('[aria-label="Settings categories"] button:nth-child(3)');
+		await click('[data-settings-category="notifications"]');
+		assert.equal(
+			await evaluate(`document.querySelectorAll('[data-setting-row]').length`),
+			5,
+			scenario.name + ' Notifications essentials'
+		);
+		assert.equal(
+			await evaluate(`document.documentElement.scrollWidth > innerWidth`),
+			false,
+			scenario.name + ' Notifications overflow'
+		);
+		await click('[data-settings-category="translation"]');
 		assert.deepEqual(
 			await evaluate(
 				`Array.from(document.querySelectorAll('[data-setting-row]'), row => row.dataset.settingRow)`
@@ -306,8 +317,8 @@ for (const scenario of cases) {
 		`);
 		for (let attempt = 0; attempt < 3; attempt++) {
 			if (attempt === 1) {
-				await click('[aria-label="Settings categories"] button:first-child');
-				await click('[aria-label="Settings categories"] button:nth-child(3)');
+				await click('[data-settings-category="chat"]');
+				await click('[data-settings-category="translation"]');
 			}
 			await click('#setting-translation-enabled');
 			await waitFor(
@@ -456,7 +467,7 @@ for (const scenario of cases) {
 			false
 		);
 		assert.equal(await evaluate(`document.querySelector('progress').value`), 25);
-		await click('[aria-label="Settings categories"] button:first-child');
+		await click('[data-settings-category="chat"]');
 		assert.equal(
 			await evaluate(`!!document.querySelector('[data-model-installation]')`),
 			false,
@@ -473,7 +484,7 @@ for (const scenario of cases) {
 			'opening settings does not verify models'
 		);
 
-		await click('[aria-label="Settings categories"] button:first-child');
+		await click('[data-settings-category="chat"]');
 		await click('[aria-controls="settings-more-chat"]');
 		assert.equal(
 			await evaluate(
@@ -777,14 +788,49 @@ test('settings persistence, save status, provider order, and sidebar local state
 		'36',
 		'saved mock-native value survives reload'
 	);
-	await click('[aria-label="Settings categories"] button:nth-child(2)');
+	await click('[data-settings-category="notifications"]');
+	await click('#setting-notifications-desktop_enabled');
+	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.desktop_enabled === true`);
+	await click('#setting-notifications-went_live_enabled');
+	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.went_live_enabled === true`);
+	await evaluate(`(() => {
+		const input = document.querySelector('[data-went-live-input]');
+		input.focus();
+	})()`);
+	await waitFor(`!!document.querySelector('[data-went-live-suggestion="maya"]')`);
+	await click('[data-went-live-suggestion="maya"]');
+	await waitFor(`!!document.querySelector('[data-went-live-channel="maya"]')`);
+	await evaluate(`(() => {
+		const input = document.querySelector('[data-went-live-input]');
+		input.value = 'missing';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	})()`);
+	await click('[data-went-live-add]');
+	await waitFor(
+		`document.querySelector('[data-went-live-error]')?.textContent?.includes('not found')`
+	);
+	await evaluate(`(() => {
+		const input = document.querySelector('[data-went-live-input]');
+		input.value = 'watcher';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	})()`);
+	await click('[data-went-live-add]');
+	await waitFor(`!!document.querySelector('[data-went-live-channel="watcher"]')`);
+	assert.equal(
+		await evaluate(`!!document.querySelector('[data-sidebar-following-list] a[href$="/watcher"]')`),
+		false,
+		'unfollowed watched channel stays out of sidebar Following'
+	);
+	await click('[data-went-live-remove="maya"]');
+	await waitFor(`!document.querySelector('[data-went-live-channel="maya"]')`);
+	await click('[data-settings-category="emotes"]');
 	await click('[aria-controls="settings-more-emotes"]');
 	await click('[aria-label="Move BTTV up"]');
 	await waitFor(
 		`document.querySelector('[data-provider-priority]')?.dataset.providerPriority === 'bttv'`
 	);
 	await search('');
-	await click('[aria-label="Settings categories"] button:first-child');
+	await click('[data-settings-category="chat"]');
 
 	await evaluate(`(() => {
 		const saved = JSON.parse(localStorage.getItem('settings-check'));
@@ -823,7 +869,7 @@ test('settings persistence, save status, provider order, and sidebar local state
 		await app.page.goto(`/app/${route}`, { waitUntil: 'domcontentloaded' });
 		await waitFor(`document.querySelector('[data-collapsible]')?.dataset.state === 'collapsed'`);
 	}
-	await click('[aria-label="Settings categories"] button:last-child');
+	await click('[data-settings-category="app"]');
 	assert.equal(await evaluate(`!!document.querySelector('#setting-layout-sidebar_open')`), false);
 	await search('sidebar');
 	assert.equal(await evaluate(`document.querySelectorAll('[data-setting-row]').length`), 0);

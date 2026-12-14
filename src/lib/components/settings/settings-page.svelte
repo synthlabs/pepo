@@ -7,6 +7,7 @@
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import { AlertDialog } from 'bits-ui';
 	import AppWindow from '@lucide/svelte/icons/app-window';
+	import Bell from '@lucide/svelte/icons/bell';
 	import MessageSquare from '@lucide/svelte/icons/message-square';
 	import Smile from '@lucide/svelte/icons/smile';
 	import Search from '@lucide/svelte/icons/search';
@@ -36,6 +37,7 @@
 	let advanced = $state(false);
 	let more = $state<Record<SettingsCategory, boolean>>({
 		chat: false,
+		notifications: false,
 		emotes: false,
 		translation: false,
 		app: false
@@ -123,6 +125,7 @@
 						size="sm"
 						class="justify-start gap-2.5"
 						aria-current={!searching && selected === item.id ? 'page' : undefined}
+						data-settings-category={item.id}
 						onclick={() => {
 							selected = item.id;
 							query = '';
@@ -130,7 +133,8 @@
 						}}
 					>
 						{#if item.id === 'translation'}<Languages />{:else if item.id === 'chat'}<MessageSquare
-							/>{:else if item.id === 'emotes'}<Smile />{:else}<AppWindow />{/if}
+							/>{:else if item.id === 'notifications'}<Bell />{:else if item.id === 'emotes'}<Smile
+							/>{:else}<AppWindow />{/if}
 						{item.label}
 					</Button>
 				{/each}
@@ -317,7 +321,7 @@
 			<AlertDialog.Title class="text-lg font-semibold">Reset {resetLabel}?</AlertDialog.Title>
 			<AlertDialog.Description class="text-muted-foreground mt-2 text-sm leading-relaxed">
 				{resetTarget === 'all'
-					? 'Restore Chat, Emotes, Translation, and App preferences to their defaults. Model files and downloads will be kept.'
+					? 'Restore Chat, Notifications, Emotes, Translation, and App preferences to their defaults. Model files and downloads will be kept.'
 					: `Restore ${SETTINGS_CATEGORIES.find((item) => item.id === resetTarget)!.label} preferences to their defaults.`}
 				Changes save automatically.
 			</AlertDialog.Description>

@@ -8,7 +8,7 @@ use crate::{
     SharedEventSubManager,
 };
 use futures::TryStreamExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use tauri_svelte_synced_store::StateSyncer;
@@ -22,6 +22,7 @@ struct ChannelCacheCandidate {
     display_name: String,
     is_followed: bool,
     is_joined: bool,
+    is_watched: bool,
 }
 
 impl ChannelCacheCandidate {
@@ -31,6 +32,7 @@ impl ChannelCacheCandidate {
         display_name: String,
         is_followed: bool,
         is_joined: bool,
+        is_watched: bool,
     ) -> Self {
         let login = normalize_channel_login(&login);
         let display_name = if display_name.trim().is_empty() {
@@ -45,21 +47,28 @@ impl ChannelCacheCandidate {
             display_name,
             is_followed,
             is_joined,
+            is_watched,
         }
     }
 
     fn followed(broadcaster_id: String, login: String, display_name: String) -> Self {
-        Self::new(broadcaster_id, login, display_name, true, false)
+        Self::new(broadcaster_id, login, display_name, true, false, false)
     }
 
     fn joined(broadcaster_id: String, login: String, display_name: String) -> Self {
-        Self::new(broadcaster_id, login, display_name, false, true)
+        Self::new(broadcaster_id, login, display_name, false, true, false)
+    }
+
+    fn watched(broadcaster_id: String, login: String, display_name: String) -> Self {
+        Self::new(broadcaster_id, login, display_name, false, false, true)
     }
 }
 
 fn merge_channel_cache_candidates(
     followed: Vec<ChannelCacheCandidate>,
     joined: Vec<ChannelCacheCandidate>,
+    watched: Vec<ChannelCacheCandidate>,
+    watched_logins: &HashSet<String>,
 ) -> Vec<ChannelCacheCandidate> {
     let mut candidates: HashMap<String, ChannelCacheCandidate> = HashMap::new();
 
@@ -75,6 +84,22 @@ fn merge_channel_cache_candidates(
             None => {
                 candidates.insert(candidate.login.clone(), candidate);
             }
+        }
+    }
+
+    for mut candidate in watched {
+        candidate.is_watched = true;
+        match candidates.get_mut(&candidate.login) {
+            Some(existing) => existing.is_watched = true,
+            None => {
+                candidates.insert(candidate.login.clone(), candidate);
+            }
+        }
+    }
+
+    for candidate in candidates.values_mut() {
+        if watched_logins.contains(&candidate.login) {
+            candidate.is_watched = true;
         }
     }
 
@@ -144,6 +169,7 @@ fn upsert_channel_cache_candidate(
             is_partner,
             is_followed: candidate.is_followed,
             is_joined: candidate.is_joined,
+            is_watched: candidate.is_watched,
             stream,
         },
     );
@@ -153,7 +179,9 @@ fn sanitize_hydrated_channel_cache(
     mut cache: types::ProviderChannelCache,
     load_state: types::ChannelCacheLoadState,
 ) -> types::ProviderChannelCache {
-    cache.channels.retain(|_, status| status.is_followed);
+    cache
+        .channels
+        .retain(|_, status| status.is_followed || status.is_watched);
     for status in cache.channels.values_mut() {
         status.is_joined = false;
     }
@@ -202,7 +230,7 @@ pub(super) fn set_channel_cache_joined(
                 })
             } else {
                 match cache.channels.get(&login) {
-                    Some(status) if status.is_followed => {
+                    Some(status) if status.is_followed || status.is_watched => {
                         let status = cache.channels.get_mut(&login).unwrap();
                         if status.is_joined {
                             status.is_joined = false;
@@ -279,6 +307,9 @@ async fn refresh_joined_channel_cache(
                     .as_ref()
                     .is_some_and(|status| status.is_followed),
                 true,
+                previous_status
+                    .as_ref()
+                    .is_some_and(|status| status.is_watched),
             );
 
             upsert_channel_cache_candidate(
@@ -293,6 +324,105 @@ async fn refresh_joined_channel_cache(
     );
 
     Ok(())
+}
+
+fn valid_twitch_login(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= 25
+        && login
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+pub(super) async fn resolve_watched_twitch_channel(
+    app_handle: AppHandle,
+    engine: Arc<ChatEngine>,
+    login: String,
+) -> Result<types::ChannelStatus, String> {
+    let login = normalize_channel_login(login.trim().trim_start_matches(['#', '@']));
+    if !valid_twitch_login(&login) {
+        return Err("Enter a valid Twitch username (letters, numbers, and underscores).".into());
+    }
+    if !engine.active() {
+        return Err("Sign in to add channels.".into());
+    }
+
+    let _request = app_handle
+        .state::<NetworkRuntime>()
+        .request_guard(&app_handle, "twitch")
+        .await;
+    let manager = app_handle.state::<TokenManager>();
+    let snapshot = manager
+        .active_snapshot()
+        .await
+        .ok_or("Sign in again to add channels.")?;
+    let snapshot = manager
+        .ready_token_for_session(&snapshot.identity)
+        .await
+        .map_err(|_| "Could not authenticate with Twitch. Try again.".to_owned())?;
+    let client = app_handle.state::<HelixClient<'static, reqwest::Client>>();
+    let user = client
+        .get_user_from_login(login.as_str(), &snapshot.token)
+        .await
+        .map_err(|error| {
+            let failure = network::Failure::helix(error);
+            warn!(category = failure.category, "watched channel lookup failed");
+            "Could not look up that channel on Twitch. Try again.".to_owned()
+        })?
+        .ok_or_else(|| format!("Channel \"{login}\" was not found on Twitch."))?;
+
+    let canonical_login = normalize_channel_login(user.login.as_str());
+    let live_streams = fetch_live_streams_for_logins(
+        client.inner(),
+        std::slice::from_ref(&canonical_login),
+        &snapshot.token,
+    )
+    .await
+    .map_err(|error| {
+        let failure = network::Failure::helix(error);
+        warn!(
+            category = failure.category,
+            "watched channel stream lookup failed"
+        );
+        "Could not check channel status on Twitch. Try again.".to_owned()
+    })?;
+    let stream = live_streams.get(&canonical_login).cloned();
+    let stream_id = stream.as_ref().map(|stream| stream.id.clone());
+
+    let mut resolved_status = None;
+    app_handle.state::<ChatRuntime>().update_directory(
+        &app_handle,
+        &engine,
+        TWITCH,
+        true,
+        |cache| {
+            let previous_status = cache.channels.get(&canonical_login).cloned();
+            let candidate = ChannelCacheCandidate::new(
+                user.id.to_string(),
+                canonical_login.clone(),
+                user.display_name.to_string(),
+                previous_status
+                    .as_ref()
+                    .is_some_and(|status| status.is_followed),
+                previous_status
+                    .as_ref()
+                    .is_some_and(|status| status.is_joined),
+                true,
+            );
+            upsert_channel_cache_candidate(
+                cache,
+                &candidate,
+                Some(&user),
+                stream.clone(),
+                previous_status.as_ref(),
+            );
+            resolved_status = cache.channels.get(&canonical_login).cloned();
+            true
+        },
+    );
+    let status = resolved_status.ok_or_else(|| "chat session ended".to_owned())?;
+    engine.seed_went_live_channel(TWITCH, &canonical_login, stream_id.as_deref());
+    Ok(status)
 }
 
 #[allow(clippy::result_large_err)]
@@ -473,7 +603,7 @@ struct ChannelCachePollUpdate {
 
 pub(super) async fn poll_channel_cache(
     app_handle: &AppHandle,
-    polling_engine: &ChatEngine,
+    polling_engine: &Arc<ChatEngine>,
 ) -> Result<(), ChannelCachePollError> {
     if !polling_engine.active() {
         return Err(ChannelCachePollError {
@@ -506,12 +636,20 @@ async fn poll_channel_cache_with_token(
     app_handle: &AppHandle,
     token: twitch_oauth2::UserToken,
     identity: &token::TokenIdentity,
-    polling_engine: &ChatEngine,
+    polling_engine: &Arc<ChatEngine>,
 ) -> Result<(), ChannelCacheFetchError> {
     let client = app_handle.state::<HelixClient<'static, reqwest::Client>>();
     let client = client.inner();
     let state_syncer = app_handle.state::<StateSyncer>();
-    let channel_cache_settings = app_settings(state_syncer.inner()).channel_cache;
+    let current_settings = app_settings(state_syncer.inner());
+    let channel_cache_settings = current_settings.channel_cache;
+    let watched_logins = current_settings
+        .notifications
+        .watched_logins_for(TWITCH.as_str());
+    let watched_set: HashSet<String> = watched_logins
+        .iter()
+        .map(|login| normalize_channel_login(login))
+        .collect();
     let runtime = app_handle.state::<ChatRuntime>();
     let previous_cache = runtime.directory_for(polling_engine, TWITCH);
     if previous_cache.load_state != types::ChannelCacheLoadState::Ready
@@ -584,11 +722,8 @@ async fn poll_channel_cache_with_token(
         channel_cache_settings,
         &previous_cache,
         joined_candidates,
-        std::time::Duration::from_secs(
-            app_settings(state_syncer.inner())
-                .network
-                .request_timeout_secs,
-        ),
+        &watched_logins,
+        std::time::Duration::from_secs(current_settings.network.request_timeout_secs),
     )
     .await?;
     let token_manager = app_handle.state::<TokenManager>();
@@ -596,6 +731,7 @@ async fn poll_channel_cache_with_token(
         .guard_active_session(identity)
         .await
         .ok_or_else(ChannelCacheFetchError::session_unavailable)?;
+    let mut published_channels: Option<HashMap<String, types::ChannelStatus>> = None;
     complete_channel_cache_poll(
         async { Ok(fetched) },
         |ChannelCachePollUpdate {
@@ -614,6 +750,7 @@ async fn poll_channel_cache_with_token(
                             let mut preserved = existing.clone();
                             preserved.is_followed = false;
                             preserved.is_joined = true;
+                            preserved.is_watched = watched_set.contains(entry.key());
                             entry.insert(preserved);
                         }
                     }
@@ -640,9 +777,21 @@ async fn poll_channel_cache_with_token(
                         },
                     );
                 }
+                published_channels = Some(cache.channels.clone());
                 *current_cache = cache;
                 true
             });
+            if let Some(channels) = published_channels.as_ref() {
+                let alerts = polling_engine.observe_went_live_poll(TWITCH, channels);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                for alert in alerts {
+                    if polling_engine.active() {
+                        alert.show(app_handle, polling_engine);
+                    }
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                drop(alerts);
+            }
             polling_engine.wake();
             app_handle
                 .state::<NetworkRuntime>()
@@ -667,6 +816,7 @@ async fn fetch_channel_cache<C: twitch_api::HttpClient + Send + Sync>(
     settings: types::ChannelCacheSettings,
     previous_cache: &types::ProviderChannelCache,
     joined_candidates: Vec<ChannelCacheCandidate>,
+    watched_logins: &[String],
     timeout: std::time::Duration,
 ) -> Result<ChannelCachePollUpdate, ChannelCacheFetchError> {
     let client = HelixClient::with_client(ChannelCacheTransport {
@@ -697,9 +847,79 @@ async fn fetch_channel_cache<C: twitch_api::HttpClient + Send + Sync>(
             )
         })
         .collect();
-    let candidates = merge_channel_cache_candidates(followed_candidates, joined_candidates);
+    let known_logins: HashSet<String> = followed_candidates
+        .iter()
+        .chain(joined_candidates.iter())
+        .map(|candidate| candidate.login.clone())
+        .collect();
+    let mut watched_set = HashSet::new();
+    let mut watched_candidates = Vec::new();
+    let mut unresolved_watched_logins = Vec::new();
+    for raw_login in watched_logins {
+        let login = normalize_channel_login(raw_login);
+        if login.is_empty() || !watched_set.insert(login.clone()) {
+            continue;
+        }
+        if known_logins.contains(&login) {
+            continue;
+        }
+        if let Some(existing) = previous_cache
+            .channels
+            .get(&login)
+            .filter(|status| !status.broadcaster_id.is_empty())
+        {
+            watched_candidates.push(ChannelCacheCandidate::watched(
+                existing.broadcaster_id.clone(),
+                login,
+                existing.display_name.clone(),
+            ));
+        } else if valid_twitch_login(&login) {
+            unresolved_watched_logins.push(login);
+        }
+    }
+    unresolved_watched_logins.sort();
 
-    let user_chunks = candidates
+    let mut users: HashMap<String, twitch_api::helix::users::User> = HashMap::new();
+    if !unresolved_watched_logins.is_empty() {
+        let login_chunks = unresolved_watched_logins
+            .chunks(settings.user_lookup_chunk_size)
+            .map(|chunk| {
+                let logins: Vec<String> = chunk.to_vec();
+                let client = &client;
+                async move {
+                    let login_collection = twitch_api::types::Collection::from(logins);
+                    client
+                        .get_users_from_logins(&login_collection, token)
+                        .try_collect::<Vec<twitch_api::helix::users::User>>()
+                        .await
+                        .map_err(|error| ChannelCacheFetchError::from_helix("users", error))
+                }
+            });
+        for chunk_users in futures::future::try_join_all(login_chunks).await? {
+            for user in chunk_users {
+                let login = normalize_channel_login(user.login.as_str());
+                watched_candidates.push(ChannelCacheCandidate::watched(
+                    user.id.to_string(),
+                    login.clone(),
+                    user.display_name.to_string(),
+                ));
+                users.insert(login, user);
+            }
+        }
+    }
+
+    let candidates = merge_channel_cache_candidates(
+        followed_candidates,
+        joined_candidates,
+        watched_candidates,
+        &watched_set,
+    );
+
+    let remaining_candidates: Vec<&ChannelCacheCandidate> = candidates
+        .iter()
+        .filter(|candidate| !users.contains_key(&candidate.login))
+        .collect();
+    let user_chunks = remaining_candidates
         .chunks(settings.user_lookup_chunk_size)
         .map(|chunk| {
             let ids: Vec<twitch_api::types::UserId> = chunk
@@ -716,7 +936,6 @@ async fn fetch_channel_cache<C: twitch_api::HttpClient + Send + Sync>(
                     .map_err(|error| ChannelCacheFetchError::from_helix("users", error))
             }
         });
-    let mut users: HashMap<String, twitch_api::helix::users::User> = HashMap::new();
     for chunk_users in futures::future::try_join_all(user_chunks).await? {
         for user in chunk_users {
             users.insert(normalize_channel_login(user.login.as_str()), user);
@@ -936,6 +1155,7 @@ mod directory_tests {
 
     #[test]
     fn merged_channel_cache_candidates_keep_followed_metadata() {
+        let watched_set = HashSet::from(["maya".to_owned(), "watcher".to_owned()]);
         let candidates = merge_channel_cache_candidates(
             vec![ChannelCacheCandidate::followed(
                 "1".to_owned(),
@@ -954,17 +1174,29 @@ mod directory_tests {
                     "Luna Joined".to_owned(),
                 ),
             ],
+            vec![ChannelCacheCandidate::watched(
+                "3".to_owned(),
+                "watcher".to_owned(),
+                "Watcher".to_owned(),
+            )],
+            &watched_set,
         );
 
-        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates.len(), 3);
         assert_eq!(candidates[0].login, "luna");
         assert_eq!(candidates[0].display_name, "Luna Joined");
         assert!(!candidates[0].is_followed);
         assert!(candidates[0].is_joined);
+        assert!(!candidates[0].is_watched);
         assert_eq!(candidates[1].login, "maya");
         assert_eq!(candidates[1].display_name, "Maya Followed");
         assert!(candidates[1].is_followed);
         assert!(candidates[1].is_joined);
+        assert!(candidates[1].is_watched);
+        assert_eq!(candidates[2].login, "watcher");
+        assert!(!candidates[2].is_followed);
+        assert!(!candidates[2].is_joined);
+        assert!(candidates[2].is_watched);
     }
 
     #[test]
@@ -976,6 +1208,7 @@ mod directory_tests {
                 "Maya".to_owned(),
                 true,
                 true,
+                false,
             ),
             ChannelCacheCandidate::followed("2".to_owned(), "luna".to_owned(), "Luna".to_owned()),
         ];
@@ -1031,6 +1264,19 @@ mod directory_tests {
                 display_name: "Guest".to_owned(),
                 is_followed: false,
                 is_joined: true,
+                is_watched: false,
+                ..Default::default()
+            },
+        );
+        cache.channels.insert(
+            "watcher".to_owned(),
+            types::ChannelStatus {
+                broadcaster_id: "3".to_owned(),
+                login: "watcher".to_owned(),
+                display_name: "Watcher".to_owned(),
+                is_followed: false,
+                is_joined: true,
+                is_watched: true,
                 ..Default::default()
             },
         );
@@ -1039,16 +1285,20 @@ mod directory_tests {
             sanitize_hydrated_channel_cache(cache.clone(), types::ChannelCacheLoadState::Loading);
         assert_eq!(hydrated.load_state, types::ChannelCacheLoadState::Loading);
         assert_eq!(hydrated.last_refreshed_at, Some(1_700_000_000_000));
-        assert_eq!(hydrated.channels.len(), 1);
+        assert_eq!(hydrated.channels.len(), 2);
         assert!(hydrated.channels["maya"].is_followed);
         assert!(!hydrated.channels["maya"].is_joined);
         assert!(!hydrated.channels.contains_key("guest"));
+        assert!(hydrated.channels["watcher"].is_watched);
+        assert!(!hydrated.channels["watcher"].is_joined);
 
         let persisted = persisted_channel_directory(&cache);
         assert_eq!(persisted.load_state, types::ChannelCacheLoadState::Idle);
         assert_eq!(persisted.last_refreshed_at, Some(1_700_000_000_000));
-        assert_eq!(persisted.channels.len(), 1);
+        assert_eq!(persisted.channels.len(), 2);
         assert!(!persisted.channels["maya"].is_joined);
+        assert!(persisted.channels["watcher"].is_watched);
+        assert!(!persisted.channels["watcher"].is_joined);
     }
 
     #[test]

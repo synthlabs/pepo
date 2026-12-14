@@ -45,6 +45,7 @@ pub struct AppSettings {
     pub schema_version: u32,
     pub appearance: AppearanceSettings,
     pub chat: ChatSettings,
+    pub notifications: NotificationSettings,
     pub translation: TranslationSettings,
     pub emotes: EmoteSettings,
     pub channel_cache: ChannelCacheSettings,
@@ -59,6 +60,7 @@ impl AppSettings {
     pub fn normalized(mut self) -> Self {
         self.schema_version = APP_SETTINGS_SCHEMA_VERSION;
         self.chat = self.chat.normalized();
+        self.notifications = self.notifications.normalized();
         self.translation = self.translation.normalized();
         self.emotes = self.emotes.normalized();
         self.channel_cache = self.channel_cache.normalized();
@@ -68,6 +70,47 @@ impl AppSettings {
         self.network = self.network.normalized();
         self
     }
+}
+
+pub fn migrate_app_settings(mut value: serde_json::Value) -> (AppSettings, bool) {
+    let mut migrated = false;
+    if let Some(root) = value.as_object_mut() {
+        let missing_notifications = root
+            .get("notifications")
+            .is_none_or(serde_json::Value::is_null);
+        if missing_notifications {
+            if let Some(chat) = root.get("chat").and_then(serde_json::Value::as_object) {
+                let mut notifications = serde_json::Map::new();
+                let mappings = [
+                    ("desktop_mention_notifications", "desktop_enabled"),
+                    ("desktop_mention_notification_sound", "sound_enabled"),
+                    ("mention_alert_mode", "mention_alert_mode"),
+                    ("mention_match_case", "mention_match_case"),
+                    (
+                        "mention_match_whole_username",
+                        "mention_match_whole_username",
+                    ),
+                    ("mention_match_bare_username", "mention_match_bare_username"),
+                ];
+                for (legacy_key, next_key) in mappings {
+                    if let Some(legacy_value) = chat.get(legacy_key) {
+                        notifications.insert(next_key.to_owned(), legacy_value.clone());
+                        migrated = true;
+                    }
+                }
+                if migrated {
+                    root.insert(
+                        "notifications".to_owned(),
+                        serde_json::Value::Object(notifications),
+                    );
+                }
+            }
+        }
+    }
+    let settings = serde_json::from_value::<AppSettings>(value)
+        .unwrap_or_default()
+        .normalized();
+    (settings, migrated)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
@@ -435,12 +478,6 @@ pub struct ChatSettings {
     pub bold_mentions: bool,
     pub mention_autocomplete_enabled: bool,
     pub highlight_mentions: bool,
-    pub desktop_mention_notifications: bool,
-    pub desktop_mention_notification_sound: bool,
-    pub mention_alert_mode: MentionAlertMode,
-    pub mention_match_case: bool,
-    pub mention_match_whole_username: bool,
-    pub mention_match_bare_username: bool,
     pub user_card_close_on_unfocus: bool,
     pub user_card_chrome: UserCardChrome,
     pub user_card_placement: UserCardPlacement,
@@ -473,16 +510,103 @@ impl Default for ChatSettings {
             bold_mentions: true,
             mention_autocomplete_enabled: true,
             highlight_mentions: true,
-            desktop_mention_notifications: false,
-            desktop_mention_notification_sound: true,
-            mention_alert_mode: MentionAlertMode::EveryJoinedChat,
-            mention_match_case: false,
-            mention_match_whole_username: true,
-            mention_match_bare_username: true,
             user_card_close_on_unfocus: true,
             user_card_chrome: UserCardChrome::Compact,
             user_card_placement: UserCardPlacement::NearUsername,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct WentLiveChannel {
+    pub provider: String,
+    pub login: String,
+}
+
+impl Default for WentLiveChannel {
+    fn default() -> Self {
+        Self {
+            provider: "twitch".to_owned(),
+            login: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct NotificationSettings {
+    pub desktop_enabled: bool,
+    pub sound_enabled: bool,
+    pub mentions_enabled: bool,
+    pub mention_alert_mode: MentionAlertMode,
+    pub mention_match_case: bool,
+    pub mention_match_whole_username: bool,
+    pub mention_match_bare_username: bool,
+    pub went_live_enabled: bool,
+    pub went_live_channels: Vec<WentLiveChannel>,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            desktop_enabled: false,
+            sound_enabled: true,
+            mentions_enabled: true,
+            mention_alert_mode: MentionAlertMode::EveryJoinedChat,
+            mention_match_case: false,
+            mention_match_whole_username: true,
+            mention_match_bare_username: true,
+            went_live_enabled: false,
+            went_live_channels: Vec::new(),
+        }
+    }
+}
+
+impl NotificationSettings {
+    pub fn normalized(mut self) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let mut channels = Vec::with_capacity(self.went_live_channels.len());
+        for channel in self.went_live_channels {
+            let provider = channel.provider.trim().to_lowercase();
+            let provider = if provider.is_empty() {
+                "twitch".to_owned()
+            } else {
+                provider
+            };
+            let login = channel
+                .login
+                .trim()
+                .trim_start_matches(['#', '@'])
+                .trim()
+                .to_lowercase();
+            if login.is_empty() {
+                continue;
+            }
+            if seen.insert((provider.clone(), login.clone())) {
+                channels.push(WentLiveChannel { provider, login });
+            }
+        }
+        self.went_live_channels = channels;
+        self
+    }
+
+    pub fn watches_channel(&self, provider: &str, login: &str) -> bool {
+        let provider = provider.trim();
+        let login = login.trim();
+        self.went_live_channels.iter().any(|channel| {
+            channel.provider.eq_ignore_ascii_case(provider)
+                && channel.login.eq_ignore_ascii_case(login)
+        })
+    }
+
+    pub fn watched_logins_for(&self, provider: &str) -> Vec<String> {
+        let provider = provider.trim();
+        self.went_live_channels
+            .iter()
+            .filter(|channel| channel.provider.eq_ignore_ascii_case(provider))
+            .map(|channel| channel.login.clone())
+            .collect()
     }
 }
 
@@ -947,6 +1071,7 @@ pub struct ChannelStatus {
     pub is_partner: bool,
     pub is_followed: bool,
     pub is_joined: bool,
+    pub is_watched: bool,
     pub stream: Option<Stream>,
 }
 
@@ -1635,6 +1760,100 @@ mod slow_network_settings_tests {
         assert_eq!(
             serialized["tab_completion_no_match_behavior"],
             "stay_in_input"
+        );
+    }
+
+    #[test]
+    fn notification_settings_default_normalize_and_migrate_legacy_chat_fields() {
+        let defaults = NotificationSettings::default();
+        assert!(!defaults.desktop_enabled);
+        assert!(defaults.sound_enabled);
+        assert!(defaults.mentions_enabled);
+        assert_eq!(
+            defaults.mention_alert_mode,
+            MentionAlertMode::EveryJoinedChat
+        );
+        assert!(!defaults.mention_match_case);
+        assert!(defaults.mention_match_whole_username);
+        assert!(defaults.mention_match_bare_username);
+        assert!(!defaults.went_live_enabled);
+        assert!(defaults.went_live_channels.is_empty());
+
+        let normalized = NotificationSettings {
+            went_live_channels: vec![
+                WentLiveChannel {
+                    provider: " TWITCH ".into(),
+                    login: " #Maya ".into(),
+                },
+                WentLiveChannel {
+                    provider: "".into(),
+                    login: "@maya".into(),
+                },
+                WentLiveChannel {
+                    provider: "twitch".into(),
+                    login: "   ".into(),
+                },
+                WentLiveChannel {
+                    provider: "twitch".into(),
+                    login: "Luna".into(),
+                },
+            ],
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(
+            normalized.went_live_channels,
+            vec![
+                WentLiveChannel {
+                    provider: "twitch".into(),
+                    login: "maya".into(),
+                },
+                WentLiveChannel {
+                    provider: "twitch".into(),
+                    login: "luna".into(),
+                },
+            ]
+        );
+        assert!(normalized.watches_channel("twitch", "MAYA"));
+        assert!(!normalized.watches_channel("twitch", "other"));
+
+        let (migrated, changed) = migrate_app_settings(serde_json::json!({
+            "chat": {
+                "desktop_mention_notifications": true,
+                "desktop_mention_notification_sound": false,
+                "mention_alert_mode": "only_when_unfocused",
+                "mention_match_case": true,
+                "mention_match_whole_username": false,
+                "mention_match_bare_username": false
+            }
+        }));
+        assert!(changed);
+        assert!(migrated.notifications.desktop_enabled);
+        assert!(!migrated.notifications.sound_enabled);
+        assert!(migrated.notifications.mentions_enabled);
+        assert_eq!(
+            migrated.notifications.mention_alert_mode,
+            MentionAlertMode::OnlyWhenUnfocused
+        );
+        assert!(migrated.notifications.mention_match_case);
+        assert!(!migrated.notifications.mention_match_whole_username);
+        assert!(!migrated.notifications.mention_match_bare_username);
+        assert!(!migrated.notifications.went_live_enabled);
+
+        let (already_new, changed) = migrate_app_settings(serde_json::json!({
+            "chat": { "desktop_mention_notifications": true },
+            "notifications": {
+                "desktop_enabled": false,
+                "went_live_enabled": true,
+                "went_live_channels": [{ "provider": "twitch", "login": "Maya" }]
+            }
+        }));
+        assert!(!changed);
+        assert!(!already_new.notifications.desktop_enabled);
+        assert!(already_new.notifications.went_live_enabled);
+        assert_eq!(
+            already_new.notifications.watched_logins_for("twitch"),
+            vec!["maya"]
         );
     }
 }

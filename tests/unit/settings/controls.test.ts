@@ -15,22 +15,26 @@ import {
 } from '$lib/settings/controls';
 
 describe('settings controls', () => {
-	it('defaults and autosaves mention highlighting, matching, and desktop notification settings', async () => {
-		const defaults = {
-			highlight_mentions: true,
-			desktop_mention_notifications: false,
-			desktop_mention_notification_sound: true,
+	it('defaults and autosaves mention highlighting and Notifications category settings', async () => {
+		const notificationDefaults = {
+			desktop_enabled: false,
+			sound_enabled: true,
+			mentions_enabled: true,
 			mention_alert_mode: 'every_joined_chat',
 			mention_match_case: false,
 			mention_match_whole_username: true,
-			mention_match_bare_username: true
+			mention_match_bare_username: true,
+			went_live_enabled: false,
+			went_live_channels: []
 		} as const;
 		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
-		for (const field of Object.keys(defaults))
-			delete (legacy.chat as unknown as Record<string, unknown>)[field];
-		expect(normalizeAppSettings(legacy).chat).toMatchObject(defaults);
+		delete (legacy.chat as unknown as Record<string, unknown>).highlight_mentions;
+		delete (legacy as unknown as Record<string, unknown>).notifications;
+		const normalized = normalizeAppSettings(legacy);
+		expect(normalized.chat.highlight_mentions).toBe(true);
+		expect(normalized.notifications).toEqual(notificationDefaults);
 
-		let saved = normalizeAppSettings(legacy);
+		let saved = normalized;
 		const writer = new SettingsAutosave(
 			async (settings) => {
 				saved = structuredClone(settings);
@@ -40,26 +44,52 @@ describe('settings controls', () => {
 		);
 		writer.receive(saved);
 
+		const highlightControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'chat.highlight_mentions'
+		)!;
+		expect(highlightControl.category).toBe('chat');
+		expect(highlightControl.more ?? false).toBe(false);
+		expect(matchingControls(highlightControl.label)).toContain(highlightControl);
+		expect(await writer.update(controlUpdate(highlightControl, false))).toBe(true);
+		expect(saved.chat.highlight_mentions).toBe(false);
+
 		const changes = {
-			highlight_mentions: false,
-			desktop_mention_notifications: true,
-			desktop_mention_notification_sound: false,
+			desktop_enabled: true,
+			sound_enabled: false,
+			mentions_enabled: false,
+			went_live_enabled: true,
 			mention_alert_mode: 'only_when_unfocused',
 			mention_match_case: true,
 			mention_match_whole_username: false,
 			mention_match_bare_username: false
 		} as const;
+		const basicFields = new Set([
+			'desktop_enabled',
+			'sound_enabled',
+			'mentions_enabled',
+			'went_live_enabled'
+		]);
 		for (const [field, value] of Object.entries(changes)) {
-			const control = SETTINGS_CONTROLS.find((control) => control.id === `chat.${field}`)!;
+			const control = SETTINGS_CONTROLS.find((control) => control.id === `notifications.${field}`)!;
+			expect(control.category).toBe('notifications');
 			expect(matchingControls(control.label)).toContain(control);
-			expect(control.more ?? false).toBe(
-				field !== 'highlight_mentions' && field !== 'desktop_mention_notifications'
-			);
+			expect(control.more ?? false).toBe(!basicFields.has(field));
 			expect(await writer.update(controlUpdate(control, value))).toBe(true);
 		}
-		expect(saved.chat).toMatchObject(changes);
-		expect(resetSettingsPatch('chat').chat).toMatchObject(defaults);
-		expect(resetSettingsPatch('all').chat).toMatchObject(defaults);
+		expect(saved.notifications).toMatchObject(changes);
+
+		const channelListControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'notifications.went_live_channels'
+		)!;
+		expect(channelListControl).toMatchObject({
+			category: 'notifications',
+			kind: 'went-live-channels'
+		});
+		expect(matchingControls('went-live channels')).toContain(channelListControl);
+
+		expect(resetSettingsPatch('chat').chat?.highlight_mentions).toBe(true);
+		expect(resetSettingsPatch('notifications').notifications).toEqual(notificationDefaults);
+		expect(resetSettingsPatch('all').notifications).toEqual(notificationDefaults);
 	});
 
 	it('defaults, searches, resets, and persists user-card behavior settings', async () => {
@@ -284,7 +314,15 @@ describe('settings controls', () => {
 		expect(resetSettingsPatch('all')).not.toHaveProperty('layout');
 		const paths = [...new Set(SETTINGS_CONTROLS.map((control) => control.path))].sort();
 		const expected = (
-			['appearance', 'diagnostics', 'chat', 'emotes', 'translation', 'network'] as const
+			[
+				'appearance',
+				'diagnostics',
+				'chat',
+				'notifications',
+				'emotes',
+				'translation',
+				'network'
+			] as const
 		)
 			.flatMap((section) =>
 				Object.keys(DEFAULT_APP_SETTINGS[section]).map((key) => `${section}.${key}`)

@@ -4,6 +4,11 @@ import type { EditableSettingsSection, SettingsPatch, SettingsUpdate } from './a
 
 export const SETTINGS_CATEGORIES = [
 	{ id: 'chat', label: 'Chat', description: 'How messages look and behave.' },
+	{
+		id: 'notifications',
+		label: 'Notifications',
+		description: 'Desktop alerts for mentions and channels going live.'
+	},
 	{ id: 'emotes', label: 'Emotes', description: 'Emote providers, autocomplete, and display.' },
 	{
 		id: 'translation',
@@ -23,7 +28,15 @@ export interface SettingControl {
 	category: SettingsCategory;
 	label: string;
 	description: string;
-	kind: 'toggle' | 'number' | 'select' | 'theme' | 'locale' | 'provider' | 'provider-order';
+	kind:
+		| 'toggle'
+		| 'number'
+		| 'select'
+		| 'theme'
+		| 'locale'
+		| 'provider'
+		| 'provider-order'
+		| 'went-live-channels';
 	more?: boolean;
 	unit?: string;
 	max?: number;
@@ -33,6 +46,7 @@ export interface SettingControl {
 
 const U32_MAX = 4_294_967_295;
 const chatMore = { category: 'chat', more: true } as const;
+const notificationsMore = { category: 'notifications', more: true } as const;
 const emoteMore = { category: 'emotes', more: true } as const;
 const translationMore = { category: 'translation', more: true } as const;
 
@@ -112,18 +126,50 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 	{
-		id: 'chat.desktop_mention_notifications',
-		path: 'chat.desktop_mention_notifications',
-		category: 'chat',
-		label: 'Desktop mention notifications',
-		description: 'Show a desktop alert when someone mentions your Twitch username.',
+		id: 'notifications.desktop_enabled',
+		path: 'notifications.desktop_enabled',
+		category: 'notifications',
+		label: 'Desktop notifications',
+		description: 'Show desktop alerts for mentions and channels going live.',
 		kind: 'toggle'
 	},
 	{
-		...chatMore,
-		id: 'chat.mention_alert_mode',
-		path: 'chat.mention_alert_mode',
-		label: 'Show desktop alerts for',
+		id: 'notifications.sound_enabled',
+		path: 'notifications.sound_enabled',
+		category: 'notifications',
+		label: 'Desktop notification sound',
+		description: 'Play the system notification sound when a desktop alert appears.',
+		kind: 'toggle'
+	},
+	{
+		id: 'notifications.mentions_enabled',
+		path: 'notifications.mentions_enabled',
+		category: 'notifications',
+		label: 'Mention notifications',
+		description: 'Notify when someone mentions your Twitch username in chat.',
+		kind: 'toggle'
+	},
+	{
+		id: 'notifications.went_live_enabled',
+		path: 'notifications.went_live_enabled',
+		category: 'notifications',
+		label: 'Went-live notifications',
+		description: 'Notify when a channel in your went-live list goes live.',
+		kind: 'toggle'
+	},
+	{
+		id: 'notifications.went_live_channels',
+		path: 'notifications.went_live_channels',
+		category: 'notifications',
+		label: 'Went-live channels',
+		description: 'Only channels in this list trigger went-live notifications.',
+		kind: 'went-live-channels'
+	},
+	{
+		...notificationsMore,
+		id: 'notifications.mention_alert_mode',
+		path: 'notifications.mention_alert_mode',
+		label: 'Show mention alerts for',
 		description: 'Choose when mentions trigger desktop alerts.',
 		kind: 'select',
 		options: [
@@ -133,33 +179,25 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		]
 	},
 	{
-		...chatMore,
-		id: 'chat.desktop_mention_notification_sound',
-		path: 'chat.desktop_mention_notification_sound',
-		label: 'Desktop notification sound',
-		description: 'Play the system notification sound when a desktop mention alert appears.',
-		kind: 'toggle'
-	},
-	{
-		...chatMore,
-		id: 'chat.mention_match_case',
-		path: 'chat.mention_match_case',
+		...notificationsMore,
+		id: 'notifications.mention_match_case',
+		path: 'notifications.mention_match_case',
 		label: 'Match case',
 		description: 'Require the same capitalization as your Twitch login.',
 		kind: 'toggle'
 	},
 	{
-		...chatMore,
-		id: 'chat.mention_match_whole_username',
-		path: 'chat.mention_match_whole_username',
+		...notificationsMore,
+		id: 'notifications.mention_match_whole_username',
+		path: 'notifications.mention_match_whole_username',
 		label: 'Match whole username',
 		description: 'Skip matches within longer words or usernames.',
 		kind: 'toggle'
 	},
 	{
-		...chatMore,
-		id: 'chat.mention_match_bare_username',
-		path: 'chat.mention_match_bare_username',
+		...notificationsMore,
+		id: 'notifications.mention_match_bare_username',
+		path: 'notifications.mention_match_bare_username',
 		label: 'Match usernames without @',
 		description: 'Detect mentions when someone types your username without @.',
 		kind: 'toggle'
@@ -732,6 +770,7 @@ export function matchingControls(query: string): SettingControl[] {
 export function resetSettingsPatch(category: SettingsCategory | 'all'): SettingsPatch {
 	const defaults = structuredClone(DEFAULT_APP_SETTINGS);
 	if (category === 'chat') return { chat: defaults.chat };
+	if (category === 'notifications') return { notifications: defaults.notifications };
 	if (category === 'translation') return { translation: defaults.translation };
 	if (category === 'emotes') return { emotes: defaults.emotes };
 	if (category === 'app')
@@ -749,6 +788,7 @@ export function resetSettingsPatch(category: SettingsCategory | 'all'): Settings
 		appearance: defaults.appearance,
 		diagnostics: defaults.diagnostics,
 		chat: defaults.chat,
+		notifications: defaults.notifications,
 		translation: defaults.translation,
 		emotes: defaults.emotes,
 		network: defaults.network,

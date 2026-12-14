@@ -37,6 +37,7 @@ function channel(overrides: Partial<ChannelStatus> = {}): ChannelStatus {
 		is_partner: false,
 		is_followed: true,
 		is_joined: false,
+		is_watched: false,
 		stream: null,
 		...overrides
 	};

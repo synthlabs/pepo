@@ -145,11 +145,12 @@ fn runtime_token() -> twitch_oauth2::UserToken {
     )
 }
 
-async fn poll_once_with_joined(
+async fn poll_once_with_candidates(
     client: &HelixClient<'_, ScriptedClient>,
     published: &RefCell<Published>,
     settings: types::ChannelCacheSettings,
     joined: Vec<ChannelCacheCandidate>,
+    watched: &[String],
 ) -> Result<(), ChannelCacheFetchError> {
     let previous = published.borrow().cache.clone();
     complete_channel_cache_poll(
@@ -159,6 +160,7 @@ async fn poll_once_with_joined(
             settings,
             &previous,
             joined,
+            watched,
             CHANNEL_CACHE_POLL_TIMEOUT,
         ),
         |update| {
@@ -173,6 +175,15 @@ async fn poll_once_with_joined(
         },
     )
     .await
+}
+
+async fn poll_once_with_joined(
+    client: &HelixClient<'_, ScriptedClient>,
+    published: &RefCell<Published>,
+    settings: types::ChannelCacheSettings,
+    joined: Vec<ChannelCacheCandidate>,
+) -> Result<(), ChannelCacheFetchError> {
+    poll_once_with_candidates(client, published, settings, joined, &[]).await
 }
 
 async fn poll_once(
@@ -889,4 +900,87 @@ async fn diagnostics_exclude_credential_bearing_bodies_urls_and_error_chains() {
         assert_retained(&published.borrow());
         client.get_client().assert_finished();
     }
+}
+
+#[tokio::test]
+async fn watched_unfollowed_channels_resolve_and_poll_live_status() {
+    let watcher_user = serde_json::json!({
+        "data": [{
+            "id": "99",
+            "login": "watcher",
+            "display_name": "Watcher",
+            "type": "",
+            "broadcaster_type": "partner",
+            "description": "",
+            "profile_image_url": "https://example.test/watcher.png",
+            "offline_image_url": "",
+            "view_count": 0,
+            "created_at": "2026-01-01T00:00:00Z"
+        }]
+    })
+    .to_string();
+    let streams = serde_json::json!({
+        "data": [{
+            "id": "stream-99",
+            "user_id": "99",
+            "user_login": "watcher",
+            "user_name": "Watcher",
+            "game_id": "game",
+            "game_name": "Art",
+            "type": "live",
+            "title": "Watched stream",
+            "viewer_count": 12,
+            "started_at": "2026-12-13T12:00:00Z",
+            "language": "en",
+            "thumbnail_url": "https://example.test/thumb",
+            "tag_ids": [],
+            "tags": [],
+            "is_mature": false
+        }],
+        "pagination": {}
+    })
+    .to_string();
+    let client = ScriptedClient::new([
+        reply(FOLLOWED_PATH, 200, FOLLOWED),
+        reply(USERS_PATH, 200, watcher_user),
+        reply(USERS_PATH, 200, EMPTY),
+        reply(STREAMS_PATH, 200, streams),
+    ]);
+    let published = RefCell::new(Published::default());
+    let watched = vec!["maya".to_owned(), "watcher".to_owned()];
+    poll_once_with_candidates(
+        &client,
+        &published,
+        Default::default(),
+        Vec::new(),
+        &watched,
+    )
+    .await
+    .unwrap();
+
+    let published = published.borrow();
+    assert!(published.cache.channels["maya"].is_followed);
+    assert!(published.cache.channels["maya"].is_watched);
+    assert!(!published.cache.channels["maya"].is_live);
+
+    let watcher = &published.cache.channels["watcher"];
+    assert!(!watcher.is_followed);
+    assert!(!watcher.is_joined);
+    assert!(watcher.is_watched);
+    assert!(watcher.is_live);
+    assert!(watcher.is_partner);
+    assert_eq!(watcher.display_name, "Watcher");
+    assert_eq!(
+        watcher.profile_image_url,
+        "https://example.test/watcher.png"
+    );
+    assert_eq!(watcher.stream.as_ref().unwrap().title, "Watched stream");
+
+    let uris = client.get_client().uris.lock().unwrap();
+    assert!(uris[1].contains("login=watcher"));
+    assert!(uris[2].contains("id=1"));
+    assert!(uris[3].contains("user_login=maya"));
+    assert!(uris[3].contains("user_login=watcher"));
+    drop(uris);
+    client.get_client().assert_finished();
 }

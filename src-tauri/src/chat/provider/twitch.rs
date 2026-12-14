@@ -9,15 +9,15 @@ use crate::chat_send::{ChatSendDiagnostics, ChatSendError, SendAttempt};
 use crate::eventsub::{self, EventSubManager};
 use crate::network::{self, NetworkRuntime};
 use crate::token::{self, TokenManager};
-use crate::types::{self, ChatRoomInfo, ProviderChannelCache};
+use crate::types::{self, ChannelStatus, ChatRoomInfo, ProviderChannelCache};
 use crate::{
     app_settings, clear_auth_for_engine, BadgeManager, EmoteManager, SharedBadgeManager,
     SharedEmoteManager, SharedEventSubManager,
 };
 use directory::{
     handle_channel_cache_poll_error, persisted_channel_directory, poll_channel_cache,
-    run_channel_cache_poll_loop_with_wake, set_channel_cache_load_state,
-    spawn_joined_channel_cache_refresh,
+    resolve_watched_twitch_channel, run_channel_cache_poll_loop_with_wake,
+    set_channel_cache_load_state, spawn_joined_channel_cache_refresh,
 };
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -377,6 +377,19 @@ impl ChatProvider for TwitchChatProvider {
         login: &'a str,
     ) -> BoxFuture<'a, Result<ChatRoomInfo, String>> {
         Box::pin(resolve_twitch_channel(app, engine, login))
+    }
+
+    fn resolve_watched_channel<'a>(
+        &self,
+        app: &'a AppHandle,
+        engine: &'a Arc<ChatEngine>,
+        login: &'a str,
+    ) -> BoxFuture<'a, Result<ChannelStatus, String>> {
+        Box::pin(resolve_watched_twitch_channel(
+            app.clone(),
+            engine.clone(),
+            login.to_owned(),
+        ))
     }
 
     fn send_chat_message<'a>(

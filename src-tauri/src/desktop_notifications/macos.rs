@@ -2,7 +2,7 @@ use std::ffi::c_void;
 
 use tokio::sync::oneshot;
 
-use super::{MentionNotificationPermission, MentionNotificationStatus};
+use super::{DesktopNotificationPermission, DesktopNotificationStatus};
 
 type Callback = extern "C" fn(*mut c_void, i32);
 type PermissionCallback = extern "C" fn(*mut c_void, i32, bool);
@@ -51,26 +51,26 @@ extern "C" fn complete_permission(context: *mut c_void, result: i32, sound_disab
     let _ = sender.send((result, sound_disabled));
 }
 
-pub(super) async fn permission(request: bool) -> Result<MentionNotificationStatus, String> {
+pub(super) async fn permission(request: bool) -> Result<DesktopNotificationStatus, String> {
     let (sender, receiver) = oneshot::channel();
     let context = Box::into_raw(Box::new(sender)).cast();
     // The bridge retains the context until complete_permission is called.
     unsafe { pepo_macos_notifications_permission(request, context, complete_permission) };
     match receiver.await {
-        Ok((0, _)) => Ok(MentionNotificationStatus {
-            permission: MentionNotificationPermission::Blocked,
+        Ok((0, _)) => Ok(DesktopNotificationStatus {
+            permission: DesktopNotificationPermission::Blocked,
             sound_disabled: false,
         }),
-        Ok((1, _)) => Ok(MentionNotificationStatus {
-            permission: MentionNotificationPermission::PermissionNeeded,
+        Ok((1, _)) => Ok(DesktopNotificationStatus {
+            permission: DesktopNotificationPermission::PermissionNeeded,
             sound_disabled: false,
         }),
-        Ok((2, sound_disabled)) => Ok(MentionNotificationStatus {
-            permission: MentionNotificationPermission::Available,
+        Ok((2, sound_disabled)) => Ok(DesktopNotificationStatus {
+            permission: DesktopNotificationPermission::Available,
             sound_disabled,
         }),
-        Ok((3, sound_disabled)) => Ok(MentionNotificationStatus {
-            permission: MentionNotificationPermission::Quiet,
+        Ok((3, sound_disabled)) => Ok(DesktopNotificationStatus {
+            permission: DesktopNotificationPermission::Quiet,
             sound_disabled,
         }),
         _ if request => Err("Could not request macOS notification permission.".into()),

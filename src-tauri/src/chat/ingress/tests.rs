@@ -5,10 +5,10 @@ use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
 use crate::chat::timeline::ChatTimelineEntry;
 use crate::chat::{ChatFeedRequest, FeedEvent, FeedFrame, FeedScope, FEED_CAPACITY};
 use crate::emote::cache::{EmoteCache, MultiCache};
-use crate::types::MentionAlertMode;
+use crate::types::{ChatSettings, MentionAlertMode, NotificationSettings};
 
 pub(crate) struct FixtureContext {
-    pub settings: std::sync::Mutex<ChatSettings>,
+    pub settings: std::sync::Mutex<NotificationSettings>,
     pub caches: Vec<EmoteCache>,
     pub badge: Option<Badge>,
     pub recipient: Option<MentionRecipient>,
@@ -18,7 +18,7 @@ pub(crate) struct FixtureContext {
 impl Default for FixtureContext {
     fn default() -> Self {
         Self {
-            settings: std::sync::Mutex::new(ChatSettings::default()),
+            settings: std::sync::Mutex::new(NotificationSettings::default()),
             caches: Vec::new(),
             badge: None,
             recipient: None,
@@ -28,7 +28,7 @@ impl Default for FixtureContext {
 }
 
 impl IngressContext for FixtureContext {
-    fn settings(&self) -> (ChatSettings, EmoteSettings) {
+    fn settings(&self) -> (NotificationSettings, EmoteSettings) {
         (
             self.settings.lock().unwrap().clone(),
             EmoteSettings::default(),
@@ -80,8 +80,9 @@ pub(crate) fn message(id: &str, author_name: &str) -> IncomingMessage {
 #[test]
 fn identical_native_ids_are_isolated_in_history_and_live_feeds() {
     let other = ProviderId::new("fixture");
-    let engine = ChatEngine::new(ChatSettings {
-        desktop_mention_notifications: true,
+    let engine = ChatEngine::new(ChatSettings::default());
+    engine.configure_notifications(NotificationSettings {
+        desktop_enabled: true,
         mention_alert_mode: MentionAlertMode::OpenChatsOnly,
         ..Default::default()
     });
@@ -280,19 +281,19 @@ fn assert_chat_frame(frame: &FeedFrame, name: &str) {
 
 #[test]
 fn ingress_stamps_mentions_current_user_using_match_rules_and_keeps_retained_values_stable() {
-    let settings = Arc::new(std::sync::Mutex::new(ChatSettings {
-        desktop_mention_notifications: false,
+    let settings = Arc::new(std::sync::Mutex::new(NotificationSettings {
+        desktop_enabled: false,
         ..Default::default()
     }));
 
     struct SharedSettingsContext {
-        settings: Arc<std::sync::Mutex<ChatSettings>>,
+        settings: Arc<std::sync::Mutex<NotificationSettings>>,
         caches: Vec<EmoteCache>,
         recipient: MentionRecipient,
     }
 
     impl IngressContext for SharedSettingsContext {
-        fn settings(&self) -> (ChatSettings, EmoteSettings) {
+        fn settings(&self) -> (NotificationSettings, EmoteSettings) {
             (
                 self.settings.lock().unwrap().clone(),
                 EmoteSettings::default(),
@@ -331,7 +332,8 @@ fn ingress_stamps_mentions_current_user_using_match_rules_and_keeps_retained_val
         },
     );
 
-    let engine = ChatEngine::new(settings.lock().unwrap().clone());
+    let engine = ChatEngine::new(ChatSettings::default());
+    engine.configure_notifications(settings.lock().unwrap().clone());
     let channel_feed = engine.subscribe(FeedScope::Channel("room".into()));
     let user_feed = engine.subscribe(FeedScope::User {
         scope: UserHistoryScope::Channel {

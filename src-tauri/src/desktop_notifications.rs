@@ -23,6 +23,22 @@ impl DesktopNotification {
             body: body.into(),
         }
     }
+
+    pub(crate) fn went_live(display_name: &str, title: &str, game_name: &str) -> Self {
+        let title_text = title.trim();
+        let game_text = game_name.trim();
+        let body = if !title_text.is_empty() {
+            title_text.to_owned()
+        } else if !game_text.is_empty() {
+            game_text.to_owned()
+        } else {
+            "Now live on Twitch".to_owned()
+        };
+        Self {
+            title: format!("{display_name} went live"),
+            body,
+        }
+    }
 }
 
 fn example_notification(login: Option<&str>) -> DesktopNotification {
@@ -52,7 +68,7 @@ fn signed_in_login(app: &AppHandle) -> Option<String> {
         reason = "macOS permission outcomes are part of the shared IPC type"
     )
 )]
-pub(crate) enum MentionNotificationPermission {
+pub(crate) enum DesktopNotificationPermission {
     Blocked,
     PermissionNeeded,
     Available,
@@ -60,29 +76,29 @@ pub(crate) enum MentionNotificationPermission {
     Skipped,
 }
 
-impl MentionNotificationPermission {
+impl DesktopNotificationPermission {
     fn can_deliver(self) -> bool {
         matches!(self, Self::Available | Self::Quiet)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
-pub(crate) struct MentionNotificationStatus {
-    pub(crate) permission: MentionNotificationPermission,
+pub(crate) struct DesktopNotificationStatus {
+    pub(crate) permission: DesktopNotificationPermission,
     pub(crate) sound_disabled: bool,
 }
 
-impl MentionNotificationStatus {
+impl DesktopNotificationStatus {
     fn available() -> Self {
         Self {
-            permission: MentionNotificationPermission::Available,
+            permission: DesktopNotificationPermission::Available,
             sound_disabled: false,
         }
     }
 
     fn skipped() -> Self {
         Self {
-            permission: MentionNotificationPermission::Skipped,
+            permission: DesktopNotificationPermission::Skipped,
             sound_disabled: false,
         }
     }
@@ -140,23 +156,23 @@ impl DesktopNotifications {
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn mention_notification_permission(
+pub(crate) async fn desktop_notification_permission(
     app: AppHandle,
     state: State<'_, DesktopNotifications>,
     send_confirmation: bool,
-) -> Result<MentionNotificationStatus, String> {
+) -> Result<DesktopNotificationStatus, String> {
     if !send_confirmation {
         return permission(false).await;
     }
 
     let Some(attempt) = state.0.lock().unwrap().begin() else {
-        return Ok(MentionNotificationStatus::skipped());
+        return Ok(DesktopNotificationStatus::skipped());
     };
     let status = permission(true).await?;
     let submission = {
         let state = state.0.lock().unwrap();
         if !state.is_current(attempt) {
-            return Ok(MentionNotificationStatus::skipped());
+            return Ok(DesktopNotificationStatus::skipped());
         }
         status
             .can_deliver()
@@ -175,7 +191,7 @@ pub(crate) async fn mention_notification_permission(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn open_mention_notification_settings(_app: AppHandle) -> Result<(), String> {
+pub(crate) async fn open_desktop_notification_settings(_app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return macos::open_settings(&_app).await;
 
@@ -183,13 +199,13 @@ pub(crate) async fn open_mention_notification_settings(_app: AppHandle) -> Resul
     Err("The notification settings shortcut is unavailable.".into())
 }
 
-async fn permission(_request: bool) -> Result<MentionNotificationStatus, String> {
+async fn permission(_request: bool) -> Result<DesktopNotificationStatus, String> {
     #[cfg(target_os = "macos")]
     if macos::available() {
         return macos::permission(_request).await;
     }
 
-    Ok(MentionNotificationStatus::available())
+    Ok(DesktopNotificationStatus::available())
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -228,7 +244,7 @@ impl Submission {
 fn submit(
     _app: &AppHandle,
     _notification: &DesktopNotification,
-    _status: MentionNotificationStatus,
+    _status: DesktopNotificationStatus,
     _play_sound: bool,
 ) -> Result<Submission, String> {
     #[cfg(target_os = "macos")]
@@ -237,7 +253,7 @@ fn submit(
             native_result: Some(macos::send(
                 &_notification.title,
                 &_notification.body,
-                _status.permission == MentionNotificationPermission::Available,
+                _status.permission == DesktopNotificationPermission::Available,
                 _play_sound,
             )),
         });
@@ -268,7 +284,7 @@ fn submit(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn send_mention(
+pub(crate) fn send_desktop_notification(
     app: &AppHandle,
     engine: std::sync::Weak<crate::chat::ChatEngine>,
     notification: DesktopNotification,
@@ -292,7 +308,7 @@ pub(crate) fn send_mention(
         }
         .await;
         if result.is_err() {
-            tracing::warn!("could not submit desktop mention notification");
+            tracing::warn!("could not submit desktop notification");
         }
     });
 }
@@ -334,28 +350,28 @@ mod tests {
     #[test]
     fn only_permitted_deliveries_submit_a_test() {
         for sound_disabled in [false, true] {
-            assert!(MentionNotificationStatus {
-                permission: MentionNotificationPermission::Available,
+            assert!(DesktopNotificationStatus {
+                permission: DesktopNotificationPermission::Available,
                 sound_disabled,
             }
             .can_deliver());
-            assert!(MentionNotificationStatus {
-                permission: MentionNotificationPermission::Quiet,
+            assert!(DesktopNotificationStatus {
+                permission: DesktopNotificationPermission::Quiet,
                 sound_disabled,
             }
             .can_deliver());
-            assert!(!MentionNotificationStatus {
-                permission: MentionNotificationPermission::PermissionNeeded,
+            assert!(!DesktopNotificationStatus {
+                permission: DesktopNotificationPermission::PermissionNeeded,
                 sound_disabled,
             }
             .can_deliver());
-            assert!(!MentionNotificationStatus {
-                permission: MentionNotificationPermission::Blocked,
+            assert!(!DesktopNotificationStatus {
+                permission: DesktopNotificationPermission::Blocked,
                 sound_disabled,
             }
             .can_deliver());
-            assert!(!MentionNotificationStatus {
-                permission: MentionNotificationPermission::Skipped,
+            assert!(!DesktopNotificationStatus {
+                permission: DesktopNotificationPermission::Skipped,
                 sound_disabled,
             }
             .can_deliver());
@@ -390,5 +406,30 @@ mod tests {
         for login in [None, Some(""), Some("   "), Some("@"), Some("  @@@  ")] {
             assert_eq!(example_notification(login), expected);
         }
+    }
+
+    #[test]
+    fn went_live_notification_prefers_title_then_game_then_fallback() {
+        assert_eq!(
+            DesktopNotification::went_live("Maya", "  Chill stream  ", "Just Chatting"),
+            DesktopNotification {
+                title: "Maya went live".into(),
+                body: "Chill stream".into(),
+            }
+        );
+        assert_eq!(
+            DesktopNotification::went_live("Maya", "   ", "  Hollow Knight  "),
+            DesktopNotification {
+                title: "Maya went live".into(),
+                body: "Hollow Knight".into(),
+            }
+        );
+        assert_eq!(
+            DesktopNotification::went_live("Maya", "", "   "),
+            DesktopNotification {
+                title: "Maya went live".into(),
+                body: "Now live on Twitch".into(),
+            }
+        );
     }
 }

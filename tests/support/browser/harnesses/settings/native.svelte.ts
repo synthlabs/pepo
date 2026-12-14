@@ -64,7 +64,9 @@ export const native: any = (window.settingsNative = {
 	reject: false,
 	writes: [],
 	states: {},
-	errors: []
+	errors: [],
+	permissionCalls: [],
+	resolvedChannels: []
 });
 export const appErrors = {
 	capture: (...args: unknown[]) => native.errors.push(args)
@@ -105,6 +107,7 @@ export class SyncedState {
 								is_partner: false,
 								is_followed: true,
 								is_joined: false,
+								is_watched: false,
 								stream: null
 							}
 						},
@@ -113,6 +116,7 @@ export class SyncedState {
 					}
 				}
 			};
+			native.states[key] = this;
 		}
 		if (key === 'app_settings') {
 			if (!sessionStorage.getItem('settings-check-started')) {
@@ -191,6 +195,41 @@ export async function closeAllSyncedStates() {
 }
 
 export const commands = {
-	logout: async () => ({ status: 'ok' })
+	logout: async () => ({ status: 'ok' }),
+	desktopNotificationPermission: async (sendConfirmation: boolean) => {
+		native.permissionCalls.push(sendConfirmation);
+		return {
+			status: 'ok' as const,
+			data: { permission: 'available' as const, sound_disabled: false }
+		};
+	},
+	openDesktopNotificationSettings: async () => ({ status: 'ok' as const, data: null }),
+	resolveWentLiveChannel: async (provider: string, login: string) => {
+		const normalized = login.trim().toLowerCase();
+		native.resolvedChannels.push({ provider, login: normalized });
+		if (normalized === 'missing' || normalized === 'ghost') {
+			return {
+				status: 'error' as const,
+				error: `Channel "${normalized}" was not found on Twitch.`
+			};
+		}
+		const status = {
+			broadcaster_id: `id-${normalized}`,
+			login: normalized,
+			display_name: normalized[0].toUpperCase() + normalized.slice(1),
+			profile_image_url: '',
+			is_live: false,
+			is_partner: false,
+			is_followed: false,
+			is_joined: false,
+			is_watched: true,
+			stream: null
+		};
+		const cacheStore = native.states.channel_cache;
+		if (cacheStore?.obj?.providers?.[provider]?.channels) {
+			cacheStore.obj.providers[provider].channels[normalized] = status;
+		}
+		return { status: 'ok' as const, data: status };
+	}
 };
 export default { debug() {}, info() {}, error() {} };

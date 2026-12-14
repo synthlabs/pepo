@@ -240,6 +240,7 @@ export class SyncedState {
 								is_partner: false,
 								is_followed: true,
 								is_joined: true,
+								is_watched: false,
 								stream: null
 							},
 							roomb: {
@@ -251,6 +252,7 @@ export class SyncedState {
 								is_partner: false,
 								is_followed: true,
 								is_joined: true,
+								is_watched: false,
 								stream: null
 							}
 						},

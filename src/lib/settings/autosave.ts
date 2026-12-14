@@ -2,7 +2,14 @@ import type { AppSettings } from '$lib/bindings';
 import { normalizeAppSettings } from '$lib/settings';
 
 export type EditableSettingsSection =
-	'appearance' | 'diagnostics' | 'chat' | 'emotes' | 'translation' | 'network' | 'providers';
+	| 'appearance'
+	| 'diagnostics'
+	| 'chat'
+	| 'notifications'
+	| 'emotes'
+	| 'translation'
+	| 'network'
+	| 'providers';
 export type SettingsPatch = {
 	[Section in EditableSettingsSection]?: Partial<AppSettings[Section]>;
 };
@@ -27,6 +34,7 @@ export function applySettingsPatch(settings: AppSettings, patch: SettingsPatch):
 		appearance: { ...settings.appearance, ...patch.appearance },
 		diagnostics: { ...settings.diagnostics, ...patch.diagnostics },
 		chat: { ...settings.chat, ...patch.chat },
+		notifications: { ...settings.notifications, ...patch.notifications },
 		translation: { ...settings.translation, ...patch.translation },
 		network: { ...settings.network, ...patch.network },
 		providers: { ...settings.providers, ...patch.providers },

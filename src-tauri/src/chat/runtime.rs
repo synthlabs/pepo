@@ -4,7 +4,9 @@ use super::users::{UserDirectoryState, USER_DIRECTORY_KEY};
 use super::{
     ChatEngine, ChatFeedContext, ChatFeedRequest, EngineStatus, FeedFrame, FeedScope, ProviderId,
 };
-use crate::types::{ChannelCache, ChatRoomInfo, ProviderChannelCache, TimestampStyle};
+use crate::types::{
+    ChannelCache, ChatRoomInfo, NotificationSettings, ProviderChannelCache, TimestampStyle,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -119,6 +121,7 @@ impl ChatRuntime {
                 Arc::new(move |login| url_provider.user_profile_url(login)),
             );
         }
+        engine.configure_notifications(settings.notifications);
         engine.configure_translation(settings.translation);
         {
             let mut session = self.session.lock().unwrap();
@@ -271,6 +274,57 @@ impl ChatRuntime {
             }
             app.state::<StateSyncer>()
                 .update("channel_cache", session.directory.clone(), true);
+        }
+    }
+
+    pub(crate) fn sync_watched_channels(&self, app: &AppHandle, settings: &NotificationSettings) {
+        let (engine, seeds) = {
+            let mut session = self.session.lock().unwrap();
+            let Some(session) = session.as_mut() else {
+                return;
+            };
+            let mut changed = false;
+            let mut seeds: Vec<(ProviderId, String, Option<String>)> = Vec::new();
+            for (provider_name, snapshot) in &mut session.directory.providers {
+                let provider_id = session
+                    .providers
+                    .keys()
+                    .copied()
+                    .find(|id| id.as_str() == provider_name);
+                for (login, status) in &mut snapshot.channels {
+                    let watched = settings.watches_channel(provider_name, login);
+                    if status.is_watched != watched {
+                        status.is_watched = watched;
+                        changed = true;
+                        if watched {
+                            if let Some(provider_id) = provider_id {
+                                let stream_id = status
+                                    .is_live
+                                    .then(|| status.stream.as_ref().map(|stream| stream.id.clone()))
+                                    .flatten();
+                                seeds.push((provider_id, login.clone(), stream_id));
+                            }
+                        }
+                    }
+                }
+                let before = snapshot.channels.len();
+                snapshot.channels.retain(|_, status| {
+                    status.is_followed || status.is_joined || status.is_watched
+                });
+                if snapshot.channels.len() != before {
+                    changed = true;
+                }
+            }
+            if changed {
+                self.registry
+                    .save_directory(app, &session.account, &session.directory);
+                app.state::<StateSyncer>()
+                    .update("channel_cache", session.directory.clone(), true);
+            }
+            (session.engine.clone(), seeds)
+        };
+        for (provider, login, stream_id) in seeds {
+            engine.seed_went_live_channel(provider, &login, stream_id.as_deref());
         }
     }
 }

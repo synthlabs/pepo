@@ -1,4 +1,4 @@
-import type { AppearanceTheme, AppSettings, EmoteProviderId } from '$lib/bindings';
+import type { AppearanceTheme, AppSettings, EmoteProviderId, WentLiveChannel } from '$lib/bindings';
 
 const DEFAULT_LOGIN_ACTIVATION_DELAY_MS = 2200;
 const LEGACY_LOGIN_ACTIVATION_DELAY_MS = new Set([500, 1400]);
@@ -37,15 +37,20 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		bold_mentions: true,
 		mention_autocomplete_enabled: true,
 		highlight_mentions: true,
-		desktop_mention_notifications: false,
-		desktop_mention_notification_sound: true,
+		user_card_close_on_unfocus: true,
+		user_card_chrome: 'compact',
+		user_card_placement: 'near_username'
+	},
+	notifications: {
+		desktop_enabled: false,
+		sound_enabled: true,
+		mentions_enabled: true,
 		mention_alert_mode: 'every_joined_chat',
 		mention_match_case: false,
 		mention_match_whole_username: true,
 		mention_match_bare_username: true,
-		user_card_close_on_unfocus: true,
-		user_card_chrome: 'compact',
-		user_card_placement: 'near_username'
+		went_live_enabled: false,
+		went_live_channels: []
 	},
 	translation: {
 		enabled: false,
@@ -123,7 +128,35 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 	delete source.layout;
 	const appearance = source.appearance ?? DEFAULT_APP_SETTINGS.appearance;
 	const diagnostics = source.diagnostics ?? DEFAULT_APP_SETTINGS.diagnostics;
-	const chat = source.chat ?? DEFAULT_APP_SETTINGS.chat;
+	const rawChat = (source.chat ?? DEFAULT_APP_SETTINGS.chat) as AppSettings['chat'] & {
+		desktop_mention_notifications?: unknown;
+		desktop_mention_notification_sound?: unknown;
+		mention_alert_mode?: unknown;
+		mention_match_case?: unknown;
+		mention_match_whole_username?: unknown;
+		mention_match_bare_username?: unknown;
+	};
+	const chat = { ...rawChat };
+	delete chat.desktop_mention_notifications;
+	delete chat.desktop_mention_notification_sound;
+	delete chat.mention_alert_mode;
+	delete chat.mention_match_case;
+	delete chat.mention_match_whole_username;
+	delete chat.mention_match_bare_username;
+	const hasNotifications = source.notifications != null;
+	const notifications = source.notifications ?? {
+		...DEFAULT_APP_SETTINGS.notifications,
+		desktop_enabled: rawChat.desktop_mention_notifications === true,
+		sound_enabled: rawChat.desktop_mention_notification_sound !== false,
+		mention_alert_mode:
+			rawChat.mention_alert_mode === 'open_chats_only' ||
+			rawChat.mention_alert_mode === 'only_when_unfocused'
+				? rawChat.mention_alert_mode
+				: DEFAULT_APP_SETTINGS.notifications.mention_alert_mode,
+		mention_match_case: rawChat.mention_match_case === true,
+		mention_match_whole_username: rawChat.mention_match_whole_username !== false,
+		mention_match_bare_username: rawChat.mention_match_bare_username !== false
+	};
 	const translation = source.translation ?? DEFAULT_APP_SETTINGS.translation;
 	const emotes = source.emotes ?? DEFAULT_APP_SETTINGS.emotes;
 	const channelCache = source.channel_cache ?? DEFAULT_APP_SETTINGS.channel_cache;
@@ -195,16 +228,6 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					? chat.mention_autocomplete_enabled
 					: true,
 			highlight_mentions: chat.highlight_mentions !== false,
-			desktop_mention_notifications: chat.desktop_mention_notifications === true,
-			desktop_mention_notification_sound: chat.desktop_mention_notification_sound !== false,
-			mention_alert_mode:
-				chat.mention_alert_mode === 'open_chats_only' ||
-				chat.mention_alert_mode === 'only_when_unfocused'
-					? chat.mention_alert_mode
-					: 'every_joined_chat',
-			mention_match_case: chat.mention_match_case === true,
-			mention_match_whole_username: chat.mention_match_whole_username !== false,
-			mention_match_bare_username: chat.mention_match_bare_username !== false,
 			user_card_close_on_unfocus:
 				typeof chat.user_card_close_on_unfocus === 'boolean'
 					? chat.user_card_close_on_unfocus
@@ -241,6 +264,23 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			),
 			timestamp_locale:
 				(chat.timestamp_locale ?? '').trim() || DEFAULT_APP_SETTINGS.chat.timestamp_locale
+		},
+		notifications: {
+			desktop_enabled: hasNotifications
+				? notifications.desktop_enabled === true
+				: notifications.desktop_enabled === true,
+			sound_enabled: notifications.sound_enabled !== false,
+			mentions_enabled: notifications.mentions_enabled !== false,
+			mention_alert_mode:
+				notifications.mention_alert_mode === 'open_chats_only' ||
+				notifications.mention_alert_mode === 'only_when_unfocused'
+					? notifications.mention_alert_mode
+					: 'every_joined_chat',
+			mention_match_case: notifications.mention_match_case === true,
+			mention_match_whole_username: notifications.mention_match_whole_username !== false,
+			mention_match_bare_username: notifications.mention_match_bare_username !== false,
+			went_live_enabled: notifications.went_live_enabled === true,
+			went_live_channels: normalizeWentLiveChannels(notifications.went_live_channels)
 		},
 		translation: {
 			enabled: typeof translation.enabled === 'boolean' ? translation.enabled : false,
@@ -451,4 +491,31 @@ function normalizeLoginActivationDelay(value: number): number {
 
 function translationLimit(value: number, fallback: number): number {
 	return Number.isSafeInteger(value) ? Math.min(256, Math.max(1, value)) : fallback;
+}
+
+function normalizeWentLiveChannels(channels: unknown): WentLiveChannel[] {
+	if (!Array.isArray(channels)) return [];
+	const seen = new Set<string>();
+	const normalized: WentLiveChannel[] = [];
+	for (const entry of channels) {
+		if (!entry || typeof entry !== 'object') continue;
+		const candidate = entry as { provider?: unknown; login?: unknown };
+		const provider =
+			(typeof candidate.provider === 'string' ? candidate.provider.trim().toLowerCase() : '') ||
+			'twitch';
+		const login =
+			typeof candidate.login === 'string'
+				? candidate.login
+						.trim()
+						.replace(/^[#@]+/, '')
+						.trim()
+						.toLowerCase()
+				: '';
+		if (!login) continue;
+		const key = `${provider}:${login}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		normalized.push({ provider, login });
+	}
+	return normalized;
 }

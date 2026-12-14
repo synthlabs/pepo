@@ -28,17 +28,58 @@ describe('settings helpers', () => {
 		expect(normalizeAppSettings(legacy).chat.highlight_mentions).toBe(true);
 	});
 
-	it('defaults desktop notification sound on for legacy settings and preserves opt-out', () => {
-		expect(DEFAULT_APP_SETTINGS.chat.desktop_mention_notification_sound).toBe(true);
+	it('defaults notification settings, migrates legacy chat fields, and normalizes went-live channels', () => {
+		expect(DEFAULT_APP_SETTINGS.notifications).toEqual({
+			desktop_enabled: false,
+			sound_enabled: true,
+			mentions_enabled: true,
+			mention_alert_mode: 'every_joined_chat',
+			mention_match_case: false,
+			mention_match_whole_username: true,
+			mention_match_bare_username: true,
+			went_live_enabled: false,
+			went_live_channels: []
+		});
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
-		delete legacy.chat.desktop_mention_notification_sound;
-		expect(normalizeAppSettings(legacy).chat.desktop_mention_notification_sound).toBe(true);
-		for (const enabled of [true, false]) {
-			legacy.chat.desktop_mention_notification_sound = enabled;
-			expect(normalizeAppSettings(legacy).chat.desktop_mention_notification_sound).toBe(enabled);
-		}
-		legacy.chat.desktop_mention_notification_sound = 'no';
-		expect(normalizeAppSettings(legacy).chat.desktop_mention_notification_sound).toBe(true);
+		delete legacy.notifications;
+		legacy.chat.desktop_mention_notifications = true;
+		legacy.chat.desktop_mention_notification_sound = false;
+		legacy.chat.mention_alert_mode = 'only_when_unfocused';
+		legacy.chat.mention_match_case = true;
+		legacy.chat.mention_match_whole_username = false;
+		legacy.chat.mention_match_bare_username = false;
+
+		const migrated = normalizeAppSettings(legacy);
+		expect(migrated.notifications).toEqual({
+			desktop_enabled: true,
+			sound_enabled: false,
+			mentions_enabled: true,
+			mention_alert_mode: 'only_when_unfocused',
+			mention_match_case: true,
+			mention_match_whole_username: false,
+			mention_match_bare_username: false,
+			went_live_enabled: false,
+			went_live_channels: []
+		});
+		expect(migrated.chat).not.toHaveProperty('desktop_mention_notifications');
+		expect(migrated.chat).not.toHaveProperty('desktop_mention_notification_sound');
+
+		const invalidSound = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		invalidSound.notifications.sound_enabled = 'no';
+		expect(normalizeAppSettings(invalidSound).notifications.sound_enabled).toBe(true);
+
+		const channels = structuredClone(DEFAULT_APP_SETTINGS);
+		channels.notifications.went_live_enabled = true;
+		channels.notifications.went_live_channels = [
+			{ provider: ' TWITCH ', login: ' #Maya ' },
+			{ provider: '', login: '@maya' },
+			{ provider: 'twitch', login: '   ' },
+			{ provider: 'twitch', login: 'Luna' }
+		];
+		expect(normalizeAppSettings(channels).notifications.went_live_channels).toEqual([
+			{ provider: 'twitch', login: 'maya' },
+			{ provider: 'twitch', login: 'luna' }
+		]);
 	});
 
 	it('defaults system backgrounds off for legacy settings and preserves explicit choices', () => {

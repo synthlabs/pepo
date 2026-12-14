@@ -10,6 +10,7 @@ const defaultChannel = {
 	is_partner: true,
 	is_followed: true,
 	is_joined: true,
+	is_watched: false,
 	stream: null
 };
 

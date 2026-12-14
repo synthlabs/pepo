@@ -6,7 +6,7 @@ use crate::badgemanager::Badge;
 use crate::emote::cache::EmoteCacheTrait;
 use crate::message::{MessagePart, Parser};
 use crate::types::{
-    BadgeRef, ChannelMessage, ChannelMessageType, ChatRoomInfo, ChatSettings, EmoteSettings,
+    BadgeRef, ChannelMessage, ChannelMessageType, ChatRoomInfo, EmoteSettings, NotificationSettings,
 };
 use std::sync::{Arc, Weak};
 
@@ -76,7 +76,7 @@ pub(crate) enum IncomingChatEvent {
 }
 
 pub(crate) trait IngressContext: Send + Sync {
-    fn settings(&self) -> (ChatSettings, EmoteSettings);
+    fn settings(&self) -> (NotificationSettings, EmoteSettings);
     fn emote_cache(
         &self,
         room: &ChatRoomInfo,

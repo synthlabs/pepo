@@ -1,6 +1,11 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, MentionNotificationStatus } from '$lib/bindings';
+import type {
+	AppSettings,
+	ChannelCache,
+	ChannelStatus,
+	DesktopNotificationStatus
+} from '$lib/bindings';
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 
 import type { DeliveryMode, StateUpdatePayload } from 'tauri-svelte-synced-store';
@@ -10,10 +15,14 @@ const native = vi.hoisted(() => ({
 	mock: null as ReturnType<typeof createSyncedStoreMock> | null,
 	writes: [] as AppSettings[],
 	save: undefined as ((value: AppSettings, subscriberId?: string) => Promise<boolean>) | undefined,
-	mentionPermission: vi.fn<(confirm: boolean) => Promise<MentionNotificationStatus>>(),
+	desktopPermission: vi.fn<(confirm: boolean) => Promise<DesktopNotificationStatus>>(),
 	openNotificationSettings: vi.fn(),
+	resolveWentLiveChannel: vi.fn<(provider: string, login: string) => Promise<ChannelStatus>>(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		this.mock!.emitSnapshot('app_settings', value, excludeSubscriberId);
+	},
+	emitChannels(value: ChannelCache) {
+		this.mock!.emitSnapshot('channel_cache', value);
 	}
 }));
 
@@ -27,6 +36,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 			mode?: DeliveryMode;
 			channel?: MockChannel;
 			sendConfirmation?: boolean;
+			provider?: string;
+			login?: string;
 			state?: StateUpdatePayload<AppSettings>;
 		}
 	) => {
@@ -42,10 +53,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 				return helpers.commit(value);
 			};
 		}
-		if (command === 'mention_notification_permission') {
-			return native.mentionPermission(args.sendConfirmation === true);
+		if (command === 'desktop_notification_permission') {
+			return native.desktopPermission(args.sendConfirmation === true);
 		}
-		if (command === 'open_mention_notification_settings') return native.openNotificationSettings();
+		if (command === 'open_desktop_notification_settings') return native.openNotificationSettings();
+		if (command === 'resolve_went_live_channel') {
+			return native.resolveWentLiveChannel(args.provider ?? 'twitch', args.login ?? '');
+		}
 		const result = await native.mock.invoke(command, args);
 		if (result === undefined) throw new Error(`Unexpected command ${command}`);
 		return result;
@@ -105,7 +119,7 @@ async function translationPage() {
 	component = mount(SettingsPage, { target, props: { translationSession: session } });
 	confirmation = mount(TranslationConfirmation, { target, props: { session } });
 	await flushUi();
-	await click('[aria-label="Settings categories"] button:nth-child(3)');
+	await click('[data-settings-category="translation"]');
 	return { ...f, session };
 }
 async function chooseLanguage(value: string) {
@@ -122,11 +136,12 @@ beforeEach(async () => {
 		throw new Error(args.map(String).join(' '));
 	});
 	await flushUi();
-	native.mentionPermission.mockReset().mockResolvedValue({
+	native.desktopPermission.mockReset().mockResolvedValue({
 		permission: 'available',
 		sound_disabled: false
 	});
 	native.openNotificationSettings.mockReset();
+	native.resolveWentLiveChannel.mockReset();
 	native.writes = [];
 	native.save = async (value, subscriberId) => {
 		native.emit(value, subscriberId);
@@ -135,6 +150,28 @@ beforeEach(async () => {
 	const baseline = structuredClone(DEFAULT_APP_SETTINGS);
 	baseline.channel_cache.poll_interval_secs = 1000 + sequence++;
 	native.emit(baseline);
+	native.emitChannels({
+		providers: {
+			twitch: {
+				channels: {
+					maya: {
+						broadcaster_id: '1',
+						login: 'maya',
+						display_name: 'Maya',
+						profile_image_url: '',
+						is_live: true,
+						is_partner: false,
+						is_followed: true,
+						is_joined: false,
+						is_watched: false,
+						stream: null
+					}
+				},
+				load_state: 'ready',
+				last_refreshed_at: 1700000000000
+			}
+		}
+	});
 	await flushUi();
 	const target = document.createElement('div');
 	document.body.append(target);
@@ -168,38 +205,40 @@ describe('settings page', () => {
 	});
 
 	it('sends a confirmation only after each successful explicit enable', async () => {
-		const selector = '#setting-chat-desktop_mention_notifications';
+		const selector = '#setting-notifications-desktop_enabled';
 		await click('#setting-chat-show_badges');
-		expect(native.mentionPermission).not.toHaveBeenCalled();
+		expect(native.desktopPermission).not.toHaveBeenCalled();
 
+		await click('[data-settings-category="notifications"]');
 		native.save = async () => false;
 		await click(selector);
-		expect(native.mentionPermission).not.toHaveBeenCalled();
+		expect(native.desktopPermission).not.toHaveBeenCalled();
 		expect(element(selector).ariaChecked).toBe('false');
 
 		let finishSave!: (saved: boolean) => void;
 		native.save = () => new Promise((resolve) => (finishSave = resolve));
 		await click(selector);
-		expect(native.mentionPermission).not.toHaveBeenCalled();
+		expect(native.desktopPermission).not.toHaveBeenCalled();
 		finishSave(true);
 		await flushUi();
-		expect(native.mentionPermission.mock.calls).toEqual([[true]]);
+		expect(native.desktopPermission.mock.calls).toEqual([[true]]);
 
 		native.save = async () => true;
 		await click(selector);
 		await click(selector);
-		expect(native.mentionPermission.mock.calls).toEqual([[true], [true]]);
+		expect(native.desktopPermission.mock.calls).toEqual([[true], [true]]);
 	});
 
 	it('keeps the preference on and shows Notification Settings when macOS blocks alerts', async () => {
-		const selector = '#setting-chat-desktop_mention_notifications';
-		native.mentionPermission.mockResolvedValueOnce({
+		await click('[data-settings-category="notifications"]');
+		const selector = '#setting-notifications-desktop_enabled';
+		native.desktopPermission.mockResolvedValueOnce({
 			permission: 'blocked',
 			sound_disabled: false
 		});
 		await click(selector);
 		expect(element(selector).ariaChecked).toBe('true');
-		const row = element('[data-setting-row="chat.desktop_mention_notifications"]');
+		const row = element('[data-setting-row="notifications.desktop_enabled"]');
 		expect(row.textContent).toContain('Allow notifications for Pepo');
 		const openSettings = row.querySelector<HTMLButtonElement>('button:not([role="switch"])')!;
 		expect(openSettings.textContent).toContain('Open Notification Settings');
@@ -207,37 +246,36 @@ describe('settings page', () => {
 		await flushUi();
 		expect(native.openNotificationSettings).toHaveBeenCalledOnce();
 
-		native.mentionPermission.mockResolvedValueOnce({
+		native.desktopPermission.mockResolvedValueOnce({
 			permission: 'quiet',
 			sound_disabled: false
 		});
 		window.dispatchEvent(new Event('focus'));
 		await flushUi();
 		expect(row.textContent).toContain('Pepo can send to Notification Center');
-		expect(native.mentionPermission.mock.calls).toEqual([[true], [false]]);
+		expect(native.desktopPermission.mock.calls).toEqual([[true], [false]]);
 	});
 
 	it('shows a macOS sound hint when sound is disabled in OS settings and saves sound toggles quietly', async () => {
-		expect(document.querySelector('#setting-chat-desktop_mention_notification_sound')).toBeNull();
-		await click('[aria-controls="settings-more-chat"]');
-		const soundSelector = '#setting-chat-desktop_mention_notification_sound';
+		await click('[data-settings-category="notifications"]');
+		const soundSelector = '#setting-notifications-sound_enabled';
 		expect(element(soundSelector).ariaChecked).toBe('true');
 		expect(element(soundSelector).hasAttribute('disabled')).toBe(false);
 
 		// Editable while desktop notifications are off, without sending a confirmation notification.
 		await click(soundSelector);
-		expect(getNormalizedAppSettings().chat.desktop_mention_notification_sound).toBe(false);
+		expect(getNormalizedAppSettings().notifications.sound_enabled).toBe(false);
 		await click(soundSelector);
-		expect(getNormalizedAppSettings().chat.desktop_mention_notification_sound).toBe(true);
-		expect(native.mentionPermission).not.toHaveBeenCalled();
+		expect(getNormalizedAppSettings().notifications.sound_enabled).toBe(true);
+		expect(native.desktopPermission).not.toHaveBeenCalled();
 
-		native.mentionPermission.mockResolvedValue({
+		native.desktopPermission.mockResolvedValue({
 			permission: 'available',
 			sound_disabled: true
 		});
-		await click('#setting-chat-desktop_mention_notifications');
-		const desktopRow = element('[data-setting-row="chat.desktop_mention_notifications"]');
-		const soundRow = element('[data-setting-row="chat.desktop_mention_notification_sound"]');
+		await click('#setting-notifications-desktop_enabled');
+		const desktopRow = element('[data-setting-row="notifications.desktop_enabled"]');
+		const soundRow = element('[data-setting-row="notifications.sound_enabled"]');
 		expect(desktopRow.textContent).toContain('Allow notification sounds for Pepo');
 		expect(soundRow.textContent).toContain('Allow notification sounds for Pepo');
 		const openFromSound = soundRow.querySelector<HTMLButtonElement>('button:not([role="switch"])')!;
@@ -247,17 +285,17 @@ describe('settings page', () => {
 		expect(native.openNotificationSettings).toHaveBeenCalledOnce();
 
 		// Toggling sound off clears the sound hint immediately; toggling back on does not send a confirmation.
-		const callsBeforeToggle = native.mentionPermission.mock.calls.length;
+		const callsBeforeToggle = native.desktopPermission.mock.calls.length;
 		await click(soundSelector);
 		expect(desktopRow.textContent).not.toContain('Allow notification sounds for Pepo');
 		expect(soundRow.textContent).not.toContain('Allow notification sounds for Pepo');
 		await click(soundSelector);
-		const newCalls = native.mentionPermission.mock.calls.slice(callsBeforeToggle);
+		const newCalls = native.desktopPermission.mock.calls.slice(callsBeforeToggle);
 		expect(newCalls.every(([confirm]) => confirm === false)).toBe(true);
 		expect(soundRow.textContent).toContain('Allow notification sounds for Pepo');
 
 		// Quiet alerts + disabled sound combines both instructions on the desktop alerts row.
-		native.mentionPermission.mockResolvedValue({
+		native.desktopPermission.mockResolvedValue({
 			permission: 'quiet',
 			sound_disabled: true
 		});
@@ -266,7 +304,7 @@ describe('settings page', () => {
 		expect(desktopRow.textContent).toContain('Enable banners and notification sounds');
 
 		// Re-enabling sound in macOS clears the hint on focus.
-		native.mentionPermission.mockResolvedValue({
+		native.desktopPermission.mockResolvedValue({
 			permission: 'available',
 			sound_disabled: false
 		});
@@ -277,35 +315,38 @@ describe('settings page', () => {
 	});
 
 	it('shows a request error without instructions to repeat a failed permission request', async () => {
-		native.mentionPermission.mockRejectedValueOnce(
+		await click('[data-settings-category="notifications"]');
+		native.desktopPermission.mockRejectedValueOnce(
 			'Could not request macOS notification permission.'
 		);
-		native.mentionPermission.mockResolvedValue({
+		native.desktopPermission.mockResolvedValue({
 			permission: 'permission_needed',
 			sound_disabled: false
 		});
-		await click('#setting-chat-desktop_mention_notifications');
+		await click('#setting-notifications-desktop_enabled');
 		window.dispatchEvent(new Event('focus'));
 		await flushUi();
-		const row = element('[data-setting-row="chat.desktop_mention_notifications"]');
+		const row = element('[data-setting-row="notifications.desktop_enabled"]');
 		expect(row.textContent).toContain('Could not request macOS notification permission.');
 		expect(row.textContent).not.toContain('off and back on');
 	});
 
 	it('only reads permission for an existing enabled preference', async () => {
+		await click('[data-settings-category="notifications"]');
 		const incoming = structuredClone(DEFAULT_APP_SETTINGS);
-		incoming.chat.desktop_mention_notifications = true;
+		incoming.notifications.desktop_enabled = true;
 		incoming.channel_cache.poll_interval_secs = 1000 + sequence++;
 		native.emit(incoming);
 		await flushUi();
-		expect(native.mentionPermission.mock.calls).toEqual([[false]]);
+		expect(native.desktopPermission.mock.calls).toEqual([[false]]);
 		expect(native.writes).toHaveLength(0);
 	});
 
 	it('discards a late authorization result after switch-off', async () => {
-		const selector = '#setting-chat-desktop_mention_notifications';
-		let finishPermission!: (permission: MentionNotificationStatus) => void;
-		native.mentionPermission.mockImplementationOnce(
+		await click('[data-settings-category="notifications"]');
+		const selector = '#setting-notifications-desktop_enabled';
+		let finishPermission!: (permission: DesktopNotificationStatus) => void;
+		native.desktopPermission.mockImplementationOnce(
 			() => new Promise((resolve) => (finishPermission = resolve))
 		);
 		await click(selector);
@@ -314,7 +355,103 @@ describe('settings page', () => {
 		await flushUi();
 		expect(element(selector).ariaChecked).toBe('false');
 		expect(document.body.textContent).not.toContain('Open Notification Settings');
-		expect(native.mentionPermission.mock.calls).toEqual([[true]]);
+		expect(native.desktopPermission.mock.calls).toEqual([[true]]);
+	});
+
+	it('manages went-live channels with followed suggestions, Twitch lookup validation, and removal', async () => {
+		await click('[data-settings-category="notifications"]');
+		expect(element('#setting-notifications-went_live_enabled').ariaChecked).toBe('false');
+		expect(element('[data-went-live-empty]').textContent).toContain('No channels added yet');
+
+		// Picking a followed channel adds it immediately without hitting Twitch lookup.
+		const input = element<HTMLInputElement>('[data-went-live-input]');
+		input.dispatchEvent(new FocusEvent('focus'));
+		await flushUi();
+		await click('[data-went-live-suggestion="maya"]');
+		expect(native.resolveWentLiveChannel).not.toHaveBeenCalled();
+		expect(getNormalizedAppSettings().notifications.went_live_channels).toEqual([
+			{ provider: 'twitch', login: 'maya' }
+		]);
+		expect(element('[data-went-live-channel="maya"]').textContent).toContain('Maya');
+
+		// Duplicate entry shows an inline error.
+		input.value = '@MAYA';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await click('[data-went-live-add]');
+		expect(element('[data-went-live-error]').textContent).toContain(
+			'already in your went-live list'
+		);
+
+		// Invalid username syntax fails before hitting Twitch.
+		input.value = 'bad name!';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await click('[data-went-live-add]');
+		expect(element('[data-went-live-error]').textContent).toContain('valid Twitch username');
+		expect(native.resolveWentLiveChannel).not.toHaveBeenCalled();
+
+		// Nonexistent unfollowed channel surfaces the backend error.
+		native.resolveWentLiveChannel.mockRejectedValueOnce('Channel "ghost" was not found on Twitch.');
+		input.value = 'ghost';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await click('[data-went-live-add]');
+		expect(native.resolveWentLiveChannel).toHaveBeenCalledWith('twitch', 'ghost');
+		expect(element('[data-went-live-error]').textContent).toContain('not found on Twitch');
+
+		// Valid unfollowed channel resolves via Twitch and enters the list.
+		const resolved: ChannelStatus = {
+			broadcaster_id: '99',
+			login: 'watcher',
+			display_name: 'Watcher',
+			profile_image_url: '',
+			is_live: false,
+			is_partner: false,
+			is_followed: false,
+			is_joined: false,
+			is_watched: true,
+			stream: null
+		};
+		native.resolveWentLiveChannel.mockImplementationOnce(async () => {
+			native.emitChannels({
+				providers: {
+					twitch: {
+						channels: {
+							maya: {
+								broadcaster_id: '1',
+								login: 'maya',
+								display_name: 'Maya',
+								profile_image_url: '',
+								is_live: true,
+								is_partner: false,
+								is_followed: true,
+								is_joined: false,
+								is_watched: true,
+								stream: null
+							},
+							watcher: resolved
+						},
+						load_state: 'ready',
+						last_refreshed_at: 1700000000000
+					}
+				}
+			});
+			return resolved;
+		});
+		input.value = 'Watcher';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await click('[data-went-live-add]');
+		expect(getNormalizedAppSettings().notifications.went_live_channels).toEqual([
+			{ provider: 'twitch', login: 'maya' },
+			{ provider: 'twitch', login: 'watcher' }
+		]);
+		expect(element('[data-went-live-channel="watcher"]').textContent).toContain('Watcher');
+		expect(input.value).toBe('');
+
+		// Removing a channel updates settings immediately.
+		await click('[data-went-live-remove="maya"]');
+		expect(getNormalizedAppSettings().notifications.went_live_channels).toEqual([
+			{ provider: 'twitch', login: 'watcher' }
+		]);
+		expect(document.querySelector('[data-went-live-channel="maya"]')).toBeNull();
 	});
 
 	it('exposes the notice toggle in advanced Chat settings, saves opt-out, and finds it by search', async () => {
@@ -376,7 +513,7 @@ describe('settings page', () => {
 		f.finish();
 		await flushUi();
 		expect(getNormalizedAppSettings().translation.enabled).toBe(true);
-		await click('[aria-label="Settings categories"] button:nth-child(3)');
+		await click('[data-settings-category="translation"]');
 		expect(element('#setting-translation-enabled').getAttribute('aria-checked')).toBe('true');
 	});
 	it('keeps the previous target on declined consent and saves a new target only after setup succeeds', async () => {
@@ -498,7 +635,7 @@ describe('settings page', () => {
 			await vi.advanceTimersByTimeAsync(300);
 			flushSync();
 			expect(document.body.textContent).not.toContain('Preparing translation…');
-			element('[aria-label="Settings categories"] button:nth-child(3)').click();
+			element('[data-settings-category="translation"]').click();
 			flushSync();
 			await vi.advanceTimersByTimeAsync(299);
 			flushSync();
@@ -567,7 +704,7 @@ describe('settings page', () => {
 		'opens Advanced at its heading on every visit (translation session: %s)',
 		async (withSession) => {
 			const f = withSession ? await translationPage() : undefined;
-			if (!withSession) await click('[aria-label="Settings categories"] button:nth-child(3)');
+			if (!withSession) await click('[data-settings-category="translation"]');
 			for (let visit = 0; visit < 2; visit++) {
 				await click('[data-open-translation-models]');
 				expect(document.activeElement).toBe(element('#settings-category-title'));
@@ -650,17 +787,16 @@ describe('settings page', () => {
 		await session.dispose();
 	});
 	it('starts with Chat essentials and searches editable collapsed controls and choice labels', async () => {
-		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(9);
+		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(8);
 		expect(element('#setting-chat-highlight_mentions').ariaChecked).toBe('true');
-		expect(element('#setting-chat-desktop_mention_notifications').ariaChecked).toBe('false');
-		expect(document.querySelector('#setting-chat-mention_alert_mode')).toBeNull();
+		expect(document.querySelector('#setting-notifications-mention_alert_mode')).toBeNull();
 		await search('only when pepo is unfocused');
-		const alertMode = element<HTMLSelectElement>('#setting-chat-mention_alert_mode');
+		const alertMode = element<HTMLSelectElement>('#setting-notifications-mention_alert_mode');
 		expect(alertMode.value).toBe('every_joined_chat');
 		alertMode.value = 'only_when_unfocused';
 		alertMode.dispatchEvent(new Event('change', { bubbles: true }));
 		await flushUi();
-		expect(getNormalizedAppSettings().chat.mention_alert_mode).toBe('only_when_unfocused');
+		expect(getNormalizedAppSettings().notifications.mention_alert_mode).toBe('only_when_unfocused');
 		expect(document.querySelector('[data-setting-row="translation.layout"]')).toBeNull();
 		await search('connector');
 		const select = element<HTMLSelectElement>('#setting-translation-layout');
@@ -712,7 +848,7 @@ describe('settings page', () => {
 	});
 
 	it('reorders providers without re-enabling disabled entries', async () => {
-		await click('[aria-label="Settings categories"] button:nth-child(2)');
+		await click('[data-settings-category="emotes"]');
 		await click('#setting-emotes-providers-twitch');
 		await click('[aria-controls="settings-more-emotes"]');
 		await click('[aria-label="Move BTTV up"]');

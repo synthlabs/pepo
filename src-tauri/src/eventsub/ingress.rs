@@ -7,7 +7,7 @@ use crate::emote::{cache::EmoteCacheTrait, Emote};
 use crate::emotemanager::EmoteManager;
 use crate::message::{EmoteReference, MentionFragment, MessagePart};
 use crate::types::{
-    ChannelMessageType, ChatRoomInfo, ChatSettings, EmoteProviderId, EmoteSettings,
+    ChannelMessageType, ChatRoomInfo, EmoteProviderId, EmoteSettings, NotificationSettings,
 };
 use crate::{app_settings, StateSyncer};
 use twitch_api::eventsub::channel::chat::{message::MessageType, Fragment};
@@ -22,9 +22,9 @@ pub(crate) struct TwitchIngressContext {
 }
 
 impl IngressContext for TwitchIngressContext {
-    fn settings(&self) -> (ChatSettings, EmoteSettings) {
+    fn settings(&self) -> (NotificationSettings, EmoteSettings) {
         let settings = app_settings(&self.settings);
-        (settings.chat, settings.emotes)
+        (settings.notifications, settings.emotes)
     }
 
     fn emote_cache(

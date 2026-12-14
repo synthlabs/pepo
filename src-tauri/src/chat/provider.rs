@@ -1,6 +1,6 @@
 use super::{users::UserProfile, ChatEngine, ProviderId};
 use crate::chat_send::{ChatSendDiagnostics, ChatSendError};
-use crate::types::{ChannelCache, ChatRoomInfo, ProviderChannelCache};
+use crate::types::{ChannelCache, ChannelStatus, ChatRoomInfo, ProviderChannelCache};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -56,6 +56,17 @@ pub(crate) trait ChatProvider: Send + Sync {
         engine: &'a Arc<ChatEngine>,
         login: &'a str,
     ) -> BoxFuture<'a, Result<ChatRoomInfo, String>>;
+
+    fn resolve_watched_channel<'a>(
+        &self,
+        _app: &'a AppHandle,
+        _engine: &'a Arc<ChatEngine>,
+        _login: &'a str,
+    ) -> BoxFuture<'a, Result<ChannelStatus, String>> {
+        Box::pin(std::future::ready(Err(
+            "Went-live notifications are unavailable for this provider.".into(),
+        )))
+    }
 
     fn send_chat_message<'a>(
         &self,

@@ -13,13 +13,17 @@ pub mod translation;
 pub mod users;
 
 use crate::types::{
-    ChannelMessage, ChannelMessageTranslationUpdate, ChatRoomInfo, ChatSettings, TimestampStyle,
+    ChannelMessage, ChannelMessageTranslationUpdate, ChannelStatus, ChatRoomInfo, ChatSettings,
+    NotificationSettings, TimestampStyle,
 };
 use admission::{retry_delay, RoomFailure};
 pub use ingress::ProviderId;
 use ingress::{IngestOutcome, RoomRoute};
 use membership::Membership;
-use notifications::{DesktopMention, MentionNotification, SessionNotifications};
+use notifications::{
+    DesktopMention, DesktopWentLive, MentionNotification, SessionNotifications,
+    WentLiveNotification,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -236,6 +240,7 @@ pub struct EngineState {
     cursor: u64,
     next_feed: u64,
     pub settings: ChatSettings,
+    pub notification_settings: NotificationSettings,
     translations: translation::Coordinator,
     notices: HashMap<ProviderId, notices::Subscriptions>,
     notice_ids: HashMap<ProviderId, notices::RecentIds>,
@@ -411,6 +416,7 @@ impl ChatEngine {
                 cursor: 0,
                 next_feed: 0,
                 settings,
+                notification_settings: NotificationSettings::default(),
                 translations: translation::Coordinator::default(),
                 notices: HashMap::new(),
                 notice_ids: HashMap::new(),
@@ -440,6 +446,52 @@ impl ChatEngine {
     #[cfg(test)]
     pub fn mention_notifications_for(&self, provider: ProviderId) -> Vec<Arc<MentionNotification>> {
         self.state.lock().unwrap().notifications.mentions(provider)
+    }
+
+    pub fn went_live_notifications_for(
+        &self,
+        provider: ProviderId,
+    ) -> Vec<Arc<WentLiveNotification>> {
+        self.state.lock().unwrap().notifications.went_live(provider)
+    }
+
+    pub(crate) fn seed_went_live_channel(
+        &self,
+        provider: ProviderId,
+        login: &str,
+        stream_id: Option<&str>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        if !state.active {
+            return;
+        }
+        state
+            .notifications
+            .seed_channel_live(provider, login, stream_id);
+    }
+
+    pub(crate) fn observe_went_live_poll(
+        &self,
+        provider: ProviderId,
+        channels: &HashMap<String, ChannelStatus>,
+    ) -> Vec<DesktopWentLive> {
+        self.observe_went_live_poll_at(provider, channels, &jiff::Timestamp::now().to_string())
+    }
+
+    pub(crate) fn observe_went_live_poll_at(
+        &self,
+        provider: ProviderId,
+        channels: &HashMap<String, ChannelStatus>,
+        timestamp: &str,
+    ) -> Vec<DesktopWentLive> {
+        let mut state = self.state.lock().unwrap();
+        if !state.active {
+            return Vec::new();
+        }
+        let settings = state.notification_settings.clone();
+        state
+            .notifications
+            .observe_directory_poll(provider, channels, &settings, timestamp)
     }
 
     fn insert_live_message(
@@ -845,6 +897,11 @@ impl ChatEngine {
         self.wake();
     }
 
+    pub fn configure_notifications(&self, settings: NotificationSettings) {
+        let mut s = self.state.lock().unwrap();
+        s.notification_settings = settings.normalized();
+    }
+
     pub fn prepare_frame(&self, mut frame: FeedFrame) -> FeedFrame {
         let messages = match &mut frame.event {
             FeedEvent::Message { message } => std::slice::from_mut(message),
@@ -1107,8 +1164,9 @@ impl EngineState {
         use crate::types::MentionAlertMode;
 
         let mention = self.notifications.record_mention(provider, mention)?;
-        let mode = self.settings.mention_alert_mode;
-        if !self.settings.desktop_mention_notifications
+        let mode = self.notification_settings.mention_alert_mode;
+        if !self.notification_settings.desktop_enabled
+            || !self.notification_settings.mentions_enabled
             || (mode == MentionAlertMode::OpenChatsOnly
                 && !self.leases.values().any(|lease| {
                     lease.provider == provider
