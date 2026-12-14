@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { test } from '../support/browser/fixtures';
+
+const themes = [
+	{ name: 'desktop-dark', width: 1200, height: 800, open: true, theme: 'dark' },
+	{ name: 'desktop-light', width: 1200, height: 800, open: true, theme: 'light' },
+	{ name: 'narrow-dark', width: 820, height: 680, open: false, theme: 'dark' }
+] as const;
+
+const SAMPLE_NOTIFICATIONS = {
+	latest_sequence: 3,
+	last_read_sequence: 1,
+	items: [
+		{
+			kind: 'mention',
+			sequence: 1,
+			provider: 'twitch',
+			timestamp: '2026-12-13T11:55:00Z',
+			formatted_time: '11:55 AM',
+			channel_id: '1',
+			channel_login: 'maya',
+			channel_display_name: 'Maya',
+			sender_id: '10',
+			sender_login: 'olderchatter',
+			sender_name: 'OlderChatter',
+			sender_color: '#60a5fa',
+			badges: [],
+			message_id: 'm1',
+			text: 'welcome back @jerod',
+			fragments: [
+				{ Text: { index: 0, text: 'welcome back ' } },
+				{
+					Mention: {
+						index: 1,
+						text: '@jerod',
+						user_id: '2',
+						login: 'jerod',
+						display_name: 'jerod'
+					}
+				}
+			]
+		},
+		{
+			kind: 'went_live',
+			sequence: 2,
+			provider: 'twitch',
+			timestamp: '2026-12-13T12:01:00Z',
+			formatted_time: '12:01 PM',
+			channel_id: '3',
+			channel_login: 'luna',
+			channel_display_name: 'Luna',
+			profile_image_url: '',
+			stream_id: 's-luna-1',
+			title: 'Cozy late-night Hollow Knight run',
+			game_name: 'Hollow Knight',
+			started_at: '2026-12-13T12:01:00Z'
+		},
+		{
+			kind: 'mention',
+			sequence: 3,
+			provider: 'twitch',
+			timestamp: '2026-12-13T12:04:00Z',
+			formatted_time: '12:04 PM',
+			channel_id: '1',
+			channel_login: 'maya',
+			channel_display_name: 'Maya',
+			sender_id: '11',
+			sender_login: 'alex',
+			sender_name: 'Alex',
+			sender_color: '#34d399',
+			badges: [
+				{
+					set_id: 'moderator',
+					id: '1',
+					info: '',
+					badge: {
+						set_id: 'moderator',
+						id: '1',
+						image_url_1x:
+							'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18"><rect width="18" height="18" rx="3" fill="%2322c55e"/></svg>',
+						image_url_2x:
+							'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" rx="6" fill="%2322c55e"/></svg>',
+						image_url_4x:
+							'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"><rect width="72" height="72" rx="12" fill="%2322c55e"/></svg>',
+						title: 'Moderator',
+						description: 'Channel moderator'
+					}
+				}
+			],
+			message_id: 'm3',
+			text: 'hey @jerod ready for raid?',
+			fragments: [
+				{ Text: { index: 0, text: 'hey ' } },
+				{
+					Mention: {
+						index: 1,
+						text: '@jerod',
+						user_id: '2',
+						login: 'jerod',
+						display_name: 'jerod'
+					}
+				},
+				{ Text: { index: 2, text: ' ready for raid? ' } },
+				{
+					Emote: {
+						index: 3,
+						emote: {
+							id: 'e-wave',
+							name: 'peepoHey',
+							tier: '',
+							emote_type: '',
+							emote_set_id: '',
+							format: ['static'],
+							scale: ['1.0'],
+							theme_mode: ['dark'],
+							url: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10" fill="%236d28d9"/></svg>',
+							provider: '7TV',
+							scope: 'Channel'
+						}
+					}
+				}
+			]
+		}
+	]
+};
+
+for (const scenario of themes) {
+	test(`notifications morph overlay, badges, rich rows, read-on-close, and settings jump (${scenario.name})`, async ({
+		app
+	}) => {
+		const { cdp, evaluate, waitFor } = app;
+		const send = cdp as (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+
+		const pressKey = async (key: string, code = key) => {
+			const virtualKeyCode = { Enter: 13, Escape: 27 }[code];
+			for (const type of ['keyDown', 'keyUp']) {
+				await send('Input.dispatchKeyEvent', {
+					type,
+					key,
+					code,
+					text: type === 'keyDown' && code === 'Enter' ? '\r' : undefined,
+					windowsVirtualKeyCode: virtualKeyCode,
+					nativeVirtualKeyCode: virtualKeyCode
+				});
+			}
+		};
+
+		const openAccountMenu = async () => {
+			await evaluate(
+				`document.querySelector('[data-sidebar="footer"] [data-account-menu-trigger]').focus()`
+			);
+			await pressKey('Enter');
+			await waitFor(`!!document.querySelector('[data-account-menu-notifications]')`);
+			await app.waitForAnimations('[role="menu"]');
+		};
+
+		const openNotifications = async () => {
+			await openAccountMenu();
+			await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+			await waitFor(
+				`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+			);
+		};
+
+		await app.viewport(scenario.width, scenario.height);
+		const params = new URLSearchParams({
+			harness: 'settings',
+			open: String(scenario.open),
+			theme: scenario.theme
+		});
+		await app.page.goto(`/app?${params}`, { waitUntil: 'domcontentloaded' });
+		await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+		// Push 2 unread + 1 read session notifications (total 3, unread 2).
+		await evaluate(
+			`window.settingsNative.setNotifications(${JSON.stringify(SAMPLE_NOTIFICATIONS)})`
+		);
+		await waitFor(
+			`document.querySelector('[data-notifications-unread-badge]')?.textContent?.trim() === '2'`
+		);
+
+		// Verify top-right cutout badge sits on the right side of the avatar.
+		const badgeGeometry = await evaluate<{ badgeRightSide: boolean; label: string }>(`(() => {
+			const badge = document.querySelector('[data-notifications-unread-badge]');
+			const avatar = badge.parentElement.getBoundingClientRect();
+			const rect = badge.getBoundingClientRect();
+			return {
+				badgeRightSide: rect.left + rect.width / 2 >= avatar.left + avatar.width / 2,
+				label: badge.textContent.trim()
+			};
+		})()`);
+		assert.equal(badgeGeometry.badgeRightSide, true);
+		assert.equal(badgeGeometry.label, '2');
+
+		// Open menu and check matching count pill on Notifications item.
+		await openAccountMenu();
+		const menuBadge = await evaluate<string>(
+			`document.querySelector('[data-notifications-menu-badge]')?.textContent?.trim() ?? ''`
+		);
+		assert.equal(menuBadge, '2');
+
+		// Open Notifications overlay and verify compact bottom-left anchored geometry + transparent scrim.
+		await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+
+		const overlayMetrics = await evaluate<{
+			width: number;
+			height: number;
+			contentWidth: number;
+			contentHeight: number;
+			bottomGap: number;
+			leftGap: number;
+			scrimMode: string;
+			scrimBg: string;
+		}>(`(() => {
+			const area = document.querySelector('[data-app-content-area]').getBoundingClientRect();
+			const card = document.querySelector('[data-content-overlay]').getBoundingClientRect();
+			const scrim = document.querySelector('[data-content-overlay-scrim]');
+			return {
+				width: Math.round(card.width),
+				height: Math.round(card.height),
+				contentWidth: Math.round(area.width),
+				contentHeight: Math.round(area.height),
+				bottomGap: Math.round(area.bottom - card.bottom),
+				leftGap: Math.round(card.left - area.left),
+				scrimMode: scrim.dataset.overlayScrim ?? '',
+				scrimBg: getComputedStyle(scrim).backgroundColor
+			};
+		})()`);
+		assert.equal(overlayMetrics.scrimMode, 'transparent');
+		assert.equal(overlayMetrics.scrimBg, 'rgba(0, 0, 0, 0)');
+		assert.equal(overlayMetrics.width <= 378 && overlayMetrics.width >= 300, true);
+		assert.equal(overlayMetrics.width < overlayMetrics.contentWidth - 80, true);
+		assert.equal(overlayMetrics.bottomGap <= 16, true);
+		assert.equal(overlayMetrics.leftGap <= 16, true);
+
+		// Verify newest-first order, 2 unread highlighted rows, and 1 read row.
+		const rowState = await evaluate<Array<{ seq: string; kind: string; unread: boolean }>>(`
+			Array.from(document.querySelectorAll('[data-notification-row]')).map((el) => ({
+				seq: el.dataset.notificationSequence,
+				kind: el.dataset.notificationRow,
+				unread: el.dataset.notificationUnread === 'true'
+			}))
+		`);
+		assert.deepEqual(rowState, [
+			{ seq: '3', kind: 'mention', unread: true },
+			{ seq: '2', kind: 'went_live', unread: true },
+			{ seq: '1', kind: 'mention', unread: false }
+		]);
+
+		// Rich mention rendering: clicking author opens user card without closing Notifications.
+		await evaluate(
+			`document.querySelector('[data-notification-sequence="3"] [data-chat-username="author"]').click()`
+		);
+		await waitFor(`window.settingsNative.userCardOpens.length === 1`);
+		const stillOpenAfterUserCard = await evaluate<boolean>(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+		assert.equal(stillOpenAfterUserCard, true);
+
+		// Type filters narrow cleanly.
+		await evaluate(`document.querySelector('[data-notifications-filter="went_live"]').click()`);
+		await waitFor(`document.querySelectorAll('[data-notification-row]').length === 1`);
+		await evaluate(`document.querySelector('[data-notifications-filter="mentions"]').click()`);
+		await waitFor(`document.querySelectorAll('[data-notification-row]').length === 2`);
+		await evaluate(`document.querySelector('[data-notifications-filter="all"]').click()`);
+		await waitFor(`document.querySelectorAll('[data-notification-row]').length === 3`);
+
+		// Closing via transparent click-away marks read and clears avatar badge.
+		await evaluate(`document.querySelector('[data-content-overlay-scrim]').click()`);
+		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+		await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+
+		// Reopening shows previously unread items as read.
+		await openNotifications();
+		const unreadAfterReopen = await evaluate<number>(
+			`document.querySelectorAll('[data-notification-unread="true"]').length`
+		);
+		assert.equal(unreadAfterReopen, 0);
+
+		// Clicking Settings shortcut in header morphs directly into Settings -> Notifications.
+		await evaluate(`document.querySelector('[data-notifications-settings]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+		);
+		const settingsNotificationsActive = await evaluate<string | null>(
+			`document.querySelector('[data-settings-category="notifications"]')?.getAttribute('aria-current') ?? null`
+		);
+		assert.equal(settingsNotificationsActive, 'page');
+
+		// Close Settings via Escape, reopen Notifications, click a row to jump to channel, and verify Clear all.
+		await pressKey('Escape');
+		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+
+		await openNotifications();
+		await evaluate(`document.querySelector('[data-notification-sequence="2"]').click()`);
+		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+		const navigatedPath = await evaluate<string>(`location.pathname`);
+		assert.equal(navigatedPath, '/app/chat/twitch/luna');
+
+		// Verify 9+ avatar cap and 99+ menu cap + Clear all.
+		const manyItems = Array.from({ length: 105 }, (_, i) => ({
+			...SAMPLE_NOTIFICATIONS.items[1],
+			sequence: i + 10,
+			stream_id: `s-bulk-${i}`
+		}));
+		await evaluate(
+			`window.settingsNative.setNotifications(${JSON.stringify({
+				latest_sequence: 114,
+				last_read_sequence: 9,
+				items: manyItems
+			})})`
+		);
+		await waitFor(
+			`document.querySelector('[data-notifications-unread-badge]')?.textContent?.trim() === '9+'`
+		);
+		await openAccountMenu();
+		const bulkMenuBadge = await evaluate<string>(
+			`document.querySelector('[data-notifications-menu-badge]')?.textContent?.trim() ?? ''`
+		);
+		assert.equal(bulkMenuBadge, '99+');
+		await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+		await evaluate(`document.querySelector('[data-notifications-clear]').click()`);
+		await waitFor(`!!document.querySelector('[data-notifications-empty="all"]')`);
+		await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+	});
+}

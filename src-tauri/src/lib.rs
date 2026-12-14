@@ -217,6 +217,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<chat::users::UserState>()
         .typ::<chat::users::ProviderUserDirectoryState>()
         .typ::<chat::users::UserDirectoryState>()
+        .typ::<chat::notifications::SessionMentionNotification>()
+        .typ::<chat::notifications::SessionWentLiveNotification>()
+        .typ::<chat::notifications::SessionNotification>()
+        .typ::<chat::notifications::SessionNotificationsState>()
         .commands(collect_commands![
             subscribe_chat,
             subscribe_user_history,
@@ -236,6 +240,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             update_state,
             desktop_notifications::desktop_notification_permission,
             desktop_notifications::open_desktop_notification_settings,
+            mark_session_notifications_read,
+            clear_session_notifications,
             resolve_went_live_channel,
             search_emotes,
             chat::runtime::search_mention_users,
@@ -252,6 +258,23 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             relaunch_after_update,
         ])
         .events(tauri_specta::collect_events![])
+}
+
+#[tauri::command]
+#[specta::specta]
+fn mark_session_notifications_read(
+    up_to_sequence: u64,
+    runtime: State<'_, ChatRuntime>,
+) -> Result<(), String> {
+    runtime.mark_session_notifications_read(up_to_sequence);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+fn clear_session_notifications(runtime: State<'_, ChatRuntime>) -> Result<(), String> {
+    runtime.clear_session_notifications();
+    Ok(())
 }
 
 #[tauri::command]
@@ -899,6 +922,10 @@ pub fn run() {
             state_syncer.set(
                 chat::users::USER_DIRECTORY_KEY,
                 chat::users::UserDirectoryState::default(),
+            );
+            state_syncer.set(
+                chat::notifications::SESSION_NOTIFICATIONS_KEY,
+                chat::notifications::SessionNotificationsState::default(),
             );
             let settings = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
             app.manage(DesktopNotifications::new(

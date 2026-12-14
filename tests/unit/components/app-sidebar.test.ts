@@ -57,6 +57,15 @@ vi.mock('$lib/stores/channel-cache.svelte', async () => {
 	storeHarness.cache = cache;
 	return { channelCache: cache };
 });
+vi.mock('$lib/stores/notifications.svelte', () => ({
+	sessionNotifications: {
+		ready: true,
+		obj: { latest_sequence: 0, last_read_sequence: 0, items: [] }
+	},
+	countUnreadNotifications: () => 0,
+	formatAvatarUnreadBadge: () => null,
+	formatMenuUnreadBadge: () => null
+}));
 
 import AppSidebarFixture from '../../support/unit/fixtures/app-sidebar.svelte';
 

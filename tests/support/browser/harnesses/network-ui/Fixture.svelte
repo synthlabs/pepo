@@ -156,6 +156,12 @@
 				'Startup burst did not produce one avatar indicator'
 			);
 			const dot = document.querySelector<HTMLElement>('[data-network-avatar-status]')!;
+			const dotRect = dot.getBoundingClientRect();
+			const avatarRect = dot.parentElement!.getBoundingClientRect();
+			check(
+				dotRect.left + dotRect.width / 2 <= avatarRect.left + avatarRect.width / 2,
+				'Network status dot should sit on the top-left side of the avatar'
+			);
 			check(
 				contrast(rgb(getComputedStyle(dot).backgroundColor), backdrop(dot.parentElement)) >= 3,
 				'Avatar indicator has insufficient contrast'

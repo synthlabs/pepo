@@ -22,7 +22,7 @@ use ingress::{IngestOutcome, RoomRoute};
 use membership::Membership;
 use notifications::{
     DesktopMention, DesktopWentLive, MentionNotification, SessionNotifications,
-    WentLiveNotification,
+    SessionNotificationsState, WentLiveNotification,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -250,6 +250,7 @@ pub struct EngineState {
 }
 
 pub type UserDirectoryPublisher = Arc<dyn Fn(users::UserDirectoryState) + Send + Sync>;
+pub type SessionNotificationsPublisher = Arc<dyn Fn(SessionNotificationsState) + Send + Sync>;
 
 pub struct ChatEngine {
     pub state: Mutex<EngineState>,
@@ -259,6 +260,8 @@ pub struct ChatEngine {
     users_dirty: AtomicBool,
     users_changed: watch::Sender<u64>,
     user_publish_lock: Mutex<()>,
+    notification_publisher: Option<SessionNotificationsPublisher>,
+    notification_publish_lock: Mutex<()>,
 }
 
 impl ChatEngine {
@@ -402,6 +405,14 @@ impl ChatEngine {
         settings: ChatSettings,
         user_publisher: Option<UserDirectoryPublisher>,
     ) -> Arc<Self> {
+        Self::with_publishers(settings, user_publisher, None)
+    }
+
+    pub fn with_publishers(
+        settings: ChatSettings,
+        user_publisher: Option<UserDirectoryPublisher>,
+        notification_publisher: Option<SessionNotificationsPublisher>,
+    ) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         let (users_changed, _) = watch::channel(0);
         Arc::new(Self {
@@ -429,7 +440,48 @@ impl ChatEngine {
             users_dirty: AtomicBool::new(false),
             users_changed,
             user_publish_lock: Mutex::new(()),
+            notification_publisher,
+            notification_publish_lock: Mutex::new(()),
         })
+    }
+
+    fn publish_notifications(&self) {
+        let Some(publisher) = &self.notification_publisher else {
+            return;
+        };
+        let _publish = self.notification_publish_lock.lock().unwrap();
+        let snapshot = {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state.notifications.snapshot()
+        };
+        publisher(snapshot);
+    }
+
+    pub fn session_notifications_snapshot(&self) -> SessionNotificationsState {
+        self.state.lock().unwrap().notifications.snapshot()
+    }
+
+    pub fn mark_notifications_read(&self, up_to_sequence: u64) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            state.active && state.notifications.mark_read(up_to_sequence)
+        };
+        if changed {
+            self.publish_notifications();
+        }
+    }
+
+    pub fn clear_notifications(&self) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            state.active && state.notifications.clear()
+        };
+        if changed {
+            self.publish_notifications();
+        }
     }
     pub fn wake(&self) {
         self.changed
@@ -484,33 +536,53 @@ impl ChatEngine {
         channels: &HashMap<String, ChannelStatus>,
         timestamp: &str,
     ) -> Vec<DesktopWentLive> {
-        let mut state = self.state.lock().unwrap();
-        if !state.active {
-            return Vec::new();
+        let formatted_time = self.timestamps.current().label(timestamp);
+        let (recorded, alerts) = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return Vec::new();
+            }
+            let settings = state.notification_settings.clone();
+            state.notifications.observe_directory_poll(
+                provider,
+                channels,
+                &settings,
+                timestamp,
+                &formatted_time,
+            )
+        };
+        if recorded {
+            self.publish_notifications();
         }
-        let settings = state.notification_settings.clone();
-        state
-            .notifications
-            .observe_directory_poll(provider, channels, &settings, timestamp)
+        alerts
     }
 
     fn insert_live_message(
         &self,
         provider: ProviderId,
         message: ChannelMessage,
-        mention: Option<MentionNotification>,
+        mut mention: Option<MentionNotification>,
     ) -> IngestOutcome {
         let mut entry = ChatTimelineEntry::Chat(message);
         self.timestamps.current().label_entry(&mut entry);
+        if let (Some(mention), ChatTimelineEntry::Chat(chat)) = (&mut mention, &entry) {
+            mention.formatted_time = chat.formatted_time.clone();
+        }
         let mut state = self.state.lock().unwrap();
         let (inserted, users_changed) = state.insert_entry(provider, entry);
         if !inserted {
             return IngestOutcome::Rejected;
         }
-        let desktop_mention = mention.and_then(|mention| state.record_mention(provider, mention));
+        let (mention_recorded, desktop_mention) = match mention {
+            Some(mention) => state.record_mention(provider, mention),
+            None => (false, None),
+        };
         drop(state);
         if users_changed {
             self.mark_users_dirty();
+        }
+        if mention_recorded {
+            self.publish_notifications();
         }
         self.wake();
         IngestOutcome::Accepted(desktop_mention)
@@ -892,6 +964,16 @@ impl ChatEngine {
         s.refresh_notice_rosters();
         drop(s);
         if let Some(formatter) = formatter {
+            let relabeled = {
+                let mut state = self.state.lock().unwrap();
+                state.active
+                    && state
+                        .notifications
+                        .relabel_timestamps(|ts| formatter.label(ts))
+            };
+            if relabeled {
+                self.publish_notifications();
+            }
             self.refresh_timestamp_labels(formatter);
         }
         self.wake();
@@ -1065,6 +1147,7 @@ impl ChatEngine {
     }
     pub fn shutdown(&self) {
         let _publish = self.user_publish_lock.lock().unwrap();
+        let _notify_publish = self.notification_publish_lock.lock().unwrap();
         let mut s = self.state.lock().unwrap();
         s.active = false;
         s.translations.shutdown();
@@ -1080,6 +1163,9 @@ impl ChatEngine {
         self.users_dirty.store(false, Ordering::Release);
         if let Some(publisher) = &self.user_publisher {
             publisher(users::UserDirectoryState::default());
+        }
+        if let Some(publisher) = &self.notification_publisher {
+            publisher(SessionNotificationsState::default());
         }
         self.users_changed
             .send_modify(|value| *value = value.wrapping_add(1));
@@ -1160,10 +1246,12 @@ impl EngineState {
         &mut self,
         provider: ProviderId,
         mention: MentionNotification,
-    ) -> Option<DesktopMention> {
+    ) -> (bool, Option<DesktopMention>) {
         use crate::types::MentionAlertMode;
 
-        let mention = self.notifications.record_mention(provider, mention)?;
+        let Some(mention) = self.notifications.record_mention(provider, mention) else {
+            return (false, None);
+        };
         let mode = self.notification_settings.mention_alert_mode;
         if !self.notification_settings.desktop_enabled
             || !self.notification_settings.mentions_enabled
@@ -1173,12 +1261,15 @@ impl EngineState {
                         && matches!(&lease.kind, LeaseKind::Room(login) if login == &mention.channel_login)
                 }))
         {
-            return None;
+            return (true, None);
         }
-        Some(DesktopMention {
-            mention,
-            only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
-        })
+        (
+            true,
+            Some(DesktopMention {
+                mention,
+                only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
+            }),
+        )
     }
 
     fn apply_translation(&mut self, room: &RoomRoute, update: ChannelMessageTranslationUpdate) {

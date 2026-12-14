@@ -12,6 +12,8 @@ const native = vi.hoisted(() => ({
 	}
 }));
 
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 vi.mock('@tauri-apps/api/core', () => ({
 	Channel: MockChannel,
 	invoke: async (
@@ -31,6 +33,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 		}
 		if (command === 'desktop_notification_permission') {
 			return { permission: 'available', sound_disabled: false } satisfies DesktopNotificationStatus;
+		}
+		if (
+			command === 'mark_session_notifications_read' ||
+			command === 'clear_session_notifications'
+		) {
+			return null;
 		}
 		const result = await native.mock.invoke(command, args);
 		if (result === undefined) throw new Error(`Unexpected command ${command}`);
@@ -658,6 +666,72 @@ describe('AppContentOverlay', () => {
 
 			expect(controller.phase).toBe('open');
 			expect(document.querySelector('[data-overlay-skeleton]')).toBeNull();
+		} finally {
+			HTMLElement.prototype.animate = origProtoAnimate;
+			HTMLElement.prototype.getBoundingClientRect = origProtoRect;
+		}
+	});
+
+	it('renders notifications as a compact transparent-scrim panel with skeleton and morphs into Settings notifications', async () => {
+		const container = document.createElement('div');
+		document.body.append(container);
+
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(AppContentOverlay, { target: container, props: { controller } });
+		await flushUi();
+
+		const resolvers: (() => void)[] = [];
+		const origProtoAnimate = HTMLElement.prototype.animate;
+		const origProtoRect = HTMLElement.prototype.getBoundingClientRect;
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			if (this.hasAttribute('data-content-overlay')) {
+				return new DOMRect(268, 240, 376, 544);
+			}
+			return origProtoRect.call(this);
+		};
+		HTMLElement.prototype.animate = function () {
+			let resolve!: () => void;
+			const finished = new Promise<void>((r) => (resolve = r));
+			resolvers.push(resolve);
+			return { finished, cancel: resolve } as unknown as Animation;
+		};
+
+		try {
+			controller.open('notifications', {
+				sourceRect: { left: 266, top: 440, width: 272, height: 320 }
+			});
+			await flushUi();
+
+			expect(controller.phase).toBe('opening');
+			const dialog = document.querySelector<HTMLElement>('[data-content-overlay]')!;
+			const scrim = document.querySelector<HTMLElement>('[data-content-overlay-scrim]')!;
+			expect(dialog.dataset.overlayPanel).toBe('notifications');
+			expect(dialog.dataset.overlaySize).toBe('compact');
+			expect(scrim.dataset.overlayScrim).toBe('transparent');
+			expect(document.querySelector('[data-notifications-skeleton]')).not.toBeNull();
+
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			expect(controller.phase).toBe('open');
+			expect(document.querySelector('[data-notifications-panel]')).not.toBeNull();
+
+			// Clicking the header settings shortcut morphs directly into Settings -> Notifications.
+			document.querySelector<HTMLButtonElement>('[data-notifications-settings]')!.click();
+			await flushUi();
+
+			expect(controller.panel).toBe('settings');
+			expect(controller.settingsCategory).toBe('notifications');
+			expect(controller.sourceRect).toEqual({ left: 268, top: 240, width: 376, height: 544 });
+
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			expect(controller.phase).toBe('open');
+			const activeCategory = document.querySelector<HTMLElement>(
+				'[data-settings-category="notifications"]'
+			);
+			expect(activeCategory?.getAttribute('aria-current')).toBe('page');
 		} finally {
 			HTMLElement.prototype.animate = origProtoAnimate;
 			HTMLElement.prototype.getBoundingClientRect = origProtoRect;

@@ -4,36 +4,56 @@ use std::sync::Arc;
 
 use linkify::LinkFinder;
 
+use serde::{Deserialize, Serialize};
+
 #[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
 use super::ChatEngine;
 use super::ProviderId;
 use crate::desktop_notifications::DesktopNotification;
-use crate::types::{ChannelMessage, ChannelStatus, NotificationSettings};
+use crate::message::Fragment;
+use crate::types::{BadgeRef, ChannelMessage, ChannelStatus, NotificationSettings};
+
+pub const SESSION_NOTIFICATIONS_KEY: &str = "session_notifications";
 
 /// A snapshot of the message that triggered a mention in the current session.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MentionNotification {
     pub timestamp: String,
+    pub formatted_time: String,
     pub channel_id: String,
     pub channel_login: String,
+    pub channel_display_name: String,
     pub sender_id: String,
     pub sender_login: String,
     pub sender_name: String,
+    pub sender_color: String,
+    pub badges: Vec<BadgeRef>,
     pub message_id: String,
     pub text: String,
+    pub fragments: Vec<Fragment>,
 }
 
 impl From<&ChannelMessage> for MentionNotification {
     fn from(message: &ChannelMessage) -> Self {
+        let channel_display_name = if message.broadcaster_user_name.trim().is_empty() {
+            message.broadcaster_user_login.clone()
+        } else {
+            message.broadcaster_user_name.clone()
+        };
         Self {
             timestamp: message.ts.clone(),
+            formatted_time: message.formatted_time.clone(),
             channel_id: message.broadcaster_user_id.clone(),
             channel_login: message.broadcaster_user_login.clone(),
+            channel_display_name,
             sender_id: message.chatter_user_id.clone(),
             sender_login: message.chatter_user_login.clone(),
             sender_name: message.chatter_user_name.clone(),
+            sender_color: message.color.clone(),
+            badges: message.badges.clone(),
             message_id: message.message_id.clone(),
             text: message.text.clone(),
+            fragments: message.fragments.clone(),
         }
     }
 }
@@ -42,17 +62,71 @@ impl From<&ChannelMessage> for MentionNotification {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WentLiveNotification {
     pub timestamp: String,
+    pub formatted_time: String,
     pub channel_id: String,
     pub channel_login: String,
     pub channel_display_name: String,
+    pub profile_image_url: String,
     pub stream_id: String,
     pub title: String,
     pub game_name: String,
     pub started_at: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SessionMentionNotification {
+    pub sequence: u64,
+    pub provider: String,
+    pub timestamp: String,
+    pub formatted_time: String,
+    pub channel_id: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub sender_id: String,
+    pub sender_login: String,
+    pub sender_name: String,
+    pub sender_color: String,
+    pub badges: Vec<BadgeRef>,
+    pub message_id: String,
+    pub text: String,
+    pub fragments: Vec<Fragment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SessionWentLiveNotification {
+    pub sequence: u64,
+    pub provider: String,
+    pub timestamp: String,
+    pub formatted_time: String,
+    pub channel_id: String,
+    pub channel_login: String,
+    pub channel_display_name: String,
+    pub profile_image_url: String,
+    pub stream_id: String,
+    pub title: String,
+    pub game_name: String,
+    pub started_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionNotification {
+    Mention(SessionMentionNotification),
+    WentLive(SessionWentLiveNotification),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SessionNotificationsState {
+    pub latest_sequence: u64,
+    pub last_read_sequence: u64,
+    pub items: Vec<SessionNotification>,
+}
+
 #[derive(Default)]
 pub(super) struct SessionNotifications {
+    next_sequence: u64,
+    last_read_sequence: u64,
+    items: Vec<SessionNotification>,
     seen_mentions: HashSet<(ProviderId, String, String)>,
     mentions: HashMap<ProviderId, Vec<Arc<MentionNotification>>>,
     went_live_baselined: HashMap<ProviderId, bool>,
@@ -62,6 +136,11 @@ pub(super) struct SessionNotifications {
 }
 
 impl SessionNotifications {
+    fn next_sequence(&mut self) -> u64 {
+        self.next_sequence += 1;
+        self.next_sequence
+    }
+
     pub(super) fn record_mention(
         &mut self,
         provider: ProviderId,
@@ -75,6 +154,25 @@ impl SessionNotifications {
         if !self.seen_mentions.insert(key) {
             return None;
         }
+        let sequence = self.next_sequence();
+        self.items
+            .push(SessionNotification::Mention(SessionMentionNotification {
+                sequence,
+                provider: provider.as_str().to_owned(),
+                timestamp: mention.timestamp.clone(),
+                formatted_time: mention.formatted_time.clone(),
+                channel_id: mention.channel_id.clone(),
+                channel_login: mention.channel_login.clone(),
+                channel_display_name: mention.channel_display_name.clone(),
+                sender_id: mention.sender_id.clone(),
+                sender_login: mention.sender_login.clone(),
+                sender_name: mention.sender_name.clone(),
+                sender_color: mention.sender_color.clone(),
+                badges: mention.badges.clone(),
+                message_id: mention.message_id.clone(),
+                text: mention.text.clone(),
+                fragments: mention.fragments.clone(),
+            }));
         let mention = Arc::new(mention);
         self.mentions
             .entry(provider)
@@ -110,7 +208,8 @@ impl SessionNotifications {
         channels: &HashMap<String, ChannelStatus>,
         settings: &NotificationSettings,
         timestamp: &str,
-    ) -> Vec<DesktopWentLive> {
+        formatted_time: &str,
+    ) -> (bool, Vec<DesktopWentLive>) {
         let baselined = self.went_live_baselined.entry(provider).or_insert(false);
         let last_stream = self.went_live_last_stream.entry(provider).or_default();
 
@@ -130,13 +229,15 @@ impl SessionNotifications {
                 last_stream.insert(normalized, stream_id);
             }
             *baselined = true;
-            return Vec::new();
+            return (false, Vec::new());
         }
 
         let mut logins: Vec<&String> = channels.keys().collect();
         logins.sort();
         let mut present = HashSet::with_capacity(channels.len());
+        let mut recorded = false;
         let mut alerts = Vec::new();
+        let mut new_events = Vec::new();
 
         for login in logins {
             let status = &channels[login];
@@ -185,28 +286,99 @@ impl SessionNotifications {
                     };
                     let event = Arc::new(WentLiveNotification {
                         timestamp: timestamp.to_owned(),
+                        formatted_time: formatted_time.to_owned(),
                         channel_id,
                         channel_login: normalized,
                         channel_display_name: display_name,
+                        profile_image_url: status.profile_image_url.clone(),
                         stream_id,
                         title: stream.title.clone(),
                         game_name: stream.game_name.clone(),
                         started_at: stream.started_at.clone(),
                     });
-                    self.went_live
-                        .entry(provider)
-                        .or_default()
-                        .push(Arc::clone(&event));
-                    if settings.desktop_enabled {
-                        alerts.push(DesktopWentLive { event });
-                    }
+                    new_events.push(event);
                 }
                 _ => {}
             }
         }
 
         last_stream.retain(|login, _| present.contains(login));
-        alerts
+
+        for event in new_events {
+            recorded = true;
+            let sequence = self.next_sequence();
+            self.items
+                .push(SessionNotification::WentLive(SessionWentLiveNotification {
+                    sequence,
+                    provider: provider.as_str().to_owned(),
+                    timestamp: event.timestamp.clone(),
+                    formatted_time: event.formatted_time.clone(),
+                    channel_id: event.channel_id.clone(),
+                    channel_login: event.channel_login.clone(),
+                    channel_display_name: event.channel_display_name.clone(),
+                    profile_image_url: event.profile_image_url.clone(),
+                    stream_id: event.stream_id.clone(),
+                    title: event.title.clone(),
+                    game_name: event.game_name.clone(),
+                    started_at: event.started_at.clone(),
+                }));
+            self.went_live
+                .entry(provider)
+                .or_default()
+                .push(Arc::clone(&event));
+            if settings.desktop_enabled {
+                alerts.push(DesktopWentLive { event });
+            }
+        }
+
+        (recorded, alerts)
+    }
+
+    pub(super) fn mark_read(&mut self, up_to_sequence: u64) -> bool {
+        let clamped = up_to_sequence.min(self.next_sequence);
+        if clamped <= self.last_read_sequence {
+            return false;
+        }
+        self.last_read_sequence = clamped;
+        true
+    }
+
+    pub(super) fn clear(&mut self) -> bool {
+        let had_items = !self.items.is_empty();
+        let unread_changed = self.last_read_sequence < self.next_sequence;
+        if !had_items && !unread_changed {
+            return false;
+        }
+        self.items.clear();
+        self.mentions.clear();
+        self.went_live.clear();
+        self.last_read_sequence = self.next_sequence;
+        true
+    }
+
+    pub(super) fn relabel_timestamps(&mut self, label: impl Fn(&str) -> String) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        for item in &mut self.items {
+            match item {
+                SessionNotification::Mention(mention) => {
+                    mention.formatted_time = label(&mention.timestamp);
+                }
+                SessionNotification::WentLive(went_live) => {
+                    went_live.formatted_time = label(&went_live.timestamp);
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn snapshot(&self) -> SessionNotificationsState {
+        SessionNotificationsState {
+            latest_sequence: self.next_sequence,
+            last_read_sequence: self.last_read_sequence,
+            items: self.items.clone(),
+        }
     }
 
     #[cfg(test)]
@@ -910,5 +1082,110 @@ mod tests {
         assert!(engine
             .went_live_notifications_for(ProviderId::TWITCH)
             .is_empty());
+    }
+
+    #[test]
+    fn session_notifications_sync_order_read_watermark_clear_and_relabel() {
+        use std::sync::Mutex;
+
+        let published = Arc::new(Mutex::new(Vec::<SessionNotificationsState>::new()));
+        let sink = Arc::clone(&published);
+        let engine = ChatEngine::with_publishers(
+            ChatSettings::default(),
+            None,
+            Some(Arc::new(move |snapshot| {
+                sink.lock().unwrap().push(snapshot);
+            })),
+        );
+
+        let mut settings = NotificationSettings {
+            went_live_enabled: true,
+            went_live_channels: vec![WentLiveChannel {
+                provider: "twitch".into(),
+                login: "luna".into(),
+            }],
+            ..Default::default()
+        };
+        engine.configure_notifications(settings.clone());
+
+        // Seed baseline (luna offline) so the next poll records a went-live notification.
+        let baseline = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
+        engine.observe_went_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-13T12:00:00Z");
+        assert!(published.lock().unwrap().is_empty());
+
+        let mut mention_msg = message("room", "m1", "sender", "hey @maya");
+        mention_msg.color = "#ff55aa".into();
+        mention_msg.broadcaster_user_name = "RoomDisplay".into();
+        let _ = ingest(&engine, mention_msg, true);
+
+        let mut live_status = channel_status(
+            "2",
+            "luna",
+            "Luna",
+            Some(("s-luna-1", "Evening stream", "Hollow Knight")),
+        );
+        live_status.profile_image_url = "https://cdn.example/luna.png".into();
+        let live_poll = HashMap::from([("luna".into(), live_status)]);
+        engine.observe_went_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-13T12:01:00Z");
+
+        let snapshot = engine.session_notifications_snapshot();
+        assert_eq!(snapshot.latest_sequence, 2);
+        assert_eq!(snapshot.last_read_sequence, 0);
+        assert_eq!(snapshot.items.len(), 2);
+        match &snapshot.items[0] {
+            SessionNotification::Mention(item) => {
+                assert_eq!(item.sequence, 1);
+                assert_eq!(item.channel_display_name, "RoomDisplay");
+                assert_eq!(item.sender_color, "#ff55aa");
+                assert!(!item.formatted_time.is_empty());
+                assert_eq!(item.fragments.len(), 1);
+            }
+            other => panic!("expected mention first, got {other:?}"),
+        }
+        match &snapshot.items[1] {
+            SessionNotification::WentLive(item) => {
+                assert_eq!(item.sequence, 2);
+                assert_eq!(item.profile_image_url, "https://cdn.example/luna.png");
+                assert!(!item.formatted_time.is_empty());
+            }
+            other => panic!("expected went-live second, got {other:?}"),
+        }
+
+        // Mark read up to sequence 1, then 99 (clamped to latest_sequence = 2).
+        engine.mark_notifications_read(1);
+        assert_eq!(
+            engine.session_notifications_snapshot().last_read_sequence,
+            1
+        );
+        engine.mark_notifications_read(99);
+        assert_eq!(
+            engine.session_notifications_snapshot().last_read_sequence,
+            2
+        );
+
+        // Changing timestamp style relabels retained items.
+        engine.configure(ChatSettings {
+            timestamp_style: crate::types::TimestampStyle::Medium,
+            ..Default::default()
+        });
+        let relabeled = engine.session_notifications_snapshot();
+        assert_eq!(relabeled.items.len(), 2);
+
+        // Clear empties items while preserving dedupe so re-seeing s-luna-1 does not re-fire.
+        engine.clear_notifications();
+        let cleared = engine.session_notifications_snapshot();
+        assert!(cleared.items.is_empty());
+        assert_eq!(cleared.last_read_sequence, cleared.latest_sequence);
+
+        let drop_poll = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
+        engine.observe_went_live_poll_at(ProviderId::TWITCH, &drop_poll, "2026-12-13T12:02:00Z");
+        engine.observe_went_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-13T12:03:00Z");
+        assert!(engine.session_notifications_snapshot().items.is_empty());
+
+        settings.went_live_enabled = true;
+        engine.configure_notifications(settings);
+        engine.shutdown();
+        let last = published.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last, SessionNotificationsState::default());
     }
 }

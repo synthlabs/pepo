@@ -24,6 +24,8 @@ export const commands = {
 	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<UpdateOutcome, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
 	desktopNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<DesktopNotificationStatus, string>(__TAURI_INVOKE("desktop_notification_permission", { sendConfirmation }, options)),
 	openDesktopNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_desktop_notification_settings", undefined, options)),
+	markSessionNotificationsRead: (upToSequence: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("mark_session_notifications_read", { upToSequence }, options)),
+	clearSessionNotifications: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("clear_session_notifications", undefined, options)),
 	resolveWentLiveChannel: (provider: string, login: string, options?: InvokeOptions) => typedError<ChannelStatus, string>(__TAURI_INVOKE("resolve_went_live_channel", { provider, login }, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
 	searchMentionUsers: (provider: string, channelId: string, query: string, excludeUserId: string | null, excludeLogin: string | null, limit: number | null, options?: InvokeOptions) => typedError<MentionSuggestion[], string>(__TAURI_INVOKE("search_mention_users", { provider, channelId, query, excludeUserId, excludeLogin, limit }, options)),
@@ -565,6 +567,51 @@ export type ProviderUserDirectoryState = {
 };
 
 export type ReduceMotionPreference = "system" | "on" | "off";
+
+export type SessionMentionNotification = {
+	sequence: number,
+	provider: string,
+	timestamp: string,
+	formatted_time: string,
+	channel_id: string,
+	channel_login: string,
+	channel_display_name: string,
+	sender_id: string,
+	sender_login: string,
+	sender_name: string,
+	sender_color: string,
+	badges: BadgeRef[],
+	message_id: string,
+	text: string,
+	fragments: Fragment[],
+};
+
+export type SessionNotification = {
+	kind: "mention",
+} & SessionMentionNotification | {
+	kind: "went_live",
+} & SessionWentLiveNotification;
+
+export type SessionNotificationsState = {
+	latest_sequence: number,
+	last_read_sequence: number,
+	items: SessionNotification[],
+};
+
+export type SessionWentLiveNotification = {
+	sequence: number,
+	provider: string,
+	timestamp: string,
+	formatted_time: string,
+	channel_id: string,
+	channel_login: string,
+	channel_display_name: string,
+	profile_image_url: string,
+	stream_id: string,
+	title: string,
+	game_name: string,
+	started_at: string,
+};
 
 /**  Revisioned full state snapshot returned by `snapshot_state` and stale `update_state` outcomes. */
 export type StateSnapshot = {

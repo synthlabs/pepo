@@ -119,7 +119,10 @@ export const commands = {
 			failures: []
 		}
 	}),
-	logout: async () => ({ status: 'ok' })
+	logout: async () => ({ status: 'ok' }),
+	markSessionNotificationsRead: async () => ({ status: 'ok', data: null }),
+	clearSessionNotifications: async () => ({ status: 'ok', data: null }),
+	openUserCard: async () => ({ status: 'ok', data: null })
 };
 export async function listen(name: string, callback: (event: any) => void) {
 	native.listeners.set(name, callback);

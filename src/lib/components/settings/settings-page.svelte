@@ -29,10 +29,11 @@
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
 	let {
-		translationSession = getContext<TranslationSession | undefined>(TRANSLATION_CONTEXT)
-	}: { translationSession?: TranslationSession } = $props();
+		translationSession = getContext<TranslationSession | undefined>(TRANSLATION_CONTEXT),
+		initialCategory = 'chat'
+	}: { translationSession?: TranslationSession; initialCategory?: SettingsCategory } = $props();
 
-	let selected = $state<SettingsCategory>('chat');
+	let selected = $state<SettingsCategory>(untrack(() => initialCategory));
 	let query = $state('');
 	let advanced = $state(false);
 	let more = $state<Record<SettingsCategory, boolean>>({

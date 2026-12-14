@@ -66,7 +66,17 @@ export const native: any = (window.settingsNative = {
 	states: {},
 	errors: [],
 	permissionCalls: [],
-	resolvedChannels: []
+	resolvedChannels: [],
+	userCardOpens: [],
+	markReadCalls: [],
+	clearNotificationsCalls: 0,
+	setNotifications(next: any) {
+		const store = this.states.session_notifications;
+		if (!store) return;
+		store.obj = structuredClone(next);
+		store.committed = structuredClone(next);
+		store.revision = (store.revision ?? 0) + 1;
+	}
 });
 export const appErrors = {
 	capture: (...args: unknown[]) => native.errors.push(args)
@@ -116,6 +126,9 @@ export class SyncedState {
 					}
 				}
 			};
+			native.states[key] = this;
+		}
+		if (key === 'session_notifications') {
 			native.states[key] = this;
 		}
 		if (key === 'app_settings') {
@@ -196,6 +209,35 @@ export async function closeAllSyncedStates() {
 
 export const commands = {
 	logout: async () => ({ status: 'ok' }),
+	markSessionNotificationsRead: async (upToSequence: number) => {
+		native.markReadCalls.push(upToSequence);
+		const store = native.states.session_notifications;
+		if (store?.obj) {
+			const clamped = Math.min(upToSequence, store.obj.latest_sequence ?? 0);
+			if (clamped > (store.obj.last_read_sequence ?? 0)) {
+				store.obj = { ...store.obj, last_read_sequence: clamped };
+				store.revision = (store.revision ?? 0) + 1;
+			}
+		}
+		return { status: 'ok' as const, data: null };
+	},
+	clearSessionNotifications: async () => {
+		native.clearNotificationsCalls += 1;
+		const store = native.states.session_notifications;
+		if (store?.obj) {
+			store.obj = {
+				...store.obj,
+				last_read_sequence: store.obj.latest_sequence ?? 0,
+				items: []
+			};
+			store.revision = (store.revision ?? 0) + 1;
+		}
+		return { status: 'ok' as const, data: null };
+	},
+	openUserCard: async (target: unknown) => {
+		native.userCardOpens.push(target);
+		return { status: 'ok' as const, data: null };
+	},
 	desktopNotificationPermission: async (sendConfirmation: boolean) => {
 		native.permissionCalls.push(sendConfirmation);
 		return {

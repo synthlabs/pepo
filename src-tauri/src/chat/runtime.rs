@@ -1,3 +1,4 @@
+use super::notifications::{SessionNotificationsState, SESSION_NOTIFICATIONS_KEY};
 use super::provider::{ChatProvider, ProviderAccount, ProviderRegistry, ProviderTasks};
 use super::timeline::SystemMessageInput;
 use super::users::{UserDirectoryState, USER_DIRECTORY_KEY};
@@ -106,12 +107,20 @@ impl ChatRuntime {
             .collect::<Result<Vec<_>, String>>()?;
         self.stop(app);
         let publisher_app = app.clone();
-        let engine = ChatEngine::with_user_publisher(
+        let notification_app = app.clone();
+        let engine = ChatEngine::with_publishers(
             settings.chat,
             Some(Arc::new(move |snapshot| {
                 publisher_app
                     .state::<StateSyncer>()
                     .update(USER_DIRECTORY_KEY, snapshot, true);
+            })),
+            Some(Arc::new(move |snapshot| {
+                notification_app.state::<StateSyncer>().update(
+                    SESSION_NOTIFICATIONS_KEY,
+                    snapshot,
+                    true,
+                );
             })),
         );
         for (provider, _) in &providers {
@@ -187,13 +196,27 @@ impl ChatRuntime {
     pub fn stop(&self, app: &AppHandle) {
         let stopped = Self::take_session(app, &mut self.session.lock().unwrap());
         if stopped.is_none() {
-            app.state::<StateSyncer>().update(
-                USER_DIRECTORY_KEY,
-                UserDirectoryState::default(),
+            let syncer = app.state::<StateSyncer>();
+            syncer.update(USER_DIRECTORY_KEY, UserDirectoryState::default(), true);
+            syncer.update(
+                SESSION_NOTIFICATIONS_KEY,
+                SessionNotificationsState::default(),
                 true,
             );
         }
         Self::finish_stop(app, stopped);
+    }
+
+    pub fn mark_session_notifications_read(&self, up_to_sequence: u64) {
+        if let Ok(engine) = self.current() {
+            engine.mark_notifications_read(up_to_sequence);
+        }
+    }
+
+    pub fn clear_session_notifications(&self) {
+        if let Ok(engine) = self.current() {
+            engine.clear_notifications();
+        }
     }
 
     pub(crate) fn stop_if_current(&self, app: &AppHandle, expected: &ChatEngine) -> bool {

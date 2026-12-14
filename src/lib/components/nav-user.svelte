@@ -25,6 +25,12 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { ReportWizard } from '$utils/inbound';
 	import TwitchIcon from '$lib/resources/twitch.svelte';
+	import {
+		countUnreadNotifications,
+		formatAvatarUnreadBadge,
+		formatMenuUnreadBadge,
+		sessionNotifications
+	} from '$lib/stores/notifications.svelte';
 	import type { AuthPhase } from '$lib/bindings';
 
 	interface NavAccount {
@@ -63,6 +69,9 @@
 	let showNetworkStatus = $derived(
 		Boolean(network?.issues.length) && !contentOverlay?.isPanelOpen('settings')
 	);
+	let unreadNotifications = $derived(countUnreadNotifications(sessionNotifications.obj));
+	let avatarUnreadLabel = $derived(formatAvatarUnreadBadge(unreadNotifications));
+	let menuUnreadLabel = $derived(formatMenuUnreadBadge(unreadNotifications));
 	let sidebarSideOffset = $derived(sidebar.isMobile ? 10 : sidebar.state === 'expanded' ? 26 : 10);
 
 	function resolveMenuCornerAnchorRect() {
@@ -143,7 +152,7 @@
 										size="sm"
 										class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground mb-1 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:p-2"
 										{...mergeProps(tooltipProps, props)}
-										aria-label={`Account menu for ${activeAccount?.login ?? 'Account'}${showNetworkStatus ? `. ${network?.summary.text}` : ''}`}
+										aria-label={`Account menu for ${activeAccount?.login ?? 'Account'}${unreadNotifications > 0 ? `, ${unreadNotifications} unread notification${unreadNotifications === 1 ? '' : 's'}` : ''}${showNetworkStatus ? `. ${network?.summary.text}` : ''}`}
 										data-account-menu-trigger
 									>
 										<div class="relative shrink-0">
@@ -158,7 +167,7 @@
 											{#if showNetworkStatus}
 												<span
 													class={[
-														'ring-sidebar pointer-events-none absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2',
+														'ring-sidebar pointer-events-none absolute -top-0.5 -left-0.5 size-2 rounded-full ring-2',
 														network?.summary.urgent
 															? 'bg-destructive'
 															: 'bg-amber-600 dark:bg-amber-400'
@@ -167,6 +176,15 @@
 													data-network-avatar-status
 													data-severity={network?.summary.urgent ? 'attention' : 'refreshing'}
 												></span>
+											{/if}
+											{#if avatarUnreadLabel}
+												<span
+													class="bg-primary text-primary-foreground ring-sidebar pointer-events-none absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full px-1 text-[10px] leading-none font-semibold tabular-nums ring-2"
+													aria-hidden="true"
+													data-notifications-unread-badge
+												>
+													{avatarUnreadLabel}
+												</span>
 											{/if}
 										</div>
 										<div
@@ -274,9 +292,21 @@
 									<Settings />
 									Settings
 								</DropdownMenu.Item>
-								<DropdownMenu.Item disabled class="rounded-md px-2 py-2 data-disabled:opacity-65">
+								<DropdownMenu.Item
+									class="rounded-md px-2 py-2"
+									data-account-menu-notifications
+									onclick={() => openOverlayPanel('notifications')}
+								>
 									<Bell />
-									Notifications
+									<span>Notifications</span>
+									{#if menuUnreadLabel}
+										<span
+											class="bg-primary text-primary-foreground ml-auto grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-xs leading-none font-semibold tabular-nums"
+											data-notifications-menu-badge
+										>
+											{menuUnreadLabel}
+										</span>
+									{/if}
 								</DropdownMenu.Item>
 								<DropdownMenu.Item class="rounded-md px-2 py-2" onclick={() => (reportOpen = true)}>
 									<Bug />

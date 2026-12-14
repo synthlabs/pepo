@@ -1,6 +1,7 @@
+import type { SettingsCategory } from '$lib/settings/controls';
 import type { MorphRect } from './card-morph';
 
-export type AppOverlayPanel = 'settings';
+export type AppOverlayPanel = 'settings' | 'notifications';
 export type ContentOverlayPhase = 'closed' | 'opening' | 'open' | 'closing';
 
 export interface ContentOverlayOpenOptions {
@@ -8,6 +9,7 @@ export interface ContentOverlayOpenOptions {
 	returnFocusEl?: HTMLElement | null;
 	closeTargetEl?: HTMLElement | null;
 	resolveCloseTargetRect?: (() => MorphRect | null) | null;
+	settingsCategory?: SettingsCategory | null;
 }
 
 export interface ContentOverlayCloseOptions {
@@ -23,6 +25,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	sourceRect = $state<MorphRect | null>(null);
 	openSequence = $state(0);
 	focusToken = $state(0);
+	settingsCategory = $state<SettingsCategory | null>(null);
 
 	returnFocusEl: HTMLElement | null = null;
 	closeTargetEl: HTMLElement | null = null;
@@ -56,11 +59,15 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		}
 
 		if (this.isOpen && this.panel === panel) {
+			if (options.settingsCategory !== undefined) {
+				this.settingsCategory = options.settingsCategory;
+			}
 			this.focusToken += 1;
 			return;
 		}
 
 		this.panel = panel;
+		this.settingsCategory = options.settingsCategory ?? null;
 		this.sourceRect = options.sourceRect ? { ...options.sourceRect } : null;
 		this.openSequence += 1;
 		this.phase = 'opening';
@@ -92,6 +99,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		this.phase = 'closed';
 		this.panel = null;
 		this.sourceRect = null;
+		this.settingsCategory = null;
 		this.returnFocusEl = null;
 		this.closeTargetEl = null;
 		this.resolveCloseTargetRect = null;

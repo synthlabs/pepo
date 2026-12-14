@@ -7,7 +7,8 @@
 		captureElementRect,
 		runCardCollapseMorph,
 		runCardExpandMorph,
-		type MorphHandle
+		type MorphHandle,
+		type MorphRect
 	} from '$lib/overlay/card-morph';
 	import type { ContentOverlayController } from '$lib/overlay/content-overlay.svelte';
 
@@ -15,12 +16,25 @@
 		controller: ContentOverlayController<T>;
 		title: string;
 		closeLabel?: string;
+		size?: 'full' | 'compact';
+		scrim?: 'dimmed' | 'transparent';
 		headerExtras?: Snippet;
+		headerActions?: Snippet;
 		skeleton?: Snippet<[boolean]>;
 		children: Snippet;
 	}
 
-	let { controller, title, closeLabel, headerExtras, skeleton, children }: Props = $props();
+	let {
+		controller,
+		title,
+		closeLabel,
+		size = 'full',
+		scrim = 'dimmed',
+		headerExtras,
+		headerActions,
+		skeleton,
+		children
+	}: Props = $props();
 
 	let scrimEl = $state<HTMLDivElement | null>(null);
 	let cardEl = $state<HTMLDivElement | null>(null);
@@ -35,6 +49,10 @@
 	function cancelMorph() {
 		activeMorph?.cancel();
 		activeMorph = null;
+	}
+
+	export function captureCardRect(): MorphRect | null {
+		return captureElementRect(cardEl);
 	}
 
 	function focusHeading() {
@@ -113,7 +131,7 @@
 					activeMorph = runCardExpandMorph({
 						cardEl,
 						innerEl,
-						scrimEl,
+						scrimEl: scrim === 'dimmed' ? scrimEl : null,
 						skeletonEl,
 						fromRect: controller.sourceRect,
 						targetRect,
@@ -143,7 +161,7 @@
 				activeMorph = runCardCollapseMorph({
 					cardEl,
 					innerEl,
-					scrimEl,
+					scrimEl: scrim === 'dimmed' ? scrimEl : null,
 					fromRect,
 					targetRect,
 					onComplete: () => {
@@ -186,11 +204,21 @@
 <svelte:window onkeydowncapture={handleWindowKeydownCapture} onkeydown={handleWindowKeydown} />
 
 {#if controller.visible}
-	<div data-content-overlay-backdrop class="absolute inset-0 z-30 flex p-2 sm:p-3">
+	<div
+		data-content-overlay-backdrop
+		class={[
+			'absolute inset-0 z-30 flex p-2 sm:p-3',
+			size === 'compact' && 'items-end justify-start'
+		]}
+	>
 		<div
 			bind:this={scrimEl}
 			data-content-overlay-scrim
-			class="absolute inset-0 bg-black/25 dark:bg-black/45"
+			data-overlay-scrim={scrim}
+			class={[
+				'absolute inset-0',
+				scrim === 'dimmed' ? 'bg-black/25 dark:bg-black/45' : 'bg-transparent'
+			]}
 			aria-hidden="true"
 			onclick={() => controller.close()}
 		></div>
@@ -201,8 +229,14 @@
 			aria-labelledby="content-overlay-title"
 			data-content-overlay
 			data-overlay-panel={controller.panel}
+			data-overlay-size={size}
 			data-overlay-state={controller.phase}
-			class="bg-background relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-lg border shadow-xl"
+			class={[
+				'bg-background relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border shadow-xl',
+				size === 'compact'
+					? 'h-[min(34rem,100%)] w-full max-w-[23.5rem] sm:w-[23.5rem]'
+					: 'h-full w-full'
+			]}
 		>
 			{#if skeleton && controller.phase === 'opening'}
 				<div
@@ -234,25 +268,28 @@
 							</h1>
 							{@render headerExtras?.()}
 						</div>
-						<Tooltip.Provider delayDuration={0}>
-							<Tooltip.Root>
-								<Tooltip.Trigger onclick={() => controller.close()}>
-									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="ghost"
-											size="icon"
-											class="size-8 shrink-0 [&_svg]:size-5"
-											aria-label={resolvedCloseLabel}
-											data-overlay-close
-										>
-											<X aria-hidden="true" />
-										</Button>
-									{/snippet}
-								</Tooltip.Trigger>
-								<Tooltip.Content data-overlay-close-tooltip>Close</Tooltip.Content>
-							</Tooltip.Root>
-						</Tooltip.Provider>
+						<div class="flex shrink-0 items-center gap-1">
+							{@render headerActions?.()}
+							<Tooltip.Provider delayDuration={0}>
+								<Tooltip.Root>
+									<Tooltip.Trigger onclick={() => controller.close()}>
+										{#snippet child({ props })}
+											<Button
+												{...props}
+												variant="ghost"
+												size="icon"
+												class="size-8 shrink-0 [&_svg]:size-5"
+												aria-label={resolvedCloseLabel}
+												data-overlay-close
+											>
+												<X aria-hidden="true" />
+											</Button>
+										{/snippet}
+									</Tooltip.Trigger>
+									<Tooltip.Content data-overlay-close-tooltip>Close</Tooltip.Content>
+								</Tooltip.Root>
+							</Tooltip.Provider>
+						</div>
 					</div>
 				</header>
 				<div data-overlay-body class="flex min-h-0 w-full flex-1 overflow-hidden">
