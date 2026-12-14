@@ -12,9 +12,9 @@ describe('chat layout containment', () => {
 	test('provides a definite, non-growing app-shell height chain', () => {
 		expect(appLayout).toContain('class="h-dvh min-h-0 overflow-hidden"');
 		expect(appLayout).toContain(
-			'class="relative flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden"'
+			'class="flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden"'
 		);
-		expect(appLayout).toContain("cn('flex min-h-0 w-full grow overflow-hidden'");
+		expect(appLayout).toContain("cn('relative flex min-h-0 w-full grow overflow-hidden'");
 	});
 
 	test('keeps the feed shrinkable and the composer surfaces fixed', () => {

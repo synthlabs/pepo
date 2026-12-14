@@ -58,6 +58,7 @@ export type AppSettings = {
 
 export type AppearanceSettings = {
 	theme: AppearanceTheme,
+	reduce_motion: ReduceMotionPreference,
 };
 
 export type AppearanceTheme = "system" | "light" | "dark";
@@ -562,6 +563,8 @@ export type ProviderUserDirectoryState = {
 	users: { [key in string]: UserState },
 	logins: { [key in string]: string },
 };
+
+export type ReduceMotionPreference = "system" | "on" | "off";
 
 /**  Revisioned full state snapshot returned by `snapshot_state` and stale `update_state` outcomes. */
 export type StateSnapshot = {

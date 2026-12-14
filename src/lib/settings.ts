@@ -1,4 +1,10 @@
-import type { AppearanceTheme, AppSettings, EmoteProviderId, WentLiveChannel } from '$lib/bindings';
+import type {
+	AppearanceTheme,
+	AppSettings,
+	EmoteProviderId,
+	ReduceMotionPreference,
+	WentLiveChannel
+} from '$lib/bindings';
 
 const DEFAULT_LOGIN_ACTIVATION_DELAY_MS = 2200;
 const LEGACY_LOGIN_ACTIVATION_DELAY_MS = new Set([500, 1400]);
@@ -7,7 +13,8 @@ export const MAX_INITIAL_HISTORY_ROWS = 200;
 export const DEFAULT_APP_SETTINGS: AppSettings = {
 	schema_version: 1,
 	appearance: {
-		theme: 'dark'
+		theme: 'dark',
+		reduce_motion: 'system'
 	},
 	diagnostics: {
 		capture_window_errors: true
@@ -185,7 +192,8 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 		...source,
 		appearance: {
 			...DEFAULT_APP_SETTINGS.appearance,
-			...appearance
+			...appearance,
+			reduce_motion: normalizeReduceMotion(appearance.reduce_motion)
 		},
 		diagnostics: {
 			capture_window_errors:
@@ -476,6 +484,10 @@ export function gridTemplateColumns(columns: number): string {
 
 export function px(value: number): string {
 	return `${Math.max(1, Math.floor(value))}px`;
+}
+
+function normalizeReduceMotion(value: unknown): ReduceMotionPreference {
+	return value === 'on' || value === 'off' ? value : 'system';
 }
 
 function positive(value: number, fallback: number): number {

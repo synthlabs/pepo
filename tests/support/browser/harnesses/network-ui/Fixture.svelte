@@ -3,6 +3,7 @@
 	import { onMount, tick } from 'svelte';
 	import Layout from '../../../../../src/routes/app/+layout.svelte';
 	import NetworkStatus from '$lib/components/network-status.svelte';
+	import { applyReduceMotionPreference } from '$lib/motion.svelte';
 	import { applyThemePreference } from '$lib/settings';
 	import { appErrors } from '$lib/errors/controller';
 	import { native, params } from './native.svelte';
@@ -13,6 +14,7 @@
 	let mounted = $state(true);
 	let login = $state(false);
 	$effect(() => applyThemePreference(settingsState.value.appearance.theme));
+	$effect(() => applyReduceMotionPreference(settingsState.value.appearance.reduce_motion));
 
 	const flush = async () => {
 		await tick();

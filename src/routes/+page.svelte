@@ -722,26 +722,52 @@
 			transform 420ms cubic-bezier(0.16, 1, 0.3, 1) 460ms;
 	}
 
+	:global(html[data-reduce-motion='true']) .login-logo[data-highlighted='true'] {
+		transform: scale(1) translateX(-2.5%);
+	}
+
+	:global(html[data-reduce-motion='true']) .login-infinity-trace {
+		stroke-dasharray: none;
+		stroke-dashoffset: 0;
+		animation: none;
+	}
+
+	:global(html[data-reduce-motion='true']) .login-logo,
+	:global(html[data-reduce-motion='true']) .login-post-auth,
+	:global(html[data-reduce-motion='true']) .login-post-auth-layer,
+	:global(html[data-reduce-motion='true']) .login-code-slide,
+	:global(html[data-reduce-motion='true']) .login-code-pocket[data-open='true'] .login-code-slide,
+	:global(html[data-reduce-motion='true']) .login-action-label-wrap,
+	:global(html[data-reduce-motion='true'] .login-primary-action[data-expanded='true'])
+		.login-action-label-wrap,
+	:global(html[data-reduce-motion='true']) .login-url-reveal,
+	:global(html[data-reduce-motion='true']) .login-url-reveal[data-open='true'] {
+		transition: none;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.login-logo[data-highlighted='true'] {
+		:global(html:not([data-reduce-motion='false'])) .login-logo[data-highlighted='true'] {
 			transform: scale(1) translateX(-2.5%);
 		}
 
-		.login-infinity-trace {
+		:global(html:not([data-reduce-motion='false'])) .login-infinity-trace {
 			stroke-dasharray: none;
 			stroke-dashoffset: 0;
 			animation: none;
 		}
 
-		.login-logo,
-		.login-post-auth,
-		.login-post-auth-layer,
-		.login-code-slide,
-		.login-code-pocket[data-open='true'] .login-code-slide,
-		.login-action-label-wrap,
-		:global(.login-primary-action[data-expanded='true']) .login-action-label-wrap,
-		.login-url-reveal,
-		.login-url-reveal[data-open='true'] {
+		:global(html:not([data-reduce-motion='false'])) .login-logo,
+		:global(html:not([data-reduce-motion='false'])) .login-post-auth,
+		:global(html:not([data-reduce-motion='false'])) .login-post-auth-layer,
+		:global(html:not([data-reduce-motion='false'])) .login-code-slide,
+		:global(html:not([data-reduce-motion='false']))
+			.login-code-pocket[data-open='true']
+			.login-code-slide,
+		:global(html:not([data-reduce-motion='false'])) .login-action-label-wrap,
+		:global(html:not([data-reduce-motion='false']) .login-primary-action[data-expanded='true'])
+			.login-action-label-wrap,
+		:global(html:not([data-reduce-motion='false'])) .login-url-reveal,
+		:global(html:not([data-reduce-motion='false'])) .login-url-reveal[data-open='true'] {
 			transition: none;
 		}
 	}

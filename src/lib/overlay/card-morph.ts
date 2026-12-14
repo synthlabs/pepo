@@ -1,3 +1,7 @@
+import { prefersReducedMotion } from '$lib/motion.svelte';
+
+export { prefersReducedMotion };
+
 export interface MorphRect {
 	left: number;
 	top: number;
@@ -18,15 +22,30 @@ export interface CardMorphOptions {
 	onComplete: () => void;
 }
 
-export const CARD_EXPAND_DURATION_MS = 300;
-export const CARD_EXPAND_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
-export const CARD_COLLAPSE_DURATION_MS = 220;
+export const CARD_EXPAND_DURATION_MS = 360;
+export const CARD_EXPAND_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
+export const CARD_COLLAPSE_DURATION_MS = 260;
 export const CARD_COLLAPSE_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
-const SCRIM_FADE_DURATION_MS = 200;
-const INNER_REVEAL_DURATION_MS = 200;
-const INNER_REVEAL_DELAY_MS = 70;
-const INNER_DISMISS_DURATION_MS = 110;
-const FALLBACK_FADE_DURATION_MS = 180;
+export const OVERLAY_CLOSE_ANCHOR_SIZE_PX = 36;
+const SCRIM_FADE_DURATION_MS = 220;
+const INNER_REVEAL_DURATION_MS = 220;
+const INNER_REVEAL_DELAY_MS = 120;
+const INNER_DISMISS_DURATION_MS = 130;
+const FALLBACK_FADE_DURATION_MS = 200;
+
+export function createCornerAnchorRect(options: {
+	left: number;
+	bottom: number;
+	size?: number;
+}): MorphRect {
+	const size = options.size ?? OVERLAY_CLOSE_ANCHOR_SIZE_PX;
+	return {
+		left: options.left,
+		top: options.bottom - size,
+		width: size,
+		height: size
+	};
+}
 
 export function captureElementRect(el: HTMLElement | null | undefined): MorphRect | null {
 	if (!el || !el.isConnected) return null;
@@ -38,14 +57,6 @@ export function captureElementRect(el: HTMLElement | null | undefined): MorphRec
 		width: rect.width,
 		height: rect.height
 	};
-}
-
-export function prefersReducedMotion(): boolean {
-	return (
-		typeof window !== 'undefined' &&
-		typeof window.matchMedia === 'function' &&
-		window.matchMedia('(prefers-reduced-motion: reduce)').matches
-	);
 }
 
 function lockCardGeometry(cardEl: HTMLElement, innerEl: HTMLElement, rect: MorphRect): () => void {

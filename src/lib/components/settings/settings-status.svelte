@@ -176,8 +176,12 @@
 		}
 	}
 
+	:global(html[data-reduce-motion='true']) .settings-spinner {
+		animation: none;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.settings-spinner {
+		:global(html:not([data-reduce-motion='false'])) .settings-spinner {
 			animation: none;
 		}
 	}

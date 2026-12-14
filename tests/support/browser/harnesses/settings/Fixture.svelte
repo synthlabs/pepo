@@ -2,11 +2,13 @@
 	import Layout from '../../../../../src/routes/app/+layout.svelte';
 	import HomeRoute from '../../../../../src/routes/app/+page.svelte';
 	import { page } from './native.svelte';
+	import { applyReduceMotionPreference } from '$lib/motion.svelte';
 	import { applyThemePreference } from '$lib/settings';
 	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
 
 	const settings = $derived(getNormalizedAppSettings());
 	$effect(() => applyThemePreference(settings.appearance.theme));
+	$effect(() => applyReduceMotionPreference(settings.appearance.reduce_motion));
 </script>
 
 <Layout>

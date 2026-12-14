@@ -60,13 +60,31 @@
 		);
 	}
 
+	let captureEscapeEvent: KeyboardEvent | null = null;
+	let hadHigherLayerOnCapture = false;
+	let hadOpenTooltipOnCapture = false;
+
+	function handleWindowKeydownCapture(event: KeyboardEvent) {
+		if (event.key !== 'Escape' || !controller.isOpen) return;
+		captureEscapeEvent = event;
+		hadHigherLayerOnCapture = hasOpenHigherLayer();
+		hadOpenTooltipOnCapture = hasOpenTooltip();
+	}
+
 	function handleWindowKeydown(event: KeyboardEvent) {
 		if (event.key !== 'Escape') return;
+		const sameEvent = captureEscapeEvent === event;
+		const higherLayerBefore = sameEvent && hadHigherLayerOnCapture;
+		const tooltipBefore = sameEvent && hadOpenTooltipOnCapture;
+		captureEscapeEvent = null;
+		hadHigherLayerOnCapture = false;
+		hadOpenTooltipOnCapture = false;
+
 		if (!controller.isOpen) return;
-		if (hasOpenHigherLayer()) return;
-		// Hover/focus tooltips call preventDefault() on Escape via bits-ui EscapeLayer;
-		// don't let a tooltip (e.g., on the close button) trap Escape from closing the overlay.
-		if (event.defaultPrevented && !hasOpenTooltip()) return;
+		if (higherLayerBefore || hasOpenHigherLayer()) return;
+		// Hover/focus tooltips call preventDefault() on Escape via bits-ui EscapeLayer
+		// and can flip data-state="closed" on document before the event bubbles to window.
+		if (event.defaultPrevented && !tooltipBefore && !hasOpenTooltip()) return;
 		event.preventDefault();
 		controller.close();
 	}
@@ -114,7 +132,9 @@
 					return;
 				}
 				const fromRect = captureElementRect(cardEl);
-				const targetRect = captureElementRect(controller.closeTargetEl);
+				const targetRect = controller.resolveCloseTargetRect
+					? controller.resolveCloseTargetRect()
+					: captureElementRect(controller.closeTargetEl);
 				activeMorph = runCardCollapseMorph({
 					cardEl,
 					innerEl,
@@ -158,7 +178,7 @@
 	let resolvedCloseLabel = $derived(closeLabel ?? `Close ${title.toLowerCase()}`);
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydowncapture={handleWindowKeydownCapture} onkeydown={handleWindowKeydown} />
 
 {#if controller.visible}
 	<div data-content-overlay-backdrop class="absolute inset-0 z-30 flex p-2 sm:p-3">

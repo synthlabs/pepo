@@ -8,10 +8,10 @@
 		type LoginHandoffRect
 	} from '$lib/auth-transition';
 
-	const prefersReducedMotion =
-		typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	import { prefersReducedMotion } from '$lib/motion.svelte';
+
 	const initialHandoff =
-		typeof window !== 'undefined' && !prefersReducedMotion ? consumeLoginHandoff('logo') : null;
+		typeof window !== 'undefined' && !prefersReducedMotion() ? consumeLoginHandoff('logo') : null;
 
 	let logoEl = $state<HTMLImageElement | null>(null);
 	let checkEl = $state<SVGSVGElement | null>(null);

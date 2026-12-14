@@ -241,11 +241,12 @@
 						class="pointer-events-none block size-4 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-4"
 					/>
 				</Switch.Root>
-			{:else if control.kind === 'theme'}
+			{:else if control.kind === 'segmented'}
 				<div
 					class="bg-muted inline-flex gap-1 rounded-md border p-1"
 					role="group"
 					aria-labelledby={`${id}-label`}
+					aria-describedby={`${id}-description`}
 				>
 					{#each control.options ?? [] as option (option.value)}
 						<Button

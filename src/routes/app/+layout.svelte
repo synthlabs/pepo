@@ -11,6 +11,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { hasUsableAuth } from '$lib/auth';
+	import { prefersReducedMotion } from '$lib/motion.svelte';
 	import {
 		CANVAS_FADE_DURATION_MS,
 		consumeLoginHandoff,
@@ -75,7 +76,7 @@
 	onMount(() => {
 		const handoff = consumeLoginHandoff('shell');
 		if (!handoff) return;
-		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		if (prefersReducedMotion()) return;
 
 		const animations: Animation[] = [];
 		const sidebarPanel = document.querySelector<HTMLElement>('[data-sidebar="panel"]');
@@ -131,9 +132,7 @@
 
 <Sidebar.Provider bind:ref={shellEl} class="h-dvh min-h-0 overflow-hidden">
 	<AppSidebar collapsible="icon"></AppSidebar>
-	<main
-		class="relative flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden"
-	>
+	<main class="flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden">
 		{#if showHeader}
 			<header
 				bind:this={headerEl}
@@ -145,12 +144,15 @@
 		{:else}
 			<Sidebar.Trigger class="fixed top-2 left-2 z-20 md:hidden" />
 		{/if}
-		<div class={cn('flex min-h-0 w-full grow overflow-hidden', isTauriMobile && 'mb-10')}>
+		<div
+			class={cn('relative flex min-h-0 w-full grow overflow-hidden', isTauriMobile && 'mb-10')}
+			data-app-content-area
+		>
 			{#key activeRoom && chatRoomPath(activeRoom)}
 				{@render children?.()}
 			{/key}
+			<AppContentOverlay controller={contentOverlay} />
 		</div>
-		<AppContentOverlay controller={contentOverlay} />
 	</main>
 	<NetworkStatus controller={network} showButton={false} />
 	<InternalRoot />

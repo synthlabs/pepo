@@ -7,6 +7,7 @@ export interface ContentOverlayOpenOptions {
 	sourceRect?: MorphRect | null;
 	returnFocusEl?: HTMLElement | null;
 	closeTargetEl?: HTMLElement | null;
+	resolveCloseTargetRect?: (() => MorphRect | null) | null;
 }
 
 export interface ContentOverlayCloseOptions {
@@ -25,6 +26,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	returnFocusEl: HTMLElement | null = null;
 	closeTargetEl: HTMLElement | null = null;
+	resolveCloseTargetRect: (() => MorphRect | null) | null = null;
 
 	get visible(): boolean {
 		return this.phase !== 'closed' && this.panel !== null;
@@ -46,6 +48,11 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 			this.closeTargetEl = options.closeTargetEl;
 		} else if (options.returnFocusEl !== undefined) {
 			this.closeTargetEl = options.returnFocusEl;
+		}
+		if (options.resolveCloseTargetRect !== undefined) {
+			this.resolveCloseTargetRect = options.resolveCloseTargetRect;
+		} else if (options.closeTargetEl !== undefined) {
+			this.resolveCloseTargetRect = null;
 		}
 
 		if (this.isOpen && this.panel === panel) {
@@ -87,6 +94,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		this.sourceRect = null;
 		this.returnFocusEl = null;
 		this.closeTargetEl = null;
+		this.resolveCloseTargetRect = null;
 		if (focusTarget?.isConnected) {
 			focusTarget.focus({ preventScroll: true });
 		}

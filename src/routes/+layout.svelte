@@ -5,6 +5,7 @@
 	import { commands } from '$lib/bindings';
 	import { checkForAppUpdates, type UpdateAction } from '$utils/updater';
 	import { Toaster } from '$lib/components/ui/sonner/index.ts';
+	import { applyReduceMotionPreference } from '$lib/motion.svelte';
 	import { applyThemePreference } from '$lib/settings';
 	import ErrorHost from '$lib/components/error-host.svelte';
 	import { networkHealth } from '$lib/network/health';
@@ -43,7 +44,12 @@
 			}
 		}
 
-		return applyThemePreference(normalizedAppSettings.appearance.theme);
+		const stopTheme = applyThemePreference(normalizedAppSettings.appearance.theme);
+		const stopMotion = applyReduceMotionPreference(normalizedAppSettings.appearance.reduce_motion);
+		return () => {
+			stopTheme();
+			stopMotion();
+		};
 	});
 
 	onMount(() => {

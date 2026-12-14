@@ -349,6 +349,11 @@ describe('settings controls', () => {
 		expect(matchingControls('app theme').map((control) => control.id)).toEqual([
 			'appearance.theme'
 		]);
+		expect(matchingControls('reduce motion').map((control) => control.id)).toEqual([
+			'appearance.reduce_motion'
+		]);
+		expect(resetSettingsPatch('app').appearance?.reduce_motion).toBe('system');
+		expect(resetSettingsPatch('all').appearance?.reduce_motion).toBe('system');
 		expect(matchingControls('not-a-setting')).toEqual([]);
 	});
 

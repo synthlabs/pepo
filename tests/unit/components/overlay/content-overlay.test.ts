@@ -39,8 +39,15 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import AppContentOverlay from '$lib/components/overlay/app-content-overlay.svelte';
+import { applyReduceMotionPreference, reducedMotion } from '$lib/motion.svelte';
 import {
+	CARD_COLLAPSE_DURATION_MS,
+	CARD_COLLAPSE_EASING,
+	CARD_EXPAND_DURATION_MS,
+	CARD_EXPAND_EASING,
+	OVERLAY_CLOSE_ANCHOR_SIZE_PX,
 	captureElementRect,
+	createCornerAnchorRect,
 	runCardCollapseMorph,
 	runCardExpandMorph,
 	type MorphRect
@@ -75,7 +82,10 @@ afterEach(async () => {
 		await unmount(mounted);
 		mounted = undefined;
 	}
+	delete document.documentElement.dataset.reduceMotion;
+	reducedMotion.setOverride(null);
 	document.body.replaceChildren();
+	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 
@@ -151,6 +161,22 @@ describe('card-morph helpers', () => {
 		expect(captureElementRect(el)).toEqual({ left: 10, top: 20, width: 272, height: 340 });
 	});
 
+	it('creates bottom-left corner anchor rects with the shared 36px size', () => {
+		expect(OVERLAY_CLOSE_ANCHOR_SIZE_PX).toBe(36);
+		expect(createCornerAnchorRect({ left: 57, bottom: 788 })).toEqual({
+			left: 57,
+			top: 752,
+			width: 36,
+			height: 36
+		});
+		expect(createCornerAnchorRect({ left: 265, bottom: 784, size: 40 })).toEqual({
+			left: 265,
+			top: 744,
+			width: 40,
+			height: 40
+		});
+	});
+
 	it('locks geometry during WAAPI expand/collapse morphs and restores inline styles on finish or cancel', async () => {
 		const cardEl = document.createElement('div');
 		const innerEl = document.createElement('div');
@@ -189,9 +215,21 @@ describe('card-morph helpers', () => {
 			onComplete: onExpandDone
 		});
 
+		expect(CARD_EXPAND_DURATION_MS).toBe(360);
+		expect(CARD_EXPAND_EASING).toBe('cubic-bezier(0.4, 0, 0.2, 1)');
+		expect(CARD_COLLAPSE_DURATION_MS).toBe(260);
+		expect(CARD_COLLAPSE_EASING).toBe('cubic-bezier(0.4, 0, 0.2, 1)');
+
 		expect(cardEl.style.position).toBe('fixed');
 		expect(innerEl.style.width).toBe('920px');
 		expect(innerEl.style.height).toBe('776px');
+		expect(cardEl.animate).toHaveBeenCalledWith(
+			expect.any(Array),
+			expect.objectContaining({
+				duration: CARD_EXPAND_DURATION_MS,
+				easing: CARD_EXPAND_EASING
+			})
+		);
 		expect(onExpandDone).not.toHaveBeenCalled();
 
 		for (const resolve of resolvers.splice(0)) resolve();
@@ -214,6 +252,13 @@ describe('card-morph helpers', () => {
 		});
 
 		expect(cardEl.style.position).toBe('fixed');
+		expect(cardEl.animate).toHaveBeenLastCalledWith(
+			expect.any(Array),
+			expect.objectContaining({
+				duration: CARD_COLLAPSE_DURATION_MS,
+				easing: CARD_COLLAPSE_EASING
+			})
+		);
 		handle.cancel();
 		await Promise.resolve();
 
@@ -221,6 +266,68 @@ describe('card-morph helpers', () => {
 		expect(cardEl.style.position).toBe('');
 		expect(innerEl.style.width).toBe('');
 		expect(onCollapseDone).not.toHaveBeenCalled();
+	});
+
+	it('honors the in-app Reduce motion preference over OS prefers-reduced-motion', () => {
+		const cardEl = document.createElement('div');
+		const innerEl = document.createElement('div');
+		cardEl.append(innerEl);
+		document.body.append(cardEl);
+		const animate = vi.fn(
+			() => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation
+		);
+		cardEl.animate = animate;
+		innerEl.animate = animate;
+
+		const rect: MorphRect = { left: 10, top: 10, width: 400, height: 300 };
+
+		// OS reduced motion off, in-app Reduce motion ON -> skips WAAPI animations immediately.
+		vi.stubGlobal(
+			'matchMedia',
+			vi.fn(() => ({
+				matches: false,
+				media: '(prefers-reduced-motion: reduce)',
+				addEventListener() {},
+				removeEventListener() {}
+			}))
+		);
+		const stopOn = applyReduceMotionPreference('on');
+		expect(document.documentElement.dataset.reduceMotion).toBe('true');
+		expect(reducedMotion.active).toBe(true);
+		const onDone = vi.fn();
+		runCardExpandMorph({
+			cardEl,
+			innerEl,
+			fromRect: rect,
+			targetRect: rect,
+			onComplete: onDone
+		});
+		expect(animate).not.toHaveBeenCalled();
+		expect(onDone).toHaveBeenCalledOnce();
+		stopOn();
+
+		// OS reduced motion ON, in-app Reduce motion OFF -> still animates.
+		vi.stubGlobal(
+			'matchMedia',
+			vi.fn(() => ({
+				matches: true,
+				media: '(prefers-reduced-motion: reduce)',
+				addEventListener() {},
+				removeEventListener() {}
+			}))
+		);
+		const stopOff = applyReduceMotionPreference('off');
+		expect(document.documentElement.dataset.reduceMotion).toBe('false');
+		expect(reducedMotion.active).toBe(false);
+		runCardExpandMorph({
+			cardEl,
+			innerEl,
+			fromRect: rect,
+			targetRect: rect,
+			onComplete: vi.fn()
+		});
+		expect(animate).toHaveBeenCalled();
+		stopOff();
 	});
 });
 
@@ -303,22 +410,89 @@ describe('AppContentOverlay', () => {
 		expect(document.querySelector('[data-content-overlay]')).toBeNull();
 		expect(document.activeElement).toBe(trigger);
 
-		// A tooltip calling preventDefault() on Escape does not trap Escape from closing the overlay.
+		// A tooltip calling preventDefault() and closing synchronously on document Escape
+		// still does not trap Escape from closing the overlay.
 		controller.open('settings', { returnFocusEl: trigger });
 		await flushUi();
 		const fakeTooltip = document.createElement('div');
 		fakeTooltip.setAttribute('data-tooltip-content', '');
 		fakeTooltip.setAttribute('data-state', 'instant-open');
 		document.body.append(fakeTooltip);
-		const escapeEvent = new KeyboardEvent('keydown', {
-			key: 'Escape',
-			bubbles: true,
-			cancelable: true
-		});
-		escapeEvent.preventDefault();
-		window.dispatchEvent(escapeEvent);
+		const closeTooltipOnDoc = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				fakeTooltip.setAttribute('data-state', 'closed');
+			}
+		};
+		document.addEventListener('keydown', closeTooltipOnDoc);
+		try {
+			document.dispatchEvent(
+				new KeyboardEvent('keydown', {
+					key: 'Escape',
+					bubbles: true,
+					cancelable: true
+				})
+			);
+			await flushUi();
+			expect(document.querySelector('[data-content-overlay]')).toBeNull();
+		} finally {
+			document.removeEventListener('keydown', closeTooltipOnDoc);
+			fakeTooltip.remove();
+		}
+	});
+
+	it('resolves dynamic close-target corner rects at close time while still restoring trigger focus', async () => {
+		const trigger = document.createElement('button');
+		trigger.textContent = 'Account';
+		document.body.append(trigger);
+		vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(8, 748, 32, 40));
+
+		const container = document.createElement('div');
+		document.body.append(container);
+
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(AppContentOverlay, { target: container, props: { controller } });
 		await flushUi();
+
+		let sidebarRight = 48;
+		const resolveCloseTargetRect = vi.fn(() =>
+			createCornerAnchorRect({ left: sidebarRight + 9, bottom: 788 })
+		);
+
+		controller.open('settings', {
+			returnFocusEl: trigger,
+			resolveCloseTargetRect
+		});
+		await flushUi();
+		expect(resolveCloseTargetRect).not.toHaveBeenCalled();
+
+		const dialog = document.querySelector<HTMLElement>('[data-content-overlay]')!;
+		vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(new DOMRect(60, 12, 920, 776));
+		const capturedKeyframes: Keyframe[][] = [];
+		dialog.animate = vi.fn((keyframes) => {
+			if (Array.isArray(keyframes)) {
+				capturedKeyframes.push(keyframes);
+			}
+			return { finished: Promise.resolve(), cancel() {} } as unknown as Animation;
+		});
+
+		// Simulate sidebar expanding while Settings is open before closing.
+		sidebarRight = 256;
+		controller.close();
+		await flushUi();
+
+		expect(resolveCloseTargetRect).toHaveBeenCalledOnce();
+		const finalFrame = capturedKeyframes.at(-1)?.at(-1);
+		expect(finalFrame).toEqual(
+			expect.objectContaining({
+				left: '265px',
+				top: '752px',
+				width: '36px',
+				height: '36px',
+				opacity: 0
+			})
+		);
 		expect(document.querySelector('[data-content-overlay]')).toBeNull();
-		fakeTooltip.remove();
+		expect(document.activeElement).toBe(trigger);
 	});
 });

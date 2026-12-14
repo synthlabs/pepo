@@ -407,14 +407,25 @@ fn usize_or_default(value: usize, fallback: usize) -> usize {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub theme: AppearanceTheme,
+    pub reduce_motion: ReduceMotionPreference,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: AppearanceTheme::Dark,
+            reduce_motion: ReduceMotionPreference::System,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ReduceMotionPreference {
+    #[default]
+    System,
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
@@ -1855,5 +1866,29 @@ mod slow_network_settings_tests {
             already_new.notifications.watched_logins_for("twitch"),
             vec!["maya"]
         );
+    }
+
+    #[test]
+    fn appearance_reduce_motion_defaults_and_roundtrips() {
+        let legacy = serde_json::from_value::<AppearanceSettings>(serde_json::json!({
+            "theme": "light"
+        }))
+        .unwrap();
+        assert_eq!(legacy.reduce_motion, ReduceMotionPreference::System);
+
+        for (raw, expected) in [
+            ("system", ReduceMotionPreference::System),
+            ("on", ReduceMotionPreference::On),
+            ("off", ReduceMotionPreference::Off),
+        ] {
+            let parsed = serde_json::from_value::<AppearanceSettings>(serde_json::json!({
+                "theme": "dark",
+                "reduce_motion": raw
+            }))
+            .unwrap();
+            assert_eq!(parsed.reduce_motion, expected);
+            let serialized = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(serialized["reduce_motion"], raw);
+        }
     }
 }

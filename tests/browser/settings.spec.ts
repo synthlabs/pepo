@@ -36,7 +36,7 @@ for (const scenario of cases) {
 				});
 			}
 		};
-		const openSettings = async () => {
+		const openSettings = async (options?: { checkMenuClearance?: boolean }) => {
 			if (scenario.width < 768) {
 				await evaluate(`document.querySelector('[data-sidebar="trigger"]').click()`);
 				await waitFor(
@@ -50,6 +50,46 @@ for (const scenario of cases) {
 			await waitFor(
 				`Array.from(document.querySelectorAll('[role="menuitem"]')).some(item => item.textContent.trim() === 'Settings')`
 			);
+			if (options?.checkMenuClearance && scenario.width >= 768) {
+				await app.waitForAnimations('[role="menu"]');
+				const clearance = await evaluate<{
+					menuLeft: number;
+					menuHeight: number;
+					sidebarRight: number;
+					originX: number;
+					originY: number;
+					animationName: string;
+				}>(`(() => {
+					const menu = document.querySelector('[data-account-menu-content]');
+					const menuRect = menu.getBoundingClientRect();
+					const sidebar = document.querySelector('[data-sidebar="panel"]').getBoundingClientRect();
+					const style = getComputedStyle(menu);
+					const [originX, originY] = style.transformOrigin.split(' ').map((v) => parseFloat(v));
+					return {
+						menuLeft: menuRect.left,
+						menuHeight: menuRect.height,
+						sidebarRight: sidebar.right,
+						originX,
+						originY,
+						animationName: style.animationName
+					};
+				})()`);
+				assert.equal(
+					clearance.menuLeft >= clearance.sidebarRight + 4,
+					true,
+					`${scenario.name} account popover clears sidebar (menuLeft=${clearance.menuLeft}, sidebarRight=${clearance.sidebarRight})`
+				);
+				assert.equal(
+					clearance.originX === 0 && Math.abs(clearance.originY - clearance.menuHeight) <= 1.5,
+					true,
+					`${scenario.name} account popover anchors to bottom-left corner (origin=${clearance.originX}px ${clearance.originY}px, height=${clearance.menuHeight})`
+				);
+				assert.equal(
+					clearance.animationName,
+					'morph-popover-enter',
+					`${scenario.name} account popover uses mini-morph enter animation`
+				);
+			}
 			await evaluate(
 				`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent.trim() === 'Settings').focus()`
 			);
@@ -80,7 +120,7 @@ for (const scenario of cases) {
 		await app.waitForAnimations(
 			'[data-sidebar="panel"], [data-sidebar="header"], [data-sidebar-search]'
 		);
-		await openSettings();
+		await openSettings({ checkMenuClearance: true });
 		await waitFor(`document.querySelector('#setting-chat-show_badges')?.disabled === false`);
 
 		const layout = await evaluate<{
@@ -91,11 +131,13 @@ for (const scenario of cases) {
 			sidebar: number | undefined;
 			rows: number;
 			inset: boolean;
+			fullMainTop: boolean;
 			hasShadow: boolean;
 			staysOnHome: boolean;
 		}>(`(() => {
 			const shell = document.querySelector('[data-settings-page]'), nav = document.querySelector('[aria-label="Settings categories"]');
 			const mainRect = document.querySelector('main').getBoundingClientRect();
+			const backdropRect = document.querySelector('[data-content-overlay-backdrop]').getBoundingClientRect();
 			const card = document.querySelector('[data-content-overlay]');
 			const cardRect = card.getBoundingClientRect();
 			return {
@@ -110,6 +152,10 @@ for (const scenario of cases) {
 					cardRect.left > mainRect.left &&
 					cardRect.right < mainRect.right &&
 					cardRect.bottom < mainRect.bottom,
+				fullMainTop:
+					!document.querySelector('[data-channel-header]') &&
+					Math.abs(backdropRect.top - mainRect.top) < 1 &&
+					cardRect.top - mainRect.top <= 16,
 				hasShadow: getComputedStyle(card).boxShadow !== 'none',
 				staysOnHome:
 					location.pathname === '/app' && !!document.querySelector('img[alt="The project logo"]')
@@ -124,6 +170,7 @@ for (const scenario of cases) {
 		);
 		assert.equal(layout.dark, scenario.theme === 'dark', scenario.name + ' theme');
 		assert.equal(layout.inset, true, scenario.name + ' floating card inset inside main');
+		assert.equal(layout.fullMainTop, true, scenario.name + ' Home overlay uses full main area');
 		assert.equal(layout.hasShadow, true, scenario.name + ' floating card elevation');
 		assert.equal(layout.staysOnHome, true, scenario.name + ' underlying home view stays mounted');
 		if (scenario.width >= 768) {
@@ -546,6 +593,32 @@ for (const scenario of cases) {
 					true,
 					'chat stays mounted behind Settings overlay'
 				);
+				if (action === 'click') {
+					const chatBounds = await evaluate<{
+						belowHeader: boolean;
+						floatingGap: boolean;
+						headerUnobstructed: boolean;
+					}>(`(() => {
+						const header = document.querySelector('main > header');
+						const headerRect = header.getBoundingClientRect();
+						const backdropRect = document.querySelector('[data-content-overlay-backdrop]').getBoundingClientRect();
+						const cardRect = document.querySelector('[data-content-overlay]').getBoundingClientRect();
+						const hit = document.elementFromPoint(
+							headerRect.left + headerRect.width / 2,
+							headerRect.top + headerRect.height / 2
+						);
+						return {
+							belowHeader: backdropRect.top >= headerRect.bottom - 1,
+							floatingGap: cardRect.top - headerRect.bottom >= 8,
+							headerUnobstructed: !!hit && header.contains(hit)
+						};
+					})()`);
+					assert.deepEqual(
+						chatBounds,
+						{ belowHeader: true, floatingGap: true, headerUnobstructed: true },
+						scenario.name + ' chat overlay stays below visible channel header'
+					);
+				}
 				await click('[data-settings-category="notifications"]');
 				await search('emote');
 				if (action === 'Escape') {
@@ -563,6 +636,17 @@ for (const scenario of cases) {
 				} else if (action === 'scrim') {
 					await evaluate(`document.querySelector('[data-content-overlay-scrim]').click()`);
 				} else if (action === 'click') {
+					await evaluate(`(() => {
+						const card = document.querySelector('[data-content-overlay]');
+						const origAnimate = card.animate.bind(card);
+						window.__lastCollapseFinalFrame = null;
+						card.animate = function (keyframes, options) {
+							if (Array.isArray(keyframes) && keyframes.length >= 2) {
+								window.__lastCollapseFinalFrame = keyframes[keyframes.length - 1];
+							}
+							return origAnimate(keyframes, options);
+						};
+					})()`);
 					const point = await evaluate<{ x: number; y: number }>(`(() => {
 						const r = document.querySelector('[data-overlay-close]').getBoundingClientRect();
 						return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
@@ -581,6 +665,38 @@ for (const scenario of cases) {
 					await pressKey(action === 'Space' ? ' ' : action, action);
 				}
 				await waitFor(`!document.querySelector('[data-content-overlay]')`);
+				if (action === 'click') {
+					const collapseTarget = await evaluate<{
+						left: number;
+						width: string;
+						height: string;
+						sidebarRight: number;
+					}>(`(() => {
+						const frame = window.__lastCollapseFinalFrame;
+						const sidebarRight = document.querySelector('[data-sidebar="panel"]').getBoundingClientRect().right;
+						return {
+							left: parseFloat(frame?.left ?? 'NaN'),
+							width: frame?.width ?? '',
+							height: frame?.height ?? '',
+							sidebarRight
+						};
+					})()`);
+					assert.equal(
+						collapseTarget.left >= collapseTarget.sidebarRight + 4,
+						true,
+						`${scenario.name} overlay collapses to corner outside sidebar (left=${collapseTarget.left}, sidebarRight=${collapseTarget.sidebarRight})`
+					);
+					assert.equal(
+						collapseTarget.width,
+						'36px',
+						scenario.name + ' overlay collapses to 36px anchor width'
+					);
+					assert.equal(
+						collapseTarget.height,
+						'36px',
+						scenario.name + ' overlay collapses to 36px anchor height'
+					);
+				}
 				assert.equal(
 					await evaluate(
 						`location.href === ${JSON.stringify(chatUrl)} && !!document.querySelector('[data-chat-fixture]')`
@@ -1245,4 +1361,89 @@ test('settings status pill respects prefers-reduced-motion while keeping dwell b
 	// Escape closes cleanly under reduced motion as well.
 	await page.keyboard.press('Escape');
 	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+});
+
+test('in-app Reduce motion setting toggles UI animations independently of OS preference', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await app.viewport(960, 720);
+	await page.goto('/app?harness=settings&open=true&theme=dark', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+	assert.equal(await evaluate(`document.documentElement.dataset.reduceMotion`), 'false');
+
+	const openAppSettings = async () => {
+		await page.locator('[data-account-menu-trigger]').click();
+		await page.getByRole('menuitem', { name: 'Settings' }).click();
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-state="open"]') && document.querySelector('#setting-chat-show_badges')?.disabled === false`
+		);
+		await page.locator('[data-settings-category="app"]').click();
+		await waitFor(`!!document.querySelector('[data-setting-row="appearance.reduce_motion"]')`);
+	};
+
+	await openAppSettings();
+	await evaluate(`window.settingsNative.delay = 0`);
+
+	// Switch Reduce motion to On while OS prefers-reduced-motion is no-preference.
+	await page
+		.locator('[data-setting-row="appearance.reduce_motion"] button', { hasText: /^On$/ })
+		.click();
+	await waitFor(`document.documentElement.dataset.reduceMotion === 'true'`);
+	assert.equal(
+		await evaluate(`window.settingsNative.writes.at(-1)?.appearance.reduce_motion`),
+		'on'
+	);
+	assert.equal(
+		await evaluate(
+			`getComputedStyle(document.querySelector('[data-sidebar="panel"]')).transitionDuration`
+		),
+		'0s'
+	);
+
+	// Account menu mini-morph is also disabled under Reduce motion On.
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-content]')`);
+	assert.equal(
+		await evaluate(
+			`getComputedStyle(document.querySelector('[data-account-menu-content]')).animationName`
+		),
+		'none'
+	);
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+
+	// Reload and confirm persistence keeps reduced motion active.
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await waitFor(`document.documentElement.dataset.reduceMotion === 'true'`);
+
+	// Emulate OS reduced motion ON, then force in-app Reduce motion to Off.
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openAppSettings();
+	await evaluate(`window.settingsNative.delay = 0`);
+	await page
+		.locator('[data-setting-row="appearance.reduce_motion"] button', { hasText: /^Off$/ })
+		.click();
+	await waitFor(`document.documentElement.dataset.reduceMotion === 'false'`);
+	assert.equal(
+		await evaluate(`window.settingsNative.writes.at(-1)?.appearance.reduce_motion`),
+		'off'
+	);
+	assert.notEqual(
+		await evaluate(
+			`getComputedStyle(document.querySelector('[data-sidebar="panel"]')).transitionDuration`
+		),
+		'0s'
+	);
+
+	// Returning to System follows the emulated OS reduced-motion preference again.
+	await page
+		.locator('[data-setting-row="appearance.reduce_motion"] button', { hasText: /^System$/ })
+		.click();
+	await waitFor(`document.documentElement.dataset.reduceMotion === 'true'`);
 });

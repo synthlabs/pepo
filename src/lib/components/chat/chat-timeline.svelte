@@ -33,6 +33,7 @@
 		translationHasTimestampPlaceholder
 	} from '$lib/chat/message-layout';
 	import { ChatScrollController } from '$lib/chat/scroll-controller';
+	import { reducedMotion } from '$lib/motion.svelte';
 	import { TimelineTimestamps } from '$lib/chat/timestamps.svelte';
 	import {
 		applyTranslationUpdate,
@@ -736,7 +737,7 @@
 								data-chat-translation
 								transition:slide={{
 									easing: quadInOut,
-									duration: historyTranslations.isHistorical(msg) ? 0 : 40
+									duration: historyTranslations.isHistorical(msg) || reducedMotion.active ? 0 : 40
 								}}
 								class="min-w-0 text-wrap wrap-anywhere"
 							>
@@ -765,7 +766,7 @@
 </div>
 {#if showJumpToBottom}
 	<div
-		transition:fade={{ duration: 120 }}
+		transition:fade={{ duration: reducedMotion.active ? 0 : 120 }}
 		class="pointer-events-none absolute inset-x-0 bottom-2 z-10 flex justify-center"
 	>
 		<Button

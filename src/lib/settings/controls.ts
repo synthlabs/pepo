@@ -32,7 +32,7 @@ export interface SettingControl {
 		| 'toggle'
 		| 'number'
 		| 'select'
-		| 'theme'
+		| 'segmented'
 		| 'locale'
 		| 'provider'
 		| 'provider-order'
@@ -694,11 +694,24 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		category: 'app',
 		label: 'Theme',
 		description: 'Colors used across Pepo.',
-		kind: 'theme',
+		kind: 'segmented',
 		options: [
 			{ value: 'system', label: 'System' },
 			{ value: 'light', label: 'Light' },
 			{ value: 'dark', label: 'Dark' }
+		]
+	},
+	{
+		id: 'appearance.reduce_motion',
+		path: 'appearance.reduce_motion',
+		category: 'app',
+		label: 'Reduce motion',
+		description: 'Turn off UI animations and transitions across Pepo.',
+		kind: 'segmented',
+		options: [
+			{ value: 'system', label: 'System' },
+			{ value: 'on', label: 'On' },
+			{ value: 'off', label: 'Off' }
 		]
 	},
 	{

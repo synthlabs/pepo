@@ -2,7 +2,6 @@
 	import { slide } from 'svelte/transition';
 	import { quadInOut } from 'svelte/easing';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { MediaQuery } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import Clock from '@lucide/svelte/icons/clock';
@@ -43,6 +42,7 @@
 		type ChatSendFeedbackTone
 	} from '$lib/chat/send-errors';
 	import { openUserCard } from '$lib/chat/user-card';
+	import { reducedMotion } from '$lib/motion.svelte';
 	import { authState } from '$lib/stores/auth.svelte';
 	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
 	import { cn } from '$lib/utils';
@@ -52,7 +52,6 @@
 	const COUNTER_THRESHOLD = 400;
 	const MENTION_MIN_CHARS = 1;
 	const MENTION_RESULT_LIMIT = 10;
-	const reducedMotion = new MediaQuery('(prefers-reduced-motion: reduce)');
 
 	let timeline = $state<ChatTimeline>();
 	let chatInputEl = $state<HTMLInputElement>();
@@ -842,7 +841,7 @@
 			</div>
 			{#if noticeState.active}
 				<div
-					transition:slide={{ easing: quadInOut, duration: reducedMotion.current ? 0 : 250 }}
+					transition:slide={{ easing: quadInOut, duration: reducedMotion.active ? 0 : 250 }}
 					role={noticeState.tone === 'cooldown' ? 'status' : 'alert'}
 					data-chat-input-error
 					data-chat-input-tone={noticeState.tone}

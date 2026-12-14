@@ -4,13 +4,12 @@
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import NetworkTooltip from './network-tooltip.svelte';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
-	import { captureElementRect } from '$lib/overlay/card-morph';
+	import { captureElementRect, createCornerAnchorRect } from '$lib/overlay/card-morph';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
 	} from '$lib/overlay/content-overlay.svelte';
-	import { cn } from '$lib/utils';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -64,6 +63,17 @@
 	let showNetworkStatus = $derived(
 		Boolean(network?.issues.length) && !contentOverlay?.isPanelOpen('settings')
 	);
+	let sidebarSideOffset = $derived(sidebar.isMobile ? 10 : sidebar.state === 'expanded' ? 26 : 10);
+
+	function resolveMenuCornerAnchorRect() {
+		if (sidebar.isMobile) return null;
+		const triggerRect = captureElementRect(triggerEl);
+		if (!triggerRect) return null;
+		return createCornerAnchorRect({
+			left: triggerRect.left + triggerRect.width + sidebarSideOffset,
+			bottom: triggerRect.top + triggerRect.height
+		});
+	}
 
 	function openOverlayPanel(panel: AppOverlayPanel) {
 		if (!contentOverlay) return;
@@ -75,7 +85,8 @@
 		}
 		contentOverlay.open(panel, {
 			sourceRect,
-			returnFocusEl: triggerEl
+			returnFocusEl: triggerEl,
+			resolveCloseTargetRect: resolveMenuCornerAnchorRect
 		});
 	}
 	let activeAccount = $derived(
@@ -173,13 +184,13 @@
 					</Tooltip.Trigger>
 					<DropdownMenu.Content
 						bind:ref={menuContentEl}
-						class={cn(
-							'border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl',
-							morphingToOverlay && 'data-[state=closed]:animate-none data-[state=closed]:duration-0'
-						)}
+						animate={false}
+						data-account-menu-content
+						data-morphing-to-overlay={morphingToOverlay ? 'true' : undefined}
+						class="morph-popover border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl"
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"
-						sideOffset={10}
+						sideOffset={sidebarSideOffset}
 						onCloseAutoFocus={(event) => {
 							if (morphingToOverlay) {
 								event.preventDefault();
@@ -187,115 +198,118 @@
 							}
 						}}
 					>
-						<DropdownMenu.Label class="p-0 font-normal">
-							<div class="flex items-center gap-3 px-2 py-2.5 text-left">
-								<div class="relative shrink-0">
-									<Avatar.Root class="ring-primary/70 size-10 ring-2">
-										<Avatar.Image
-											src={activeAccount?.avatar ?? ''}
-											alt={activeAccount?.login ?? 'Account'}
-										/>
-										<Avatar.Fallback>{activeAccount?.login ?? '?'}</Avatar.Fallback>
-									</Avatar.Root>
-									{@render providerBadge('', 16, 'bg-background ring-2 ring-popover')}
-								</div>
-								<div class="min-w-0 flex-1">
-									<div class="flex min-w-0 items-center gap-1.5">
-										<span class="truncate text-sm font-semibold">
-											{activeAccount?.login ?? 'Account'}
-										</span>
+						<div class="morph-popover-inner">
+							<DropdownMenu.Label class="p-0 font-normal">
+								<div class="flex items-center gap-3 px-2 py-2.5 text-left">
+									<div class="relative shrink-0">
+										<Avatar.Root class="ring-primary/70 size-10 ring-2">
+											<Avatar.Image
+												src={activeAccount?.avatar ?? ''}
+												alt={activeAccount?.login ?? 'Account'}
+											/>
+											<Avatar.Fallback>{activeAccount?.login ?? '?'}</Avatar.Fallback>
+										</Avatar.Root>
+										{@render providerBadge('', 16, 'bg-background ring-2 ring-popover')}
 									</div>
-									<div class="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
-										{#if isSignedIn}
-											<CircleCheck class={['size-3.5', authStatus.class]} />
-										{:else}
-											<TriangleAlert class={['size-3.5', authStatus.class]} />
-										{/if}
-										<span>{authStatus.label}</span>
+									<div class="min-w-0 flex-1">
+										<div class="flex min-w-0 items-center gap-1.5">
+											<span class="truncate text-sm font-semibold">
+												{activeAccount?.login ?? 'Account'}
+											</span>
+										</div>
+										<div class="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
+											{#if isSignedIn}
+												<CircleCheck class={['size-3.5', authStatus.class]} />
+											{:else}
+												<TriangleAlert class={['size-3.5', authStatus.class]} />
+											{/if}
+											<span>{authStatus.label}</span>
+										</div>
 									</div>
 								</div>
-							</div>
-						</DropdownMenu.Label>
-						<DropdownMenu.Separator class="my-2" />
-						<DropdownMenu.Group>
-							{#if switchableAccounts.length > 0}
-								<DropdownMenu.GroupHeading
-									class="text-muted-foreground px-2 pt-0 pb-1.5 text-[10px] font-semibold tracking-wider uppercase"
-								>
-									Switch to
-								</DropdownMenu.GroupHeading>
-								{#each switchableAccounts as account (account.id)}
-									<DropdownMenu.Item
-										class="my-0.5 gap-3 rounded-md px-2 py-2"
-										onclick={() => onswitchaccount(account.id)}
+							</DropdownMenu.Label>
+							<DropdownMenu.Separator class="my-2" />
+							<DropdownMenu.Group>
+								{#if switchableAccounts.length > 0}
+									<DropdownMenu.GroupHeading
+										class="text-muted-foreground px-2 pt-0 pb-1.5 text-[10px] font-semibold tracking-wider uppercase"
 									>
-										<div class="relative shrink-0">
-											<Avatar.Root class="size-8">
-												<Avatar.Image src={account.avatar} alt={account.login} />
-												<Avatar.Fallback>{account.login}</Avatar.Fallback>
-											</Avatar.Root>
-											{@render providerBadge('', 13, 'bg-background ring-2 ring-popover')}
-										</div>
-										<div class="min-w-0 flex-1">
-											<div class="truncate text-sm font-semibold">{account.login}</div>
-										</div>
-									</DropdownMenu.Item>
-								{/each}
+										Switch to
+									</DropdownMenu.GroupHeading>
+									{#each switchableAccounts as account (account.id)}
+										<DropdownMenu.Item
+											class="my-0.5 gap-3 rounded-md px-2 py-2"
+											onclick={() => onswitchaccount(account.id)}
+										>
+											<div class="relative shrink-0">
+												<Avatar.Root class="size-8">
+													<Avatar.Image src={account.avatar} alt={account.login} />
+													<Avatar.Fallback>{account.login}</Avatar.Fallback>
+												</Avatar.Root>
+												{@render providerBadge('', 13, 'bg-background ring-2 ring-popover')}
+											</div>
+											<div class="min-w-0 flex-1">
+												<div class="truncate text-sm font-semibold">{account.login}</div>
+											</div>
+										</DropdownMenu.Item>
+									{/each}
+								{/if}
+								<DropdownMenu.Item
+									disabled
+									aria-label="Add an account coming soon"
+									class="text-muted-foreground my-0.5 gap-3 rounded-md px-2 py-1.5 data-disabled:opacity-75"
+									onclick={onaddaccount}
+								>
+									<span class="border-border/80 grid size-7 place-items-center rounded-full border">
+										<Plus class="size-4" />
+									</span>
+									<span>Add an account</span>
+								</DropdownMenu.Item>
+							</DropdownMenu.Group>
+							<DropdownMenu.Separator class="my-1" />
+							<DropdownMenu.Group>
+								<DropdownMenu.Item
+									class="rounded-md px-2 py-2"
+									onclick={() => openOverlayPanel('settings')}
+								>
+									<Settings />
+									Settings
+								</DropdownMenu.Item>
+								<DropdownMenu.Item disabled class="rounded-md px-2 py-2 data-disabled:opacity-65">
+									<Bell />
+									Notifications
+								</DropdownMenu.Item>
+								<DropdownMenu.Item class="rounded-md px-2 py-2" onclick={() => (reportOpen = true)}>
+									<Bug />
+									Report a bug
+								</DropdownMenu.Item>
+							</DropdownMenu.Group>
+							<DropdownMenu.Separator class="my-1" />
+							{#if !isSignedIn}
+								<DropdownMenu.Item
+									class="text-destructive focus:text-destructive data-highlighted:text-destructive rounded-md px-2 py-2"
+									onclick={onlogout}
+								>
+									<TriangleAlert />
+									Reauthenticate
+								</DropdownMenu.Item>
+								<DropdownMenu.Separator class="my-1" />
 							{/if}
 							<DropdownMenu.Item
-								disabled
-								aria-label="Add an account coming soon"
-								class="text-muted-foreground my-0.5 gap-3 rounded-md px-2 py-1.5 data-disabled:opacity-75"
-								onclick={onaddaccount}
-							>
-								<span class="border-border/80 grid size-7 place-items-center rounded-full border">
-									<Plus class="size-4" />
-								</span>
-								<span>Add an account</span>
-							</DropdownMenu.Item>
-						</DropdownMenu.Group>
-						<DropdownMenu.Separator class="my-1" />
-						<DropdownMenu.Group>
-							<DropdownMenu.Item
-								class="rounded-md px-2 py-2"
-								onclick={() => openOverlayPanel('settings')}
-							>
-								<Settings />
-								Settings
-							</DropdownMenu.Item>
-							<DropdownMenu.Item disabled class="rounded-md px-2 py-2 data-disabled:opacity-65">
-								<Bell />
-								Notifications
-							</DropdownMenu.Item>
-							<DropdownMenu.Item class="rounded-md px-2 py-2" onclick={() => (reportOpen = true)}>
-								<Bug />
-								Report a bug
-							</DropdownMenu.Item>
-						</DropdownMenu.Group>
-						<DropdownMenu.Separator class="my-1" />
-						{#if !isSignedIn}
-							<DropdownMenu.Item
-								class="text-destructive focus:text-destructive data-highlighted:text-destructive rounded-md px-2 py-2"
+								class="rounded-md px-2 py-2 text-red-600 focus:text-red-600 data-highlighted:text-red-600 dark:text-red-400 dark:focus:text-red-400 dark:data-highlighted:text-red-400"
 								onclick={onlogout}
 							>
-								<TriangleAlert />
-								Reauthenticate
+								<LogOut />
+								Log out
 							</DropdownMenu.Item>
-							<DropdownMenu.Separator class="my-1" />
-						{/if}
-						<DropdownMenu.Item
-							class="rounded-md px-2 py-2 text-red-600 focus:text-red-600 data-highlighted:text-red-600 dark:text-red-400 dark:focus:text-red-400 dark:data-highlighted:text-red-400"
-							onclick={onlogout}
-						>
-							<LogOut />
-							Log out
-						</DropdownMenu.Item>
+						</div>
 					</DropdownMenu.Content>
 				</DropdownMenu.Root>
 				{#if showNetworkStatus && network}<Tooltip.Content
 						class="max-w-xs"
 						side="right"
 						align="end"
+						sideOffset={sidebarSideOffset}
 					>
 						<NetworkTooltip summary={network.summary} />
 					</Tooltip.Content>{/if}

@@ -95,6 +95,19 @@ describe('settings helpers', () => {
 		expect(normalizeAppSettings(legacy).chat.show_system_message_background).toBe(false);
 	});
 
+	it('defaults reduce_motion to system for legacy or invalid values and preserves explicit choices', () => {
+		expect(DEFAULT_APP_SETTINGS.appearance.reduce_motion).toBe('system');
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.appearance.reduce_motion;
+		expect(normalizeAppSettings(legacy).appearance.reduce_motion).toBe('system');
+		for (const choice of ['system', 'on', 'off'] as const) {
+			legacy.appearance.reduce_motion = choice;
+			expect(normalizeAppSettings(legacy).appearance.reduce_motion).toBe(choice);
+		}
+		legacy.appearance.reduce_motion = 'always';
+		expect(normalizeAppSettings(legacy).appearance.reduce_motion).toBe('system');
+	});
+
 	it('discards legacy sidebar settings without mutating the saved object', () => {
 		const legacy = {
 			...structuredClone(DEFAULT_APP_SETTINGS),
