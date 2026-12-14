@@ -99,6 +99,32 @@ fn app_settings(state_syncer: &StateSyncer) -> AppSettings {
         .normalized()
 }
 
+fn hydrate_app_settings<R: tauri::Runtime>(
+    app: &impl StoreExt<R>,
+    state_syncer: &StateSyncer<R>,
+    sync_filename: &str,
+) -> AppSettings {
+    let raw_settings = match app.store(sync_filename) {
+        Ok(store) => store
+            .get(APP_SETTINGS_KEY)
+            .unwrap_or(serde_json::Value::Null),
+        Err(err) => {
+            warn!(
+                key = APP_SETTINGS_KEY,
+                error = %err,
+                "failed to open disk store for app settings; using defaults"
+            );
+            serde_json::Value::Null
+        }
+    };
+    let (settings, migrated_settings) = types::migrate_app_settings(raw_settings);
+    if migrated_settings {
+        info!("migrated legacy app settings into notifications");
+    }
+    state_syncer.set(APP_SETTINGS_KEY, settings.clone());
+    settings
+}
+
 fn normalize_channel_login(login: &str) -> String {
     login.trim().to_lowercase()
 }
@@ -766,6 +792,7 @@ pub fn run() {
     sync_cfg
         .persist_keys
         .insert(APP_SETTINGS_KEY.to_owned(), true);
+    let sync_filename = sync_cfg.filename.clone();
 
     let builder = tauri::Builder::default()
         .plugin(
@@ -873,17 +900,11 @@ pub fn run() {
                 chat::users::USER_DIRECTORY_KEY,
                 chat::users::UserDirectoryState::default(),
             );
-            let raw_settings: serde_json::Value = state_syncer.load(APP_SETTINGS_KEY);
-            let (settings, migrated_settings) = types::migrate_app_settings(raw_settings);
+            let settings = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
             app.manage(DesktopNotifications::new(
                 settings.notifications.desktop_enabled,
                 settings.notifications.sound_enabled,
             ));
-            if migrated_settings {
-                state_syncer.update(APP_SETTINGS_KEY, settings.clone(), true);
-            } else {
-                state_syncer.set(APP_SETTINGS_KEY, settings.clone());
-            }
             app.manage(NetworkRuntime::default());
             app.manage(UserCardRuntime::default());
             let catalog_app = app.handle().clone();
@@ -1168,5 +1189,115 @@ mod tests {
             payload["auth_state"]["token"]["refresh_token"],
             "[redacted]"
         );
+    }
+
+    fn temp_state_store_path(tag: &str) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "pepo-app-settings-hydrate-{}-{}-{unique}",
+            std::process::id(),
+            tag
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp store dir");
+        dir.join("state.json")
+    }
+
+    #[test]
+    fn hydrate_app_settings_migrates_legacy_store_and_registers_typed_entry() {
+        let store_path = temp_state_store_path("legacy");
+        std::fs::write(
+            &store_path,
+            serde_json::json!({
+                "app_settings": {
+                    "chat": {
+                        "desktop_mention_notifications": true,
+                        "desktop_mention_notification_sound": false,
+                        "mention_alert_mode": "only_when_unfocused",
+                        "mention_match_case": true,
+                        "mention_match_whole_username": false,
+                        "mention_match_bare_username": false
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy state.json");
+
+        let mut sync_cfg = StateSyncerConfig {
+            filename: store_path.to_string_lossy().into_owned(),
+            ..StateSyncerConfig::default()
+        };
+        sync_cfg
+            .persist_keys
+            .insert(APP_SETTINGS_KEY.to_owned(), true);
+        let sync_filename = sync_cfg.filename.clone();
+
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .plugin(tauri_svelte_synced_store::plugin(sync_cfg))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock tauri app");
+
+        let state_syncer = app
+            .state::<StateSyncer<tauri::test::MockRuntime>>()
+            .inner()
+            .clone();
+        let hydrated = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
+        let snapshotted = state_syncer.snapshot::<AppSettings>(APP_SETTINGS_KEY);
+
+        assert!(hydrated.notifications.desktop_enabled);
+        assert!(!hydrated.notifications.sound_enabled);
+        assert_eq!(
+            hydrated.notifications.mention_alert_mode,
+            types::MentionAlertMode::OnlyWhenUnfocused
+        );
+        assert!(snapshotted.notifications.desktop_enabled);
+        assert!(!snapshotted.notifications.sound_enabled);
+        assert!(snapshotted.notifications.mention_match_case);
+        assert!(!snapshotted.notifications.mention_match_whole_username);
+        assert!(!snapshotted.notifications.mention_match_bare_username);
+
+        let persisted = app
+            .store(&sync_filename)
+            .expect("open disk store")
+            .get(APP_SETTINGS_KEY)
+            .expect("persisted app_settings");
+        assert_eq!(persisted["notifications"]["desktop_enabled"], true);
+        assert_eq!(persisted["notifications"]["sound_enabled"], false);
+
+        let _ = std::fs::remove_dir_all(store_path.parent().unwrap());
+    }
+
+    #[test]
+    fn hydrate_app_settings_uses_defaults_when_store_key_missing() {
+        let store_path = temp_state_store_path("fresh");
+        let mut sync_cfg = StateSyncerConfig {
+            filename: store_path.to_string_lossy().into_owned(),
+            ..StateSyncerConfig::default()
+        };
+        sync_cfg
+            .persist_keys
+            .insert(APP_SETTINGS_KEY.to_owned(), true);
+        let sync_filename = sync_cfg.filename.clone();
+
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .plugin(tauri_svelte_synced_store::plugin(sync_cfg))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock tauri app");
+
+        let state_syncer = app
+            .state::<StateSyncer<tauri::test::MockRuntime>>()
+            .inner()
+            .clone();
+        let hydrated = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
+        let snapshotted = state_syncer.snapshot::<AppSettings>(APP_SETTINGS_KEY);
+
+        assert!(!hydrated.notifications.desktop_enabled);
+        assert!(hydrated.notifications.sound_enabled);
+        assert!(!snapshotted.notifications.went_live_enabled);
+
+        let _ = std::fs::remove_dir_all(store_path.parent().unwrap());
     }
 }
