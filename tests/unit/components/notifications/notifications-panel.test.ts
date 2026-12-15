@@ -254,17 +254,50 @@ describe('NotificationsPanel', () => {
 		});
 		await flushUi();
 
-		expect(host.querySelector('[data-notifications-empty="all"]')).not.toBeNull();
+		const allEmpty = host.querySelector<HTMLElement>('[data-notifications-empty="all"]')!;
+		expect(allEmpty).not.toBeNull();
+		expect(allEmpty.textContent).toContain('No notifications yet');
+		expect(allEmpty.textContent).toContain('Mentions and go-live alerts from this session.');
+		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 		const clearBtn = host.querySelector<HTMLButtonElement>('[data-notifications-clear]')!;
 		expect(clearBtn.disabled).toBe(true);
-		host.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
-		expect(settingsOpened).toBe(1);
+
+		host.querySelector<HTMLButtonElement>('[data-notifications-filter="mentions"]')!.click();
+		await flushUi();
+		const mentionsEmpty = host.querySelector<HTMLElement>('[data-notifications-empty="mentions"]')!;
+		expect(mentionsEmpty).not.toBeNull();
+		expect(mentionsEmpty.textContent).toContain('No mentions yet');
+		expect(mentionsEmpty.textContent).toContain('Messages with your username in them.');
+		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 
 		host.querySelector<HTMLButtonElement>('[data-notifications-filter="went_live"]')!.click();
 		await flushUi();
-		expect(host.querySelector('[data-notifications-empty="went_live"]')).not.toBeNull();
-		host.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
-		expect(settingsOpened).toBe(2);
+		const unconfiguredEmpty = host.querySelector<HTMLElement>(
+			'[data-notifications-empty="went_live"]'
+		)!;
+		expect(unconfiguredEmpty).not.toBeNull();
+		expect(unconfiguredEmpty.textContent).toContain("Go-live alerts aren't set up");
+		expect(unconfiguredEmpty.textContent).toContain(
+			'Turn them on and pick which channels to alert on.'
+		);
+		const emptySettingsBtn = host.querySelector<HTMLButtonElement>(
+			'[data-notifications-empty-settings]'
+		)!;
+		expect(emptySettingsBtn.textContent?.trim()).toBe('Settings');
+		emptySettingsBtn.click();
+		expect(settingsOpened).toBe(1);
+
+		const configuredSettings = structuredClone(DEFAULT_APP_SETTINGS);
+		configuredSettings.notifications.went_live_enabled = true;
+		configuredSettings.notifications.went_live_channels = [{ provider: 'twitch', login: 'luna' }];
+		native.emitSettings(configuredSettings);
+		await flushUi();
+		const configuredEmpty = host.querySelector<HTMLElement>(
+			'[data-notifications-empty="went_live"]'
+		)!;
+		expect(configuredEmpty.textContent).toContain('No go-live alerts yet');
+		expect(configuredEmpty.textContent).toContain('Updates when a configured channel goes live.');
+		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 		expect(cleared).toBe(0);
 	});
 });

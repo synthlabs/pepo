@@ -361,7 +361,7 @@ describe('settings page', () => {
 	it('manages went-live channels with followed suggestions, Twitch lookup validation, and removal', async () => {
 		await click('[data-settings-category="notifications"]');
 		expect(element('#setting-notifications-went_live_enabled').ariaChecked).toBe('true');
-		expect(element('[data-went-live-empty]').textContent).toContain('No channels added yet');
+		expect(element('[data-went-live-empty]').textContent?.trim()).toBe('No channels added yet.');
 
 		// Picking a followed channel adds it immediately without hitting Twitch lookup.
 		const input = element<HTMLInputElement>('[data-went-live-input]');

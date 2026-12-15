@@ -181,29 +181,17 @@
 					{#if filter === 'all'}
 						<p class="text-sm font-medium">No notifications yet</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
-							Mentions in joined chats and watched channels going live will appear here for this
-							session.
+							Mentions and go-live alerts from this session.
 						</p>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							class="mt-4 h-8 text-xs"
-							data-notifications-empty-settings
-							onclick={() => onopensettings()}
-						>
-							Notification settings
-						</Button>
 					{:else if filter === 'mentions'}
 						<p class="text-sm font-medium">No mentions yet</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
-							Messages mentioning your username in joined chats will appear here.
+							Messages with your username in them.
 						</p>
 					{:else if wentLiveUnconfigured}
-						<p class="text-sm font-medium">No went-live alerts yet</p>
-						<p class="text-muted-foreground mt-1 max-w-[28ch] text-xs leading-5">
-							Enable went-live alerts and add channels in Notification settings to see when they
-							start streaming.
+						<p class="text-sm font-medium">Go-live alerts aren't set up</p>
+						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
+							Turn them on and pick which channels to alert on.
 						</p>
 						<Button
 							type="button"
@@ -213,12 +201,12 @@
 							data-notifications-empty-settings
 							onclick={() => onopensettings()}
 						>
-							Manage went-live channels
+							Settings
 						</Button>
 					{:else}
-						<p class="text-sm font-medium">No channels went live yet</p>
+						<p class="text-sm font-medium">No go-live alerts yet</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
-							Watched channels that go live during this session will appear here.
+							Updates when a configured channel goes live.
 						</p>
 					{/if}
 				</div>

@@ -253,8 +253,6 @@
 			{/each}
 		</ul>
 	{:else}
-		<p class="text-muted-foreground text-xs" data-went-live-empty>
-			No channels added yet. Add a channel above to get notified when it goes live.
-		</p>
+		<p class="text-muted-foreground text-xs" data-went-live-empty>No channels added yet.</p>
 	{/if}
 </div>
