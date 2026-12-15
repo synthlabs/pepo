@@ -295,7 +295,7 @@ for (const scenario of themes) {
 		);
 		assert.equal(settingsNotificationsActive, 'page');
 
-		// Close Settings via Escape, reopen Notifications, click a row to jump to channel, and verify Clear all.
+		// Close Settings via Escape after Notifications morph and verify Home focus restoration.
 		await pressKey('Escape');
 		await waitFor(`!document.querySelector('[data-content-overlay]')`);
 		assert.equal(
@@ -304,7 +304,42 @@ for (const scenario of themes) {
 			'Settings Escape after Notifications morph focuses main landmark on Home'
 		);
 
+		// Reopen Notifications -> morph to Settings -> click avatar trigger to swap cleanly without overlap.
 		await openNotifications();
+		await evaluate(`document.querySelector('[data-notifications-settings]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+		);
+		await app.page.locator('[data-account-menu-trigger]').click();
+		await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+		assert.equal(
+			await evaluate(`!!document.querySelector('[data-content-overlay]')`),
+			false,
+			'Settings overlay closes immediately when opening the account menu'
+		);
+		await pressKey('Escape');
+		await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+		assert.equal(
+			await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
+			true,
+			'Account menu Escape after Settings swap focuses main landmark on Home'
+		);
+
+		// Reopen Notifications, then click the avatar trigger to swap cleanly without overlapping Notifications.
+		await openNotifications();
+		await app.page.locator('[data-account-menu-trigger]').click();
+		await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+		assert.equal(
+			await evaluate(`!!document.querySelector('[data-content-overlay]')`),
+			false,
+			'Notifications overlay closes immediately when opening the account menu'
+		);
+		await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+
+		// Click a notification row to jump to channel.
 		await evaluate(`document.querySelector('[data-notification-sequence="2"]').click()`);
 		await waitFor(`!document.querySelector('[data-content-overlay]')`);
 		const navigatedPath = await evaluate<string>(`location.pathname`);
@@ -321,7 +356,7 @@ for (const scenario of themes) {
 			'Notifications Escape focuses chat input in chat'
 		);
 
-		// Verify 9+ avatar cap and 99+ menu cap + Clear all.
+		// Verify 9+ avatar cap and 99+ menu cap, read-on-swap via avatar click, and Clear all.
 		const manyItems = Array.from({ length: 105 }, (_, i) => ({
 			...SAMPLE_NOTIFICATIONS.items[1],
 			sequence: i + 10,
@@ -342,6 +377,22 @@ for (const scenario of themes) {
 			`document.querySelector('[data-notifications-menu-badge]')?.textContent?.trim() ?? ''`
 		);
 		assert.equal(bulkMenuBadge, '99+');
+		await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+
+		// Swapping from unread Notifications to the account menu closes the overlay and flushes read state.
+		await app.page.locator('[data-account-menu-trigger]').click();
+		await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+		assert.equal(
+			await evaluate(`!!document.querySelector('[data-content-overlay]')`),
+			false,
+			'Unread Notifications overlay closes immediately on avatar click'
+		);
+		await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+		await waitFor(`!document.querySelector('[data-notifications-menu-badge]')`);
+
 		await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
 		await waitFor(
 			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`

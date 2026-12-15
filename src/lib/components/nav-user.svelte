@@ -166,6 +166,7 @@
 							morphingToOverlay = false;
 							menuCloseAction = 'dismiss';
 							externalFocusTarget = null;
+							contentOverlay?.close({ immediate: true, restoreFocus: false });
 						}
 					}}
 				>

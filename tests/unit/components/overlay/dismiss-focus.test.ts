@@ -230,4 +230,64 @@ describe('NavUser dismiss focus behavior', () => {
 		expect(document.activeElement).toBe(externalControl);
 		expect(document.activeElement).not.toBe(chatInput);
 	});
+
+	it('closes any open or transitioning content overlay immediately when opening the account menu without stealing focus', async () => {
+		const { contentOverlay } = await mountFixture(true);
+		const chatInput = document.querySelector<HTMLInputElement>('[data-chat-input]')!;
+
+		// Open Notifications from account menu and settle to open.
+		await openAccountMenu();
+		document.querySelector<HTMLElement>('[data-account-menu-notifications]')!.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('notifications');
+		contentOverlay.markOpen();
+		expect(contentOverlay.phase).toBe('open');
+
+		// Clicking the avatar trigger closes Notifications immediately without returning focus to chat input.
+		await openAccountMenu();
+		expect(contentOverlay.phase).toBe('closed');
+		expect(contentOverlay.panel).toBeNull();
+		expect(document.activeElement).not.toBe(chatInput);
+
+		// Dismissing the swapped-in account menu via Escape still focuses chat input.
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).toBeNull();
+		expect(document.activeElement).toBe(chatInput);
+
+		// Same swap behavior when Settings is open.
+		await openAccountMenu();
+		const settingsItem = Array.from(
+			document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+		).find((el) => el.textContent?.trim() === 'Settings')!;
+		settingsItem.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('settings');
+		contentOverlay.markOpen();
+
+		await openAccountMenu();
+		expect(contentOverlay.phase).toBe('closed');
+		expect(contentOverlay.panel).toBeNull();
+		expect(document.activeElement).not.toBe(chatInput);
+
+		// Opening the account menu mid-opening cancels the opening overlay cleanly.
+		document.querySelector<HTMLElement>('[data-account-menu-notifications]')!.click();
+		await flushUi();
+		expect(contentOverlay.phase).toBe('opening');
+		await openAccountMenu();
+		expect(contentOverlay.phase).toBe('closed');
+		expect(contentOverlay.panel).toBeNull();
+
+		// Opening the account menu mid-closing clears pending return focus so finishClose cannot steal focus.
+		document.querySelector<HTMLElement>('[data-account-menu-notifications]')!.click();
+		await flushUi();
+		contentOverlay.markOpen();
+		contentOverlay.close();
+		expect(contentOverlay.phase).toBe('closing');
+		await openAccountMenu();
+		expect(contentOverlay.phase).toBe('closed');
+		expect(contentOverlay.panel).toBeNull();
+		contentOverlay.finishClose();
+		expect(document.activeElement).not.toBe(chatInput);
+	});
 });
