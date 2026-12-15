@@ -419,29 +419,48 @@ describe('settings helpers', () => {
 });
 
 describe('chat engine settings', () => {
-	it('defaults join policy and divider for existing settings while preserving explicit choices', () => {
+	it('defaults background collection and divider while dropping legacy join_mode', () => {
 		const old = structuredClone(DEFAULT_APP_SETTINGS);
-		delete (old.chat as Partial<typeof old.chat>).join_mode;
+		delete (old.chat as Partial<typeof old.chat>).background_collection;
 		delete (old.chat as Partial<typeof old.chat>).show_history_divider;
-		expect(normalizeAppSettings(old).chat.join_mode).toBe('all');
-		expect(normalizeAppSettings(old).chat.show_history_divider).toBe(true);
 		Object.assign(old.chat, { join_mode: 'single' });
-		old.chat.show_history_divider = false;
-		expect(normalizeAppSettings(old).chat.join_mode).toBe('open');
-		expect(normalizeAppSettings(old).chat.show_history_divider).toBe(false);
+		const normalized = normalizeAppSettings(old);
+		expect(normalized.chat.background_collection).toEqual(['recent', 'live', 'offline']);
+		expect(normalized.chat).not.toHaveProperty('join_mode');
+		expect(normalized.chat.show_history_divider).toBe(true);
+
+		const openOnly = structuredClone(DEFAULT_APP_SETTINGS);
+		openOnly.chat.background_collection = [];
+		openOnly.chat.show_history_divider = false;
+		expect(normalizeAppSettings(openOnly).chat.background_collection).toEqual([]);
+		expect(normalizeAppSettings(openOnly).chat.show_history_divider).toBe(false);
 	});
-	it('migrates legacy policies and defaults moderation notices while preserving opt-out', () => {
-		for (const [saved, expected] of [
-			['live', 'recent'],
-			['single', 'open'],
-			['all', 'all'],
-			['recent', 'recent'],
-			['open', 'open']
-		]) {
+	it('normalizes background collection combinations and defaults moderation notices while preserving opt-out', () => {
+		const unordered = structuredClone(DEFAULT_APP_SETTINGS);
+		Object.assign(unordered.chat, {
+			background_collection: ['offline', 'live', 'offline', 'invalid', 'recent']
+		});
+		expect(normalizeAppSettings(unordered).chat.background_collection).toEqual([
+			'recent',
+			'live',
+			'offline'
+		]);
+
+		for (const combo of [
+			[],
+			['recent'],
+			['live'],
+			['offline'],
+			['recent', 'live'],
+			['recent', 'offline'],
+			['live', 'offline'],
+			['recent', 'live', 'offline']
+		] as const) {
 			const value = structuredClone(DEFAULT_APP_SETTINGS);
-			Object.assign(value.chat, { join_mode: saved });
-			expect(normalizeAppSettings(value).chat.join_mode).toBe(expected);
+			value.chat.background_collection = [...combo];
+			expect(normalizeAppSettings(value).chat.background_collection).toEqual([...combo]);
 		}
+
 		const old = structuredClone(DEFAULT_APP_SETTINGS);
 		delete (old.chat as Partial<typeof old.chat>).moderation_notices_enabled;
 		expect(normalizeAppSettings(old).chat.moderation_notices_enabled).toBe(true);

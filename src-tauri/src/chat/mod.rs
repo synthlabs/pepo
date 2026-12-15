@@ -957,10 +957,17 @@ impl ChatEngine {
         self.wake();
     }
     pub fn configure(self: &Arc<Self>, settings: ChatSettings) {
+        let settings = settings.normalized();
         let formatter = self.timestamps.configure(&settings);
         let mut s = self.state.lock().unwrap();
         s.repository.set_limit(settings.message_limit);
+        let keep_recent = settings.collection_policy().recent;
         s.settings = settings;
+        if !keep_recent {
+            for rooms in s.providers.values_mut() {
+                rooms.membership.clear_recent();
+            }
+        }
         s.refresh_notice_rosters();
         drop(s);
         if let Some(formatter) = formatter {
@@ -1296,8 +1303,9 @@ impl EngineState {
                     .values()
                     .any(|other| other.provider == lease.provider && matches!(&other.kind, LeaseKind::Room(other_login) if other_login == &login))
                 {
+                    let record_recent = self.settings.collection_policy().recent;
                     let rooms = self.rooms_for_mut(lease.provider);
-                    rooms.membership.close(&login, rooms.recent_limit);
+                    rooms.membership.close(&login, record_recent, rooms.recent_limit);
                     self.translations.close(&RoomRoute::new(lease.provider, &login));
                 }
                 self.refresh_notice_roster_for(lease.provider);

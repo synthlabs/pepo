@@ -129,7 +129,7 @@ pub fn metadata_priority(
             return Some(0);
         }
         membership
-            .intended(state.settings.join_mode)
+            .intended(state.settings.collection_policy())
             .contains(login)
             .then_some(2)
     })

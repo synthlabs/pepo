@@ -39,7 +39,8 @@ export interface SettingControl {
 		| 'locale'
 		| 'provider'
 		| 'provider-order'
-		| 'went-live-channels';
+		| 'went-live-channels'
+		| 'background-collection';
 	more?: boolean;
 	unit?: string;
 	max?: number;
@@ -277,19 +278,14 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...chatMore,
-		id: 'chat.join_mode',
-		path: 'chat.join_mode',
+		id: 'chat.background_collection',
+		path: 'chat.background_collection',
 		label: 'Background chat collection',
 		description:
-			'Choose which channels keep collecting messages in the background so history is ready when you switch to them.',
-		info: 'Pepo can listen to up to 50 channels at once. Open chats always take priority; when all slots are in use, the most recently opened chats win.',
-		keywords: ['channel join mode'],
-		kind: 'select',
-		options: [
-			{ value: 'all', label: 'Live followed & open chats' },
-			{ value: 'recent', label: 'Open & recently closed chats' },
-			{ value: 'open', label: 'Open chats only' }
-		]
+			'Choose which channel categories keep collecting messages in the background so history and mentions stay up to date.',
+		info: 'Pepo can collect up to 50 channels at once in fixed priority order: Open (always included), Recent (channels visited this session while Recent is checked, newest first), Live (live followed channels), then Offline (offline followed channels).',
+		keywords: ['channel join mode', 'all', 'open', 'recent', 'live', 'offline'],
+		kind: 'background-collection'
 	},
 	{
 		...chatMore,

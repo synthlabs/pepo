@@ -985,4 +985,73 @@ describe('settings page', () => {
 		expect(element('#setting-chat-show_timestamps').getAttribute('aria-checked')).toBe('false');
 		expect(element('[data-settings-status]').getAttribute('aria-label')).toBe('Settings saved');
 	});
+
+	it('edits, toggles All, keeps Open required, and restores background chat collection', async () => {
+		await click('[aria-controls="settings-more-chat"]');
+		expect(element('[data-background-collection-summary]').textContent?.trim()).toBe('All');
+
+		await click('#setting-chat-background_collection');
+		expect(element('[data-background-collection-option="all"]').getAttribute('aria-checked')).toBe(
+			'true'
+		);
+		expect(element('[data-background-collection-option="open"]').getAttribute('aria-checked')).toBe(
+			'true'
+		);
+		expect(
+			element('[data-background-collection-option="open"]').getAttribute('aria-disabled')
+		).toBe('true');
+		for (const category of ['recent', 'live', 'offline']) {
+			expect(
+				element(`[data-background-collection-option="${category}"]`).getAttribute('aria-checked')
+			).toBe('true');
+		}
+
+		// Clicking All when everything is checked unchecks optional categories and leaves Open.
+		await click('[data-background-collection-option="all"]');
+		expect(native.writes.at(-1)?.chat.background_collection).toEqual([]);
+		expect(element('[data-background-collection-summary]').textContent?.trim()).toBe('Open only');
+		expect(element('[data-background-collection-option="all"]').getAttribute('aria-checked')).toBe(
+			'false'
+		);
+		expect(element('[data-background-collection-option="open"]').getAttribute('aria-checked')).toBe(
+			'true'
+		);
+
+		// Selecting individual categories updates summary, keeps canonical priority order, and marks All mixed.
+		await click('[data-background-collection-option="offline"]');
+		expect(native.writes.at(-1)?.chat.background_collection).toEqual(['offline']);
+		expect(element('[data-background-collection-summary]').textContent?.trim()).toBe(
+			'Open, Offline'
+		);
+		expect(element('[data-background-collection-option="all"]').getAttribute('aria-checked')).toBe(
+			'mixed'
+		);
+
+		await click('[data-background-collection-option="recent"]');
+		expect(native.writes.at(-1)?.chat.background_collection).toEqual(['recent', 'offline']);
+		expect(element('[data-background-collection-summary]').textContent?.trim()).toBe(
+			'Open, Recent, Offline'
+		);
+
+		// Clicking All from a partial selection selects every category again.
+		await click('[data-background-collection-option="all"]');
+		expect(native.writes.at(-1)?.chat.background_collection).toEqual(['recent', 'live', 'offline']);
+		expect(element('[data-background-collection-summary]').textContent?.trim()).toBe('All');
+
+		// Restoring a saved subset updates the rendered trigger and menu state.
+		const saved = structuredClone(DEFAULT_APP_SETTINGS);
+		saved.chat.background_collection = ['live'];
+		native.emit(saved);
+		await flushUi();
+		expect(element('[data-background-collection-summary]').textContent?.trim()).toBe('Open, Live');
+		expect(element('[data-background-collection-option="live"]').getAttribute('aria-checked')).toBe(
+			'true'
+		);
+		expect(
+			element('[data-background-collection-option="recent"]').getAttribute('aria-checked')
+		).toBe('false');
+		expect(
+			element('[data-background-collection-option="offline"]').getAttribute('aria-checked')
+		).toBe('false');
+	});
 });

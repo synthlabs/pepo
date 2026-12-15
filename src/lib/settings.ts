@@ -1,10 +1,17 @@
 import type {
 	AppearanceTheme,
 	AppSettings,
+	BackgroundChatCollection,
 	EmoteProviderId,
 	ReduceMotionPreference,
 	WentLiveChannel
 } from '$lib/bindings';
+
+export const BACKGROUND_CHAT_COLLECTION_ORDER: readonly BackgroundChatCollection[] = [
+	'recent',
+	'live',
+	'offline'
+];
 
 const DEFAULT_LOGIN_ACTIVATION_DELAY_MS = 2200;
 const LEGACY_LOGIN_ACTIVATION_DELAY_MS = new Set([500, 1400]);
@@ -20,7 +27,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		capture_window_errors: true
 	},
 	chat: {
-		join_mode: 'all',
+		background_collection: ['recent', 'live', 'offline'],
 		show_history_divider: true,
 		message_limit: 500,
 		initial_history_rows: 40,
@@ -136,6 +143,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 	const appearance = source.appearance ?? DEFAULT_APP_SETTINGS.appearance;
 	const diagnostics = source.diagnostics ?? DEFAULT_APP_SETTINGS.diagnostics;
 	const rawChat = (source.chat ?? DEFAULT_APP_SETTINGS.chat) as AppSettings['chat'] & {
+		join_mode?: unknown;
 		desktop_mention_notifications?: unknown;
 		desktop_mention_notification_sound?: unknown;
 		mention_alert_mode?: unknown;
@@ -144,6 +152,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 		mention_match_bare_username?: unknown;
 	};
 	const chat = { ...rawChat };
+	delete chat.join_mode;
 	delete chat.desktop_mention_notifications;
 	delete chat.desktop_mention_notification_sound;
 	delete chat.mention_alert_mode;
@@ -215,12 +224,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				chat.initial_history_rows <= MAX_INITIAL_HISTORY_ROWS
 					? chat.initial_history_rows
 					: DEFAULT_APP_SETTINGS.chat.initial_history_rows,
-			join_mode:
-				String(chat.join_mode) === 'live' || chat.join_mode === 'recent'
-					? 'recent'
-					: String(chat.join_mode) === 'single' || chat.join_mode === 'open'
-						? 'open'
-						: 'all',
+			background_collection: normalizeBackgroundCollection(chat.background_collection),
 			retry_rejected_sends: chat.retry_rejected_sends !== false,
 			moderation_notices_enabled:
 				typeof chat.moderation_notices_enabled === 'boolean'
@@ -531,4 +535,15 @@ function normalizeWentLiveChannels(channels: unknown): WentLiveChannel[] {
 		normalized.push({ provider, login });
 	}
 	return normalized;
+}
+
+export function normalizeBackgroundCollection(value: unknown): BackgroundChatCollection[] {
+	if (!Array.isArray(value)) return [...BACKGROUND_CHAT_COLLECTION_ORDER];
+	const present = new Set<BackgroundChatCollection>();
+	for (const entry of value) {
+		if (entry === 'recent' || entry === 'live' || entry === 'offline') {
+			present.add(entry);
+		}
+	}
+	return BACKGROUND_CHAT_COLLECTION_ORDER.filter((category) => present.has(category));
 }

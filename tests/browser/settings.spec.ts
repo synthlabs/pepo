@@ -611,12 +611,56 @@ for (const scenario of cases) {
 			),
 			'true'
 		);
+		assert.equal(
+			await evaluate(
+				`document.querySelector('[data-background-collection-summary]')?.textContent?.trim()`
+			),
+			'All'
+		);
+		await click('#setting-chat-background_collection');
+		await waitFor(`!!document.querySelector('[data-background-collection-menu]')`);
 		assert.deepEqual(
 			await evaluate(
-				`Array.from(document.querySelector('#setting-chat-join_mode').options, option => option.value)`
+				`Array.from(document.querySelectorAll('[data-background-collection-option]'), el => ({
+					option: el.getAttribute('data-background-collection-option'),
+					checked: el.getAttribute('aria-checked'),
+					disabled: el.getAttribute('aria-disabled')
+				}))`
 			),
-			['all', 'recent', 'open']
+			[
+				{ option: 'all', checked: 'true', disabled: 'false' },
+				{ option: 'open', checked: 'true', disabled: 'true' },
+				{ option: 'recent', checked: 'true', disabled: 'false' },
+				{ option: 'live', checked: 'true', disabled: 'false' },
+				{ option: 'offline', checked: 'true', disabled: 'false' }
+			]
 		);
+		await click('[data-background-collection-option="all"]');
+		await waitFor(
+			`JSON.stringify(window.settingsNative.writes.at(-1)?.chat.background_collection) === '[]'`
+		);
+		assert.equal(
+			await evaluate(
+				`document.querySelector('[data-background-collection-summary]')?.textContent?.trim()`
+			),
+			'Open only'
+		);
+		await click('[data-background-collection-option="recent"]');
+		await waitFor(
+			`JSON.stringify(window.settingsNative.writes.at(-1)?.chat.background_collection) === '["recent"]'`
+		);
+		assert.equal(
+			await evaluate(
+				`document.querySelector('[data-background-collection-option="all"]')?.getAttribute('aria-checked')`
+			),
+			'mixed'
+		);
+		await click('[data-background-collection-option="all"]');
+		await waitFor(
+			`JSON.stringify(window.settingsNative.writes.at(-1)?.chat.background_collection) === '["recent","live","offline"]'`
+		);
+		await app.page.keyboard.press('Escape');
+		await waitFor(`!document.querySelector('[data-background-collection-menu]')`);
 		await evaluate(
 			`document.querySelector('#settings-more-chat').scrollIntoView({ block: 'start' })`
 		);

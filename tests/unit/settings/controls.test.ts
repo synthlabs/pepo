@@ -168,6 +168,26 @@ describe('settings controls', () => {
 		expect(matchingControls('ban timeout').map((item) => item.id)).toContain(control.id);
 		expect(resetSettingsPatch('chat').chat?.moderation_notices_enabled).toBe(true);
 	});
+	it('keeps background chat collection in advanced Chat settings, searchable, and resettable to all', () => {
+		const control = SETTINGS_CONTROLS.find((item) => item.id === 'chat.background_collection')!;
+		expect(control).toMatchObject({
+			more: true,
+			category: 'chat',
+			path: 'chat.background_collection',
+			kind: 'background-collection',
+			label: 'Background chat collection'
+		});
+		for (const query of ['background chat collection', 'recent', 'live', 'offline', 'open']) {
+			expect(matchingControls(query).map((item) => item.id)).toContain(control.id);
+		}
+		for (const category of ['chat', 'all'] as const) {
+			expect(resetSettingsPatch(category).chat?.background_collection).toEqual([
+				'recent',
+				'live',
+				'offline'
+			]);
+		}
+	});
 	it('keeps badge size in Chat advanced settings and resets with Chat', () => {
 		const control = SETTINGS_CONTROLS.find((item) => item.id === 'chat.inline_badge_px')!;
 		expect(control).toMatchObject({

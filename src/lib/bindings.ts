@@ -81,6 +81,8 @@ export type AuthState = {
 	token: UserToken | null,
 };
 
+export type BackgroundChatCollection = "recent" | "live" | "offline";
+
 export type Badge = {
 	/**  An ID that identifies this set of chat badges. For example, Bits or Subscriber. */
 	set_id: string,
@@ -229,8 +231,6 @@ export type ChatFeedRequest = {
 	revision: number,
 };
 
-export type ChatJoinMode = "all" | "recent" | "live" | "open" | "single";
-
 export type ChatRoomInfo = {
 	broadcaster_id: string,
 	broadcaster_login: string,
@@ -271,7 +271,7 @@ export type ChatSendKeyEvent = {
 };
 
 export type ChatSettings = {
-	join_mode: ChatJoinMode,
+	background_collection: BackgroundChatCollection[],
 	show_history_divider: boolean,
 	message_limit: number,
 	initial_history_rows: number,

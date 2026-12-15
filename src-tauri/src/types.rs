@@ -437,15 +437,50 @@ pub enum AppearanceTheme {
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 #[serde(rename_all = "snake_case")]
-pub enum ChatJoinMode {
-    #[default]
-    All,
-    #[serde(alias = "live")]
+pub enum BackgroundChatCollection {
     Recent,
-    #[serde(alias = "single")]
-    Open,
+    Live,
+    Offline,
+}
+
+impl BackgroundChatCollection {
+    pub const ALL: [Self; 3] = [Self::Recent, Self::Live, Self::Offline];
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChatCollectionPolicy {
+    pub recent: bool,
+    pub live: bool,
+    pub offline: bool,
+}
+
+impl ChatCollectionPolicy {
+    pub const ALL: Self = Self {
+        recent: true,
+        live: true,
+        offline: true,
+    };
+    pub const OPEN_ONLY: Self = Self {
+        recent: false,
+        live: false,
+        offline: false,
+    };
+
+    pub fn from_categories(categories: &[BackgroundChatCollection]) -> Self {
+        let mut policy = Self::OPEN_ONLY;
+        for category in categories {
+            match category {
+                BackgroundChatCollection::Recent => policy.recent = true,
+                BackgroundChatCollection::Live => policy.live = true,
+                BackgroundChatCollection::Offline => policy.offline = true,
+            }
+        }
+        policy
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -465,7 +500,7 @@ impl Default for DiagnosticsSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct ChatSettings {
-    pub join_mode: ChatJoinMode,
+    pub background_collection: Vec<BackgroundChatCollection>,
     pub show_history_divider: bool,
     pub message_limit: usize,
     pub initial_history_rows: u32,
@@ -498,7 +533,7 @@ pub struct ChatSettings {
 impl Default for ChatSettings {
     fn default() -> Self {
         Self {
-            join_mode: ChatJoinMode::All,
+            background_collection: BackgroundChatCollection::ALL.to_vec(),
             show_history_divider: true,
             message_limit: 500,
             initial_history_rows: 40,
@@ -650,8 +685,21 @@ pub enum UserCardPlacement {
 }
 
 impl ChatSettings {
+    pub fn collection_policy(&self) -> ChatCollectionPolicy {
+        ChatCollectionPolicy::from_categories(&self.background_collection)
+    }
+
     pub fn normalized(mut self) -> Self {
         let defaults = Self::default();
+        let policy = self.collection_policy();
+        self.background_collection = BackgroundChatCollection::ALL
+            .into_iter()
+            .filter(|category| match category {
+                BackgroundChatCollection::Recent => policy.recent,
+                BackgroundChatCollection::Live => policy.live,
+                BackgroundChatCollection::Offline => policy.offline,
+            })
+            .collect();
         if self.message_limit == 0 {
             self.message_limit = defaults.message_limit;
         }
@@ -1275,25 +1323,74 @@ mod tests {
     }
 
     #[test]
-    fn legacy_chat_modes_migrate_and_moderation_notices_default_enabled() {
-        use super::{ChatJoinMode, ChatSettings};
-        for (saved, expected, canonical) in [
-            ("live", ChatJoinMode::Recent, "recent"),
-            ("single", ChatJoinMode::Open, "open"),
-            ("all", ChatJoinMode::All, "all"),
-            ("recent", ChatJoinMode::Recent, "recent"),
-            ("open", ChatJoinMode::Open, "open"),
-        ] {
-            let settings: ChatSettings =
-                serde_json::from_value(serde_json::json!({"join_mode":saved})).unwrap();
-            assert_eq!(settings.join_mode, expected);
-            assert!(settings.moderation_notices_enabled);
-            assert_eq!(
-                serde_json::to_value(settings).unwrap()["join_mode"],
-                canonical
-            );
+    fn background_collection_defaults_normalizes_and_round_trips() {
+        use super::{BackgroundChatCollection, ChatCollectionPolicy, ChatSettings};
+
+        let defaults: ChatSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            defaults.background_collection,
+            BackgroundChatCollection::ALL.to_vec()
+        );
+        assert_eq!(defaults.collection_policy(), ChatCollectionPolicy::ALL);
+        assert!(defaults.moderation_notices_enabled);
+
+        // Legacy saved settings without background_collection default to all categories.
+        let legacy: ChatSettings =
+            serde_json::from_value(serde_json::json!({ "join_mode": "single" })).unwrap();
+        assert_eq!(
+            legacy.background_collection,
+            BackgroundChatCollection::ALL.to_vec()
+        );
+
+        let normalized = serde_json::from_value::<ChatSettings>(serde_json::json!({
+            "background_collection": ["offline", "live", "offline", "recent"]
+        }))
+        .unwrap()
+        .normalized();
+        assert_eq!(
+            normalized.background_collection,
+            vec![
+                BackgroundChatCollection::Recent,
+                BackgroundChatCollection::Live,
+                BackgroundChatCollection::Offline,
+            ]
+        );
+
+        let combinations: &[&[BackgroundChatCollection]] = &[
+            &[],
+            &[BackgroundChatCollection::Recent],
+            &[BackgroundChatCollection::Live],
+            &[BackgroundChatCollection::Offline],
+            &[
+                BackgroundChatCollection::Recent,
+                BackgroundChatCollection::Live,
+            ],
+            &[
+                BackgroundChatCollection::Recent,
+                BackgroundChatCollection::Offline,
+            ],
+            &[
+                BackgroundChatCollection::Live,
+                BackgroundChatCollection::Offline,
+            ],
+            &[
+                BackgroundChatCollection::Recent,
+                BackgroundChatCollection::Live,
+                BackgroundChatCollection::Offline,
+            ],
+        ];
+        for expected in combinations {
+            let settings = ChatSettings {
+                background_collection: expected.to_vec(),
+                ..Default::default()
+            };
+            let saved = serde_json::to_value(&settings).unwrap();
+            let restored = serde_json::from_value::<ChatSettings>(saved)
+                .unwrap()
+                .normalized();
+            assert_eq!(restored.background_collection, *expected);
         }
-        assert_eq!(ChatSettings::default().join_mode, ChatJoinMode::All);
+
         let disabled: ChatSettings =
             serde_json::from_str(r#"{"moderation_notices_enabled":false}"#).unwrap();
         assert!(!disabled.moderation_notices_enabled);

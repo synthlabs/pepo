@@ -320,7 +320,7 @@ async fn cancellation_while_resolution_is_pending_cannot_create_a_feed() {
 #[test]
 fn closed_unfollowed_rooms_keep_retry_intent_and_back_off_without_reserving_capacity() {
     let e = ChatEngine::new(ChatSettings {
-        join_mode: crate::types::ChatJoinMode::Recent,
+        background_collection: vec![crate::types::BackgroundChatCollection::Recent],
         ..Default::default()
     });
     let now = Instant::now();
@@ -980,11 +980,11 @@ fn subscription_eviction_preserves_channel_sequence_on_rejoin() {
         let selected: Vec<_> = state
             .rooms_for_mut(crate::chat::ProviderId::TWITCH)
             .membership
-            .ranked(crate::types::ChatJoinMode::All)
+            .ranked(crate::types::ChatCollectionPolicy::ALL)
             .into_iter()
             .take(membership::STEADY_ROOMS)
             .collect();
-        assert!(!selected.contains(&"visitor".to_owned()));
+        assert!(selected.contains(&"visitor".to_owned()));
         state
             .rooms_for_mut(crate::chat::ProviderId::TWITCH)
             .membership
@@ -1411,4 +1411,167 @@ fn duplicate_retry_after_uses_recent_sends_then_eventsub_history_and_clears_on_s
         e.duplicate_retry_after_ms_at(provider, "c1", "u1", "sent elsewhere", t0, wall),
         None
     );
+}
+
+#[test]
+fn offline_to_live_switch_retains_followed_and_unfollowed_rooms_for_mentions() {
+    for (room, followed) in [("offline_followed", true), ("offline_unfollowed", false)] {
+        let e = ChatEngine::new(ChatSettings::default());
+        e.configure_notifications(crate::types::NotificationSettings {
+            desktop_enabled: true,
+            mentions_enabled: true,
+            mention_alert_mode: crate::types::MentionAlertMode::EveryJoinedChat,
+            ..Default::default()
+        });
+        {
+            let mut state = e.state.lock().unwrap();
+            let rooms = state.rooms_for_mut(ProviderId::TWITCH);
+            rooms.membership.followed.insert("live_room".into(), true);
+            if followed {
+                rooms.membership.followed.insert(room.into(), false);
+            }
+        }
+
+        // Open the offline room, then switch to the live channel.
+        let offline_feed = e.subscribe(FeedScope::Channel(room.into()));
+        let first = request(&e, 1);
+        assert!(attach(&e, &first, room, offline_feed.id));
+        e.detach("window", &first);
+
+        let live_feed = e.subscribe(FeedScope::Channel("live_room".into()));
+        let second = request(&e, 2);
+        assert!(attach(&e, &second, "live_room", live_feed.id));
+
+        // The offline room remains eligible via Recent, so admission does not leave it.
+        let manager = crate::eventsub::EventSubManager::new();
+        let mut coordinator = admission::AdmissionCoordinator::default();
+        let now = Instant::now();
+        {
+            let state = e.state.lock().unwrap();
+            let policy = state.settings.collection_policy();
+            let membership = &state.providers[&ProviderId::TWITCH].membership;
+            assert!(membership.lingering.contains(room));
+            assert!(membership.would_admit(room, policy, membership::STEADY_ROOMS));
+            assert_eq!(
+                coordinator.next_action(
+                    membership,
+                    policy,
+                    &[room.to_owned(), "live_room".to_owned()],
+                    &HashSet::from([room.to_owned(), "live_room".to_owned()]),
+                    &HashSet::from([room.to_owned(), "live_room".to_owned()]),
+                    now,
+                ),
+                None
+            );
+        }
+        let (action, eligible, pending) =
+            provider::twitch::admission::admission_action(&e, &manager, &mut coordinator, now);
+        assert_eq!(eligible, 2);
+        assert_eq!(pending, 2);
+        assert_eq!(
+            action,
+            Some(admission::AdmissionAction::Join("live_room".into()))
+        );
+
+        // A mention arriving in the background offline room is ingested, recorded once, and eligible for desktop alert.
+        let mut msg = chat_from(
+            room,
+            room,
+            "chatter-1",
+            "alice",
+            &format!("msg-{room}"),
+            "hey @viewer check this",
+        );
+        msg.mentions_current_user = true;
+        let mention = notifications::MentionNotification::from(&msg);
+        let outcome = e.insert_live_message(ProviderId::TWITCH, msg, Some(mention));
+        assert!(matches!(
+            outcome,
+            ingress::IngestOutcome::Accepted(Some(ref alert))
+                if alert.mention.channel_login == room && !alert.only_when_unfocused
+        ));
+        assert_eq!(e.history_for(ProviderId::TWITCH, room).len(), 1);
+        let recorded = e.mention_notifications_for(ProviderId::TWITCH);
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].channel_login, room);
+
+        // MentionAlertMode::OpenChatsOnly still records the mention while suppressing desktop delivery.
+        e.configure_notifications(crate::types::NotificationSettings {
+            desktop_enabled: true,
+            mentions_enabled: true,
+            mention_alert_mode: crate::types::MentionAlertMode::OpenChatsOnly,
+            ..Default::default()
+        });
+        let mut second_msg = chat_from(
+            room,
+            room,
+            "chatter-1",
+            "alice",
+            &format!("msg2-{room}"),
+            "second @viewer ping",
+        );
+        second_msg.mentions_current_user = true;
+        let second_mention = notifications::MentionNotification::from(&second_msg);
+        assert!(matches!(
+            e.insert_live_message(ProviderId::TWITCH, second_msg, Some(second_mention)),
+            ingress::IngestOutcome::Accepted(None)
+        ));
+        assert_eq!(e.mention_notifications_for(ProviderId::TWITCH).len(), 2);
+    }
+}
+
+#[test]
+fn recent_visits_only_record_while_enabled_clear_on_disable_and_do_not_carry_across_sessions() {
+    let e = ChatEngine::new(ChatSettings {
+        background_collection: vec![],
+        ..Default::default()
+    });
+    let feed = e.subscribe(FeedScope::Channel("unfollowed_one".into()));
+    let first = request(&e, 1);
+    assert!(attach(&e, &first, "unfollowed_one", feed.id));
+    e.detach("window", &first);
+    assert!(e.state.lock().unwrap().providers[&ProviderId::TWITCH]
+        .membership
+        .lingering
+        .is_empty());
+
+    // Enabling Recent mid-session does not retroactively pull in earlier visits.
+    e.configure(ChatSettings {
+        background_collection: vec![crate::types::BackgroundChatCollection::Recent],
+        ..Default::default()
+    });
+    assert!(e.state.lock().unwrap().providers[&ProviderId::TWITCH]
+        .membership
+        .lingering
+        .is_empty());
+
+    // Visits made while Recent is enabled are retained on close.
+    let feed = e.subscribe(FeedScope::Channel("unfollowed_two".into()));
+    let second = request(&e, 2);
+    assert!(attach(&e, &second, "unfollowed_two", feed.id));
+    e.detach("window", &second);
+    assert!(e.state.lock().unwrap().providers[&ProviderId::TWITCH]
+        .membership
+        .lingering
+        .contains("unfollowed_two"));
+
+    // Turning Recent off clears recorded recent rooms immediately.
+    e.configure(ChatSettings {
+        background_collection: vec![crate::types::BackgroundChatCollection::Live],
+        ..Default::default()
+    });
+    assert!(e.state.lock().unwrap().providers[&ProviderId::TWITCH]
+        .membership
+        .lingering
+        .is_empty());
+
+    // A fresh session starts without prior session visits.
+    let next_session = ChatEngine::new(ChatSettings::default());
+    assert!(next_session
+        .state
+        .lock()
+        .unwrap()
+        .providers
+        .get(&ProviderId::TWITCH)
+        .is_none());
 }

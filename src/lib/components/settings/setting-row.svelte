@@ -2,6 +2,7 @@
 	import { getContext, untrack } from 'svelte';
 	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
 	import { Switch } from 'bits-ui';
+	import BackgroundCollectionSetting from './background-collection-setting.svelte';
 	import ChatEngineStatus from './chat-engine-status.svelte';
 	import WentLiveChannelsSetting from './went-live-channels-setting.svelte';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -35,7 +36,9 @@
 	} = $props();
 	let settings = $derived(getNormalizedAppSettings());
 	let value = $derived(
-		control.kind === 'provider-order' || control.kind === 'went-live-channels'
+		control.kind === 'provider-order' ||
+			control.kind === 'went-live-channels' ||
+			control.kind === 'background-collection'
 			? ''
 			: controlValue(settings, control)
 	);
@@ -102,7 +105,9 @@
 					(translationBusy && !(control.id === 'translation.enabled' && value))))
 	);
 	const topAlign = $derived(
-		control.kind === 'provider-order' || control.id === 'chat.join_mode' || notificationStatusActive
+		control.kind === 'provider-order' ||
+			control.id === 'chat.background_collection' ||
+			notificationStatusActive
 	);
 
 	$effect(() => {
@@ -237,7 +242,7 @@
 			<p id={`${id}-description`} class="text-muted-foreground mt-1 text-[13px] leading-relaxed">
 				{control.description}
 			</p>
-			{#if control.id === 'chat.join_mode'}<ChatEngineStatus />{/if}
+			{#if control.id === 'chat.background_collection'}<ChatEngineStatus />{/if}
 			{#if notificationStatusActive}
 				<div aria-live="polite">
 					{#if notificationPermissionNote}
@@ -297,6 +302,8 @@
 						</Button>
 					{/each}
 				</div>
+			{:else if control.kind === 'background-collection'}
+				<BackgroundCollectionSetting {id} />
 			{:else if control.kind === 'select'}
 				<select
 					{id}

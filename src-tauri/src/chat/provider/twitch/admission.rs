@@ -88,9 +88,9 @@ pub(in crate::chat) fn admission_action(
         .cloned()
         .collect();
     let mut state = engine.state.lock().unwrap();
-    let mode = state.settings.join_mode;
+    let policy = state.settings.collection_policy();
     let rooms = state.rooms_for_mut(TWITCH);
-    let intended = rooms.membership.intended(mode);
+    let intended = rooms.membership.intended(policy);
     rooms
         .failures
         .retain(|login, _| intended.contains(login) || physical.contains(login));
@@ -104,15 +104,21 @@ pub(in crate::chat) fn admission_action(
         .membership
         .selected
         .retain(|login| complete.contains(login));
-    let ranked = rooms.membership.ranked(mode);
+    let ranked = rooms.membership.ranked(policy);
     let eligible = ranked.len();
     let pending = ranked
         .iter()
         .take(STEADY_ROOMS)
         .filter(|login| !complete.contains(*login))
         .count();
-    let action =
-        coordinator.next_action(&rooms.membership, mode, &desired, &physical, &complete, now);
+    let action = coordinator.next_action(
+        &rooms.membership,
+        policy,
+        &desired,
+        &physical,
+        &complete,
+        now,
+    );
     state.refresh_notice_roster_for(TWITCH);
     (action, eligible, pending)
 }
@@ -242,12 +248,12 @@ pub(super) fn reconcile(app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<(
                                 Ok(JoinOutcome::Joined) if manager.channel_complete(&login) => {
                                     let wanted = {
                                         let mut state = engine.state.lock().unwrap();
-                                        let mode = state.settings.join_mode;
+                                        let policy = state.settings.collection_policy();
                                         let rooms = state.rooms_for_mut(TWITCH);
                                         rooms.failures.remove(&login);
                                         let wanted = rooms.membership.would_admit(
                                             &login,
-                                            mode,
+                                            policy,
                                             STEADY_ROOMS,
                                         );
                                         if wanted {
@@ -305,6 +311,7 @@ pub(super) fn reconcile(app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<(
                 if !state.active {
                     break;
                 }
+                let policy = state.settings.collection_policy();
                 let rooms = state.rooms_for_mut(TWITCH);
                 let mut failures: Vec<_> = rooms
                     .failures
@@ -321,7 +328,11 @@ pub(super) fn reconcile(app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<(
                     connected: manager.is_connected(),
                     joined: manager.joined_channels().len(),
                     eligible,
-                    lingering: rooms.membership.lingering.len(),
+                    lingering: if policy.recent {
+                        rooms.membership.lingering.len()
+                    } else {
+                        0
+                    },
                     pending,
                     limited: eligible.saturating_sub(STEADY_ROOMS),
                     failures,

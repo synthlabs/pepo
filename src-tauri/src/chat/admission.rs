@@ -1,5 +1,5 @@
 use super::membership::{JoinLimiter, Membership, MAX_ROOMS, STEADY_ROOMS};
-use crate::types::ChatJoinMode;
+use crate::types::ChatCollectionPolicy;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -70,7 +70,7 @@ impl AdmissionCoordinator {
     pub fn next_action(
         &mut self,
         membership: &Membership,
-        mode: ChatJoinMode,
+        policy: ChatCollectionPolicy,
         desired: &[String],
         physical: &HashSet<String>,
         complete: &HashSet<String>,
@@ -79,13 +79,13 @@ impl AdmissionCoordinator {
         if self.paused(now) {
             return None;
         }
-        let intended = membership.intended(mode);
-        let ranked = membership.ranked(mode);
+        let intended = membership.intended(policy);
+        let ranked = membership.ranked(policy);
         let targets: HashSet<_> = ranked.iter().take(STEADY_ROOMS).cloned().collect();
         let mut eligible_membership = membership.clone();
         eligible_membership.unavailable.clear();
         let eligible_targets: HashSet<_> = eligible_membership
-            .ranked(mode)
+            .ranked(policy)
             .into_iter()
             .take(STEADY_ROOMS)
             .collect();
@@ -175,20 +175,29 @@ mod tests {
             }
         }
 
-        fn next(
+        fn next_with(
             &self,
             coordinator: &mut AdmissionCoordinator,
+            policy: ChatCollectionPolicy,
             now: Instant,
         ) -> Option<AdmissionAction> {
             let desired: Vec<_> = self.physical.iter().cloned().collect();
             coordinator.next_action(
                 &self.membership,
-                ChatJoinMode::All,
+                policy,
                 &desired,
                 &self.physical,
                 &self.complete,
                 now,
             )
+        }
+
+        fn next(
+            &self,
+            coordinator: &mut AdmissionCoordinator,
+            now: Instant,
+        ) -> Option<AdmissionAction> {
+            self.next_with(coordinator, ChatCollectionPolicy::ALL, now)
         }
     }
 
@@ -309,24 +318,26 @@ mod tests {
     #[test]
     fn priority_change_during_admission_preserves_the_committed_members() {
         let mut rooms = Rooms::full();
+        let live_only = ChatCollectionPolicy {
+            recent: false,
+            live: true,
+            offline: false,
+        };
         rooms.membership.foreground.clear();
         rooms.membership.foreground.insert("aaa".into());
         rooms.membership.followed.insert("aaa".into(), true);
         let mut coordinator = AdmissionCoordinator::default();
         let now = Instant::now();
         assert_eq!(
-            rooms.next(&mut coordinator, now),
+            rooms.next_with(&mut coordinator, live_only, now),
             Some(AdmissionAction::Join("aaa".into()))
         );
         rooms.membership.foreground.remove("aaa");
-        rooms.membership.lingering.insert("aaa".into());
-        assert!(!rooms
-            .membership
-            .would_admit("aaa", ChatJoinMode::All, STEADY_ROOMS));
+        assert!(!rooms.membership.would_admit("aaa", live_only, STEADY_ROOMS));
         rooms.physical.insert("aaa".into());
         rooms.complete.insert("aaa".into());
         assert_eq!(
-            rooms.next(&mut coordinator, now),
+            rooms.next_with(&mut coordinator, live_only, now),
             Some(AdmissionAction::Leave {
                 login: "aaa".into(),
                 displaced: true
@@ -376,5 +387,107 @@ mod tests {
             panic!("expected a new displacement");
         };
         assert_ne!(replacement, login);
+    }
+
+    #[test]
+    fn full_capacity_replaces_offline_before_live_and_retains_recent_visits() {
+        let mut membership = Membership::default();
+        let mut complete = HashSet::new();
+        for i in 0..40 {
+            let login = format!("live{i:03}");
+            membership.followed.insert(login.clone(), true);
+            complete.insert(login);
+        }
+        for i in 0..10 {
+            let login = format!("offline{i:03}");
+            membership.followed.insert(login.clone(), false);
+            complete.insert(login);
+        }
+        membership.selected = complete.clone();
+        membership.open("visitor_offline");
+        let mut rooms = Rooms {
+            membership,
+            physical: complete.clone(),
+            complete,
+        };
+        let mut coordinator = AdmissionCoordinator::default();
+        let now = Instant::now();
+
+        assert_eq!(
+            rooms.next(&mut coordinator, now),
+            Some(AdmissionAction::Join("visitor_offline".into()))
+        );
+        rooms.physical.insert("visitor_offline".into());
+        rooms.complete.insert("visitor_offline".into());
+        rooms.membership.selected.insert("visitor_offline".into());
+
+        let Some(AdmissionAction::Leave {
+            login: displaced,
+            displaced: true,
+        }) = rooms.next(&mut coordinator, now)
+        else {
+            panic!("expected lowest-priority offline room to be displaced");
+        };
+        assert!(
+            displaced.starts_with("offline"),
+            "expected offline room displaced, got {displaced}"
+        );
+        rooms.physical.remove(&displaced);
+        rooms.complete.remove(&displaced);
+        rooms.membership.displaced(&displaced);
+        coordinator.cleanup_succeeded(&displaced);
+        assert_eq!(rooms.complete.len(), STEADY_ROOMS);
+
+        // Switching to a live channel moves visitor_offline to Recent, which still beats Live and Offline.
+        rooms
+            .membership
+            .close("visitor_offline", true, Some(STEADY_ROOMS));
+        rooms.membership.open("live000");
+        assert_eq!(rooms.next(&mut coordinator, now), None);
+
+        // Turning Recent off clears recent visits and leaves the unfollowed room.
+        rooms.membership.clear_recent();
+        assert_eq!(
+            rooms.next_with(
+                &mut coordinator,
+                ChatCollectionPolicy {
+                    recent: false,
+                    live: true,
+                    offline: true,
+                },
+                now
+            ),
+            Some(AdmissionAction::Leave {
+                login: "visitor_offline".into(),
+                displaced: true
+            })
+        );
+    }
+
+    #[test]
+    fn open_only_leaves_closed_rooms_without_regression() {
+        let mut membership = Membership::default();
+        membership.followed.insert("live000".into(), true);
+        membership.open("live000");
+        membership.selected.insert("live000".into());
+        let mut rooms = Rooms {
+            membership,
+            physical: HashSet::from(["live000".to_owned()]),
+            complete: HashSet::from(["live000".to_owned()]),
+        };
+        let mut coordinator = AdmissionCoordinator::default();
+        let now = Instant::now();
+        assert_eq!(
+            rooms.next_with(&mut coordinator, ChatCollectionPolicy::OPEN_ONLY, now),
+            None
+        );
+        rooms.membership.close("live000", false, Some(STEADY_ROOMS));
+        assert_eq!(
+            rooms.next_with(&mut coordinator, ChatCollectionPolicy::OPEN_ONLY, now),
+            Some(AdmissionAction::Leave {
+                login: "live000".into(),
+                displaced: true
+            })
+        );
     }
 }
