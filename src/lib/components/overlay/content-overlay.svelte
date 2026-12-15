@@ -20,7 +20,6 @@
 		scrim?: 'dimmed' | 'transparent';
 		headerExtras?: Snippet;
 		headerActions?: Snippet;
-		skeleton?: Snippet<[boolean]>;
 		children: Snippet;
 	}
 
@@ -32,16 +31,13 @@
 		scrim = 'dimmed',
 		headerExtras,
 		headerActions,
-		skeleton,
 		children
 	}: Props = $props();
 
 	let scrimEl = $state<HTMLDivElement | null>(null);
 	let cardEl = $state<HTMLDivElement | null>(null);
 	let innerEl = $state<HTMLDivElement | null>(null);
-	let skeletonEl = $state<HTMLDivElement | null>(null);
 	let titleEl = $state<HTMLHeadingElement | null>(null);
-	let skeletonWide = $state(true);
 
 	let activeMorph: MorphHandle | null = null;
 	let transitionToken = 0;
@@ -127,12 +123,10 @@
 						return;
 					}
 					const targetRect = captureElementRect(cardEl);
-					skeletonWide = (targetRect?.width ?? 0) >= 640;
 					activeMorph = runCardExpandMorph({
 						cardEl,
 						innerEl,
 						scrimEl: scrim === 'dimmed' ? scrimEl : null,
-						skeletonEl,
 						fromRect: controller.sourceRect,
 						targetRect,
 						onComplete: () => {
@@ -238,16 +232,6 @@
 					: 'h-full w-full'
 			]}
 		>
-			{#if skeleton && controller.phase === 'opening'}
-				<div
-					bind:this={skeletonEl}
-					data-overlay-skeleton
-					aria-hidden="true"
-					class="pointer-events-none absolute inset-0 z-0 flex flex-col overflow-hidden opacity-0"
-				>
-					{@render skeleton(skeletonWide)}
-				</div>
-			{/if}
 			<div bind:this={innerEl} class="relative z-10 flex h-full min-h-0 w-full min-w-0 flex-col">
 				<header
 					data-overlay-reveal-chrome="header"

@@ -4,10 +4,8 @@
 	import Settings from '@lucide/svelte/icons/settings';
 	import NetworkStatusIcon from '$lib/components/network-status-icon.svelte';
 	import NotificationsPanel from '$lib/components/notifications/notifications-panel.svelte';
-	import NotificationsSkeleton from '$lib/components/notifications/notifications-skeleton.svelte';
 	import ContentOverlay from '$lib/components/overlay/content-overlay.svelte';
 	import SettingsPage from '$lib/components/settings/settings-page.svelte';
-	import SettingsSkeleton from '$lib/components/settings/settings-skeleton.svelte';
 	import SettingsStatus from '$lib/components/settings/settings-status.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import * as Tooltip from '$lib/components/ui/tooltip';
@@ -73,14 +71,6 @@
 					<Tooltip.Content>Notification settings</Tooltip.Content>
 				</Tooltip.Root>
 			</Tooltip.Provider>
-		{/if}
-	{/snippet}
-
-	{#snippet skeleton(wide)}
-		{#if isSettings}
-			<SettingsSkeleton {wide} />
-		{:else if isNotifications}
-			<NotificationsSkeleton />
 		{/if}
 	{/snippet}
 

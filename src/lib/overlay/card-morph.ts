@@ -17,7 +17,6 @@ export interface CardMorphOptions {
 	cardEl: HTMLElement;
 	innerEl: HTMLElement;
 	scrimEl?: HTMLElement | null;
-	skeletonEl?: HTMLElement | null;
 	fromRect: MorphRect | null;
 	targetRect: MorphRect | null;
 	onComplete: () => void;
@@ -33,8 +32,6 @@ export const OVERLAY_REVEAL_STAGGER_MS = 35;
 export const OVERLAY_REVEAL_DURATION_MS = 215;
 export const OVERLAY_REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 const SCRIM_FADE_DURATION_MS = 260;
-const SKELETON_DELAY_MS = 40;
-const SKELETON_DURATION_MS = 220;
 const INNER_DISMISS_DURATION_MS = 150;
 const FALLBACK_FADE_DURATION_MS = 200;
 
@@ -160,7 +157,7 @@ function lockCardGeometry(cardEl: HTMLElement, innerEl: HTMLElement, rect: Morph
 }
 
 export function runCardExpandMorph(options: CardMorphOptions): MorphHandle {
-	const { cardEl, innerEl, scrimEl, skeletonEl, fromRect, targetRect, onComplete } = options;
+	const { cardEl, innerEl, scrimEl, fromRect, targetRect, onComplete } = options;
 	if (prefersReducedMotion() || typeof cardEl.animate !== 'function' || !targetRect) {
 		onComplete();
 		return { cancel() {} };
@@ -202,23 +199,6 @@ export function runCardExpandMorph(options: CardMorphOptions): MorphHandle {
 				}
 			)
 		);
-		if (skeletonEl && typeof skeletonEl.animate === 'function') {
-			animations.push(
-				skeletonEl.animate(
-					[
-						{ opacity: 0, offset: 0 },
-						{ opacity: 1, offset: 0.38 },
-						{ opacity: 0, offset: 1 }
-					],
-					{
-						duration: SKELETON_DURATION_MS,
-						delay: SKELETON_DELAY_MS,
-						fill: 'both',
-						easing: 'ease-in-out'
-					}
-				)
-			);
-		}
 		const revealBeats = resolveRevealBeats(innerEl);
 		for (const [index, beat] of revealBeats.entries()) {
 			const timing: KeyframeAnimationOptions = {

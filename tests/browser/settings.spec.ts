@@ -1539,11 +1539,6 @@ test('account menu morph handoff dissolves in place without shrinking while norm
 		true,
 		`handoff menu drops visible box-shadow (got ${handoff?.boxShadow})`
 	);
-	assert.equal(
-		await evaluate(`!!document.querySelector('[data-overlay-skeleton]')`),
-		false,
-		'layout ghost unmounts once settings overlay settles open'
-	);
 
 	// Close Settings, then re-open and dismiss the account menu normally via Escape.
 	await page.keyboard.press('Escape');

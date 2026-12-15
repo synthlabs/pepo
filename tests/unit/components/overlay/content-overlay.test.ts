@@ -367,9 +367,8 @@ describe('card-morph helpers', () => {
 		stopOff();
 	});
 
-	it('staggers header, nav, and body reveal beats and animates the layout ghost during expand morphs', async () => {
+	it('staggers header, nav, and body reveal beats during expand morphs', async () => {
 		const cardEl = document.createElement('div');
-		const skeletonEl = document.createElement('div');
 		const innerEl = document.createElement('div');
 		const headerChrome = document.createElement('header');
 		headerChrome.dataset.overlayRevealChrome = 'header';
@@ -390,7 +389,7 @@ describe('card-morph helpers', () => {
 		bodyChrome.append(bodyMotion);
 
 		innerEl.append(headerChrome, navChrome, bodyChrome);
-		cardEl.append(skeletonEl, innerEl);
+		cardEl.append(innerEl);
 		document.body.append(cardEl);
 
 		const makeAnimate = () =>
@@ -398,7 +397,6 @@ describe('card-morph helpers', () => {
 
 		for (const el of [
 			cardEl,
-			skeletonEl,
 			innerEl,
 			headerChrome,
 			headerMotion,
@@ -416,24 +414,10 @@ describe('card-morph helpers', () => {
 		runCardExpandMorph({
 			cardEl,
 			innerEl,
-			skeletonEl,
 			fromRect,
 			targetRect,
 			onComplete: vi.fn()
 		});
-
-		expect(skeletonEl.animate).toHaveBeenCalledWith(
-			[
-				{ opacity: 0, offset: 0 },
-				{ opacity: 1, offset: 0.38 },
-				{ opacity: 0, offset: 1 }
-			],
-			expect.objectContaining({
-				duration: 220,
-				delay: 40,
-				fill: 'both'
-			})
-		);
 
 		const expectedTiming = (beatIndex: number) =>
 			expect.objectContaining({
@@ -468,19 +452,6 @@ describe('card-morph helpers', () => {
 			expectedTiming(2)
 		);
 		expect(innerEl.animate).not.toHaveBeenCalled();
-
-		// Fallback fade (no fromRect) skips the layout ghost.
-		const fallbackSkeleton = document.createElement('div');
-		fallbackSkeleton.animate = makeAnimate();
-		runCardExpandMorph({
-			cardEl,
-			innerEl,
-			skeletonEl: fallbackSkeleton,
-			fromRect: null,
-			targetRect,
-			onComplete: vi.fn()
-		});
-		expect(fallbackSkeleton.animate).not.toHaveBeenCalled();
 	});
 });
 
@@ -649,7 +620,7 @@ describe('AppContentOverlay', () => {
 		expect(document.activeElement).toBe(trigger);
 	});
 
-	it('mounts the settings layout ghost only while opening and removes it once open', async () => {
+	it('does not render a skeleton placeholder while opening Settings', async () => {
 		const container = document.createElement('div');
 		document.body.append(container);
 
@@ -680,16 +651,14 @@ describe('AppContentOverlay', () => {
 			await flushUi();
 
 			expect(controller.phase).toBe('opening');
-			const skeletonHost = document.querySelector<HTMLElement>('[data-overlay-skeleton]');
-			const settingsSkeleton = document.querySelector<HTMLElement>('[data-settings-skeleton]');
-			expect(skeletonHost).not.toBeNull();
-			expect(skeletonHost?.getAttribute('aria-hidden')).toBe('true');
-			expect(settingsSkeleton?.getAttribute('data-skeleton-layout')).toBe('wide');
+			expect(document.querySelector('[data-overlay-skeleton]')).toBeNull();
+			expect(document.querySelector('[data-settings-skeleton]')).toBeNull();
 
 			for (const resolve of resolvers.splice(0)) resolve();
 			await flushUi();
 
 			expect(controller.phase).toBe('open');
+			expect(document.querySelector('[data-settings-page]')).not.toBeNull();
 			expect(document.querySelector('[data-overlay-skeleton]')).toBeNull();
 		} finally {
 			HTMLElement.prototype.animate = origProtoAnimate;
@@ -697,7 +666,7 @@ describe('AppContentOverlay', () => {
 		}
 	});
 
-	it('renders notifications as a compact transparent-scrim panel with skeleton and morphs into Settings notifications', async () => {
+	it('renders notifications as a compact transparent-scrim panel without a skeleton and morphs into Settings notifications', async () => {
 		const container = document.createElement('div');
 		document.body.append(container);
 
@@ -733,7 +702,8 @@ describe('AppContentOverlay', () => {
 			expect(dialog.dataset.overlayPanel).toBe('notifications');
 			expect(dialog.dataset.overlaySize).toBe('compact');
 			expect(scrim.dataset.overlayScrim).toBe('transparent');
-			expect(document.querySelector('[data-notifications-skeleton]')).not.toBeNull();
+			expect(document.querySelector('[data-overlay-skeleton]')).toBeNull();
+			expect(document.querySelector('[data-notifications-skeleton]')).toBeNull();
 
 			for (const resolve of resolvers.splice(0)) resolve();
 			await flushUi();
@@ -746,8 +716,11 @@ describe('AppContentOverlay', () => {
 			await flushUi();
 
 			expect(controller.panel).toBe('settings');
+			expect(controller.phase).toBe('opening');
 			expect(controller.settingsCategory).toBe('notifications');
 			expect(controller.sourceRect).toEqual({ left: 268, top: 240, width: 376, height: 544 });
+			expect(document.querySelector('[data-overlay-skeleton]')).toBeNull();
+			expect(document.querySelector('[data-settings-skeleton]')).toBeNull();
 
 			for (const resolve of resolvers.splice(0)) resolve();
 			await flushUi();
