@@ -253,7 +253,7 @@ describe('card-morph helpers', () => {
 		});
 
 		expect(CARD_EXPAND_DURATION_MS).toBe(440);
-		expect(CARD_EXPAND_EASING).toBe('cubic-bezier(0.55, 0, 0.18, 1)');
+		expect(CARD_EXPAND_EASING).toBe('cubic-bezier(0.2, 0, 0, 1)');
 		expect(CARD_COLLAPSE_DURATION_MS).toBe(320);
 		expect(CARD_COLLAPSE_EASING).toBe('cubic-bezier(0.55, 0, 0.18, 1)');
 
@@ -418,6 +418,10 @@ describe('card-morph helpers', () => {
 			targetRect,
 			onComplete: vi.fn()
 		});
+
+		expect(OVERLAY_REVEAL_BASE_DELAY_MS).toBe(90);
+		expect(OVERLAY_REVEAL_STAGGER_MS).toBe(35);
+		expect(OVERLAY_REVEAL_DURATION_MS).toBe(280);
 
 		const expectedTiming = (beatIndex: number) =>
 			expect.objectContaining({

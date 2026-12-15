@@ -23,13 +23,13 @@ export interface CardMorphOptions {
 }
 
 export const CARD_EXPAND_DURATION_MS = 440;
-export const CARD_EXPAND_EASING = 'cubic-bezier(0.55, 0, 0.18, 1)';
+export const CARD_EXPAND_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
 export const CARD_COLLAPSE_DURATION_MS = 320;
 export const CARD_COLLAPSE_EASING = 'cubic-bezier(0.55, 0, 0.18, 1)';
 export const OVERLAY_CLOSE_ANCHOR_SIZE_PX = 36;
-export const OVERLAY_REVEAL_BASE_DELAY_MS = 155;
+export const OVERLAY_REVEAL_BASE_DELAY_MS = 90;
 export const OVERLAY_REVEAL_STAGGER_MS = 35;
-export const OVERLAY_REVEAL_DURATION_MS = 215;
+export const OVERLAY_REVEAL_DURATION_MS = 280;
 export const OVERLAY_REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 const SCRIM_FADE_DURATION_MS = 260;
 const INNER_DISMISS_DURATION_MS = 150;
