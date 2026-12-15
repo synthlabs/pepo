@@ -56,6 +56,23 @@ type SharedBadgeManager = Mutex<BadgeManager>;
 type SharedEmoteManager = Mutex<EmoteManager>;
 
 const APP_SETTINGS_KEY: &str = "app_settings";
+const MAIN_WINDOW_DEFAULT_WIDTH: f64 = 1140.0;
+const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 680.0;
+const MAIN_WINDOW_MIN_WIDTH: f64 = 360.0;
+const MAIN_WINDOW_MIN_HEIGHT: f64 = 480.0;
+
+fn main_window_builder<'a, R: tauri::Runtime, M: Manager<R>>(
+    manager: &'a M,
+    title: impl Into<String>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let builder = WebviewWindowBuilder::new(manager, "main", WebviewUrl::default())
+        .title(title)
+        .inner_size(MAIN_WINDOW_DEFAULT_WIDTH, MAIN_WINDOW_DEFAULT_HEIGHT)
+        .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
+        .visible(false);
+
+    window_chrome::configure(builder)
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -945,11 +962,12 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
                     Some(gate),
                 ))?;
             let package_info = app.package_info();
-            let win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title(format!("{} {}", package_info.name, package_info.version))
-                .visible(false);
-
-            let window = window_chrome::configure(win_builder).build().unwrap();
+            let window = main_window_builder(
+                app,
+                format!("{} {}", package_info.name, package_info.version),
+            )
+            .build()
+            .unwrap();
             window_chrome::apply(&window);
 
             // Revalidate/refresh the token whenever the window regains focus -
@@ -1321,5 +1339,26 @@ mod tests {
         assert!(snapshotted.notifications.went_live_enabled);
 
         let _ = std::fs::remove_dir_all(store_path.parent().unwrap());
+    }
+
+    #[test]
+    fn main_window_builder_configures_default_and_minimum_inner_size() {
+        const {
+            assert!(MAIN_WINDOW_MIN_WIDTH > 0.0);
+            assert!(MAIN_WINDOW_MIN_HEIGHT > 0.0);
+            assert!(MAIN_WINDOW_MIN_WIDTH < MAIN_WINDOW_DEFAULT_WIDTH);
+            assert!(MAIN_WINDOW_MIN_HEIGHT < MAIN_WINDOW_DEFAULT_HEIGHT);
+        }
+
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock tauri app");
+
+        // MockRuntime stubs window geometry/visibility queries, so assert builder wiring here.
+        let window = main_window_builder(&app, "Pepo test")
+            .build()
+            .expect("build mock main window");
+
+        assert_eq!(window.label(), "main");
     }
 }

@@ -1567,11 +1567,10 @@ fn recent_visits_only_record_while_enabled_clear_on_disable_and_do_not_carry_acr
 
     // A fresh session starts without prior session visits.
     let next_session = ChatEngine::new(ChatSettings::default());
-    assert!(next_session
+    assert!(!next_session
         .state
         .lock()
         .unwrap()
         .providers
-        .get(&ProviderId::TWITCH)
-        .is_none());
+        .contains_key(&ProviderId::TWITCH));
 }
