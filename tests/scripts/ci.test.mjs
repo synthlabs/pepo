@@ -341,17 +341,49 @@ test('release version matches package metadata and the committed Cargo lock', ()
 
 test('release metadata keeps the asset tag, filename, and body link consistent', (t) => {
 	const directory = fixture(t);
+	const repo = path.join(directory, 'repo');
+	mkdirSync(path.join(repo, 'src-tauri'), { recursive: true });
+	writeFileSync(
+		path.join(repo, 'src-tauri/tauri.conf.json'),
+		readFileSync(path.join(root, 'src-tauri/tauri.conf.json'))
+	);
+	writeFileSync(path.join(repo, 'SUMRY.md'), readFileSync(path.join(root, 'SUMRY.md')));
+
+	const gitEnv = {
+		...process.env,
+		GIT_CONFIG_GLOBAL: path.join(directory, 'gitconfig'),
+		GIT_CONFIG_NOSYSTEM: '1'
+	};
+	const runGit = (args) => {
+		const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8', env: gitEnv });
+		assert.equal(res.status, 0, res.stderr);
+		return res.stdout.trim();
+	};
+	runGit(['init']);
+	runGit(['add', 'src-tauri/tauri.conf.json', 'SUMRY.md']);
+	runGit([
+		'-c',
+		'user.name=Test',
+		'-c',
+		'user.email=test@example.com',
+		'commit',
+		'--no-gpg-sign',
+		'-m',
+		'init'
+	]);
+	const expectedSha = runGit(['rev-parse', '--short', 'HEAD']);
+
 	const output = path.join(directory, 'outputs');
 	const result = spawnSync(process.execPath, [path.join(root, 'scripts/ci-metadata.mjs')], {
-		cwd: root,
+		cwd: repo,
 		encoding: 'utf8',
-		env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_RUN_NUMBER: '123' }
+		env: { ...gitEnv, GITHUB_OUTPUT: output, GITHUB_RUN_NUMBER: '123' }
 	});
 	assert.equal(result.status, 0, result.stderr);
 	const metadata = readFileSync(output, 'utf8');
 	const version = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 	const tag = metadata.match(/^release-tag=(.+)$/m)?.[1];
-	assert.ok(tag?.startsWith(`app-${version}-`));
+	assert.equal(tag, `app-${version}-${expectedSha}`);
 	assert.ok(metadata.includes(`filename=pepo-${version}-123-x86_64.pkg.tar.zst\n`));
 	assert.ok(metadata.includes(`https://github.com/synthlabs/pepo/releases/tag/${tag}\n`));
 });
