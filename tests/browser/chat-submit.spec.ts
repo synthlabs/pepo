@@ -350,7 +350,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await type('a'.repeat(500));
 	await wait(`document.querySelector('${COUNTER}')?.classList.contains('text-destructive')`);
 	await type('a'.repeat(496) + ' :ka');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	const keydown = `${INPUT}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`;
 	const callsBeforeEmote = await run<number>('chatNative.calls.length');
 	await run(keydown);
@@ -358,9 +358,9 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 		`document.querySelector('${INLINE}')?.textContent.includes('cannot exceed 500 characters')`
 	);
 	assert.equal(await run(`${INPUT}.value`), 'a'.repeat(496) + ' :ka', 'refused insertion');
-	await wait(`!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	await type('a'.repeat(10) + ' :kap');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	assert.equal(
 		await run(`document.querySelectorAll('[data-emote-picker] button button').length`),
 		0,
@@ -416,7 +416,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 		const manual = await assertSentPayload(index, name + ' ');
 		await settle(index);
 		await type(':ka');
-		await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+		await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 		const before = await run<number>('chatNative.calls.length');
 		for (let step = 0; step < (target || fixtures.length); step++) await pressKey('Tab');
 		await pressKey('Enter');
@@ -448,7 +448,9 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await type('');
 	await run(`${FORM}.querySelector('button[type="button"]').click()`);
 	await wait(`!!document.querySelector('input[placeholder="Search emotes..."]')`);
-	await run(`document.querySelector('img[alt="Kappa"]').closest('button').click()`);
+	await run(
+		`document.querySelector('[data-emote-picker] img[alt="Kappa"]').closest('button').click()`
+	);
 	await wait(`${INPUT}.value === 'Kappa '`);
 	await run(`${INPUT}.focus()`);
 	await pressKey('Enter');
@@ -460,7 +462,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await settle(index);
 
 	await type(':ka');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	await pressKey('Tab', true);
 	await pressKey('Enter');
 	await pressKey('Enter');
@@ -470,8 +472,10 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await settle(index);
 
 	await type(':ka');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
-	await run(`document.querySelector('img[alt="Kappa"]').closest('button').click()`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
+	await run(
+		`document.querySelector('[data-emote-picker] img[alt="Kappa"]').closest('button').click()`
+	);
 	await wait(`${INPUT}.value === 'Kappa '`);
 	await run(`${INPUT}.focus()`);
 	await pressKey('Enter');
@@ -483,7 +487,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await settle(index);
 
 	await type(':ka');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	await pressKey('Enter');
 	await type('Kappa \u200b🥳');
 	await pressKey('Enter');
@@ -525,7 +529,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await settle(index);
 
 	await type(':ka');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	await pressKey('Enter');
 	await type('');
 	index = await submit('cleared draft has no completion');
@@ -537,7 +541,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await settle(index);
 
 	await type('a'.repeat(496) + ' :ka');
-	await wait(`!!document.querySelector('img[alt="Kappa"]')`);
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
 	await pressKey('Enter');
 	await pressKey('Enter');
 	index = await run<number>('chatNative.calls.length - 1');
@@ -676,10 +680,10 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 	await send('Emulation.setEmulatedMedia', { features: [] });
 	const keydown = `${INPUT}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`;
 	await type(':ka');
-	await wait('!!document.querySelector(\'img[alt="Kappa"]\')');
+	await wait('!!document.querySelector(\'[data-emote-picker] img[alt="Kappa"]\')');
 	assert(
 		await run(
-			`document.querySelector('img[alt="Kappa"]').getBoundingClientRect().bottom <= ${INPUT}.getBoundingClientRect().top`
+			`document.querySelector('[data-emote-picker] img[alt="Kappa"]').getBoundingClientRect().bottom <= ${INPUT}.getBoundingClientRect().top`
 		),
 		'picker remains above the input while an error is visible'
 	);
