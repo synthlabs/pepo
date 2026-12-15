@@ -8,7 +8,7 @@
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
 </script>
 
-{#if network?.issues.length}
+{#if network?.visibleIssues.length}
 	<Tooltip.Provider delayDuration={200}>
 		<Tooltip.Root>
 			<Tooltip.Trigger

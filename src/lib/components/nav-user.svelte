@@ -74,7 +74,7 @@
 		CONTENT_OVERLAY_CONTEXT
 	);
 	let showNetworkStatus = $derived(
-		Boolean(network?.issues.length) && !contentOverlay?.isPanelOpen('settings')
+		Boolean(network?.visibleIssues.length) && !contentOverlay?.isPanelOpen('settings')
 	);
 	let unreadNotifications = $derived(countUnreadNotifications(sessionNotifications.obj));
 	let avatarUnreadLabel = $derived(formatAvatarUnreadBadge(unreadNotifications));

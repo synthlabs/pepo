@@ -5,8 +5,9 @@ export const NETWORK_STATUS_CONTEXT = Symbol('network-status');
 
 export class NetworkStatusController {
 	issues: NetworkIssue[] = $state.raw([]);
+	visibleIssues: NetworkIssue[] = $state.raw([]);
 	open = $state(false);
-	summary = $derived(summarizeNetworkIssues(this.issues));
+	summary = $derived(summarizeNetworkIssues(this.visibleIssues));
 	private opener: HTMLElement | null = null;
 
 	show(opener: HTMLElement) {

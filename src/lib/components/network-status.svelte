@@ -18,21 +18,23 @@
 		showButton?: boolean;
 	} = $props();
 	let issues = $derived(controller.issues);
+	let visibleIssues = $derived(controller.visibleIssues);
 	let retryError = $state('');
 	let now = $state(Date.now());
 	const title = $derived(
-		issues.some((issue) => issue.feature === 'Chat')
+		visibleIssues.some((issue) => issue.feature === 'Chat')
 			? 'Reconnecting to chat'
-			: issues.some((issue) => issue.core)
+			: visibleIssues.some((issue) => issue.core)
 				? 'Checking Twitch session'
-				: issues.some((issue) => !issue.retryable)
+				: visibleIssues.some((issue) => !issue.retryable)
 					? 'Some features are unavailable'
 					: 'Some features are catching up'
 	);
 
 	onMount(() => {
-		const unsubscribe = networkHealth.subscribe((value) => {
-			controller.issues = value;
+		const unsubscribe = networkHealth.subscribe((state) => {
+			controller.issues = state.issues;
+			controller.visibleIssues = state.visibleIssues;
 		});
 		let disposed = false;
 		let unlisten: (() => void) | undefined;
@@ -93,7 +95,7 @@
 	}
 </script>
 
-{#if showButton && issues.length}
+{#if showButton && visibleIssues.length}
 	<Button
 		variant="ghost"
 		size="sm"

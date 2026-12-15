@@ -12,6 +12,7 @@ declare global {
 		fixture?: any;
 		fixtureReady?: any;
 		routeFixture?: any;
+		advanceClock?: (ms: number) => Promise<void>;
 		compareScreenshot?: (png: string) => Promise<{
 			changedPixels: number;
 			interiorChangedPixels?: number;

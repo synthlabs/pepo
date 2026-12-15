@@ -16,6 +16,10 @@ for (const { width, theme, open, view } of cases) {
 		app
 	}) => {
 		await app.viewport(width, 800);
+		await app.page.clock.install();
+		await app.page.exposeFunction('advanceClock', async (ms: number) => {
+			await app.page.clock.fastForward(ms);
+		});
 		await app.page.goto(`/?harness=network-ui&theme=${theme}&open=${open}&view=${view}`, {
 			waitUntil: 'domcontentloaded'
 		});

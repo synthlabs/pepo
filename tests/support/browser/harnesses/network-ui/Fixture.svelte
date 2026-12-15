@@ -21,6 +21,11 @@
 		await new Promise(requestAnimationFrame);
 		await new Promise(requestAnimationFrame);
 	};
+	async function advance(ms: number) {
+		check(window.advanceClock, 'Missing Playwright clock bridge');
+		await window.advanceClock(ms);
+		await flush();
+	}
 	async function waitUntil<T>(
 		predicate: () => T,
 		message: string,
@@ -151,9 +156,41 @@
 			const bttv = { ...issue, id: 'bttv:timeout', feature: 'BTTV emotes' };
 			for (let i = 1; i <= 17; i++) emit([{ ...issue, failures: i, affected: i }]);
 			native.initial({ revision: 0, issues: [] });
+			await flush();
+			check(
+				!document.querySelector('[data-network-avatar-status]'),
+				'Transient startup burst surfaced before 60 seconds'
+			);
+			check(
+				!avatar().getAttribute('aria-label')?.includes('refreshing'),
+				'Suppressed transient issue leaked into avatar aria-label'
+			);
+			await advance(59_000);
+			check(
+				!document.querySelector('[data-network-avatar-status]'),
+				'Transient startup burst surfaced at 59 seconds'
+			);
+			emit([]);
+			await flush();
+			await advance(5_000);
+			check(
+				!document.querySelector('[data-network-avatar-status]'),
+				'Recovered transient issue surfaced after 60 seconds'
+			);
+			emit([{ ...issue, failures: 1, affected: 1 }]);
+			await flush();
+			await advance(30_000);
+			emit([{ ...issue, failures: 17, affected: 17 }]);
+			await flush();
+			await advance(29_000);
+			check(
+				!document.querySelector('[data-network-avatar-status]'),
+				'Repeated transient failure surfaced before 60 seconds'
+			);
+			await advance(1_000);
 			await waitUntil(
 				() => document.querySelectorAll('[data-network-avatar-status]').length === 1,
-				'Startup burst did not produce one avatar indicator'
+				'Startup burst did not produce one avatar indicator at 60 seconds'
 			);
 			const dot = document.querySelector<HTMLElement>('[data-network-avatar-status]')!;
 			const dotRect = dot.getBoundingClientRect();
@@ -177,6 +214,15 @@
 			);
 			emit([seven, bttv, { ...seven, id: '7tv:connection' }]);
 			await flush();
+			check(
+				!document.querySelector('[data-network-avatar-status]'),
+				'Fresh transient features surfaced before 60 seconds'
+			);
+			await advance(60_000);
+			await waitUntil(
+				() => document.querySelector('[data-network-avatar-status]'),
+				'Transient features did not surface at 60 seconds'
+			);
 			avatar().focus();
 			await waitUntil(() => tooltip(), 'Avatar focus did not show the tooltip');
 			check(
@@ -232,19 +278,68 @@
 			icon.click();
 			await flush();
 			check(!drawer(), 'Settings status icon opened the drawer');
-			emit([
-				bttv,
-				seven,
-				{ ...seven, id: '7tv:unavailable', retryable: false },
-				{ ...issue, id: 'chat', feature: 'Chat', core: true }
-			]);
 			await click('App');
 			const activityButton = () =>
 				document.querySelector<HTMLElement>('[data-open-background-activity]')!;
 			check(activityButton(), 'Missing Background activity button in App settings');
 			activityButton().focus();
 			await waitUntil(() => !tooltip(), 'Moving focus did not close settings tooltip');
-			icon.focus();
+
+			// Verify Settings header indicator honors the 60s grace period while the drawer stays immediate.
+			emit([]);
+			await flush();
+			await waitUntil(
+				() => !document.querySelector('[data-network-header-status]'),
+				'Recovered Settings icon remained visible'
+			);
+			emit([issue]);
+			await flush();
+			check(
+				!document.querySelector('[data-network-header-status]'),
+				'Transient issue surfaced in Settings header before 60 seconds'
+			);
+			activityButton().click();
+			await flush();
+			await waitUntil(
+				() => drawer() && animationsSettled(drawer()),
+				'App settings did not open the drawer during grace'
+			);
+			check(
+				document.querySelectorAll('[data-network-issues] > li').length === 1,
+				'Grace-period issue was hidden from the drawer'
+			);
+			check(
+				drawer()!.textContent?.includes('Using saved data'),
+				'Cache fallback was not explained'
+			);
+			await closeDrawer();
+			await advance(60_000);
+			await waitUntil(
+				() => document.querySelector('[data-network-header-status]'),
+				'Transient issue did not appear in Settings header at 60 seconds'
+			);
+
+			// Verify immediate urgent issues & escalation without leaking suppressed transient features.
+			emit([]);
+			await flush();
+			emit([bttv, seven]);
+			await flush();
+			check(
+				!document.querySelector('[data-network-header-status]'),
+				'Fresh transient issues surfaced in Settings before escalation'
+			);
+			emit([
+				bttv,
+				seven,
+				{ ...seven, id: '7tv:unavailable', retryable: false },
+				{ ...issue, id: 'chat', feature: 'Chat', core: true }
+			]);
+			await flush();
+			const urgentIcon = await waitUntil(
+				() => document.querySelector<HTMLElement>('[data-network-header-status]'),
+				'Urgent issues did not surface immediately in Settings'
+			);
+			urgentIcon.focus();
 			await waitUntil(
 				() =>
 					tooltip()?.textContent?.includes('Reconnecting:') &&
@@ -252,13 +347,30 @@
 				'Urgent states were labeled as refreshing'
 			);
 			check(
+				!tooltip()?.textContent?.includes('BTTV emotes'),
+				'Suppressed transient issue leaked into urgent Settings tooltip'
+			);
+			check(
 				[...tooltip()!.querySelectorAll('li')].filter((node) => node.textContent === '7TV emotes')
 					.length === 1,
 				'Mixed severity duplicated a feature'
 			);
-			check(icon.querySelector('.text-destructive'), 'Urgent status had no distinct icon');
+			check(urgentIcon.querySelector('.text-destructive'), 'Urgent status had no distinct icon');
+			await advance(60_000);
+			await waitUntil(
+				() => tooltip()?.textContent?.includes('BTTV emotes'),
+				'Delayed transient issue did not join Settings tooltip at 60 seconds'
+			);
+			activityButton().focus();
+			await waitUntil(() => !tooltip(), 'Moving focus did not close settings tooltip');
+
 			emit([issue]);
 			await flush();
+			await advance(60_000);
+			await waitUntil(
+				() => document.querySelector('[data-network-header-status]'),
+				'Issue did not surface in Settings header before drawer action checks'
+			);
 			activityButton().click();
 			await flush();
 			await waitUntil(
@@ -314,7 +426,13 @@
 			await closeSettingsOverlay();
 			emit([seven, bttv]);
 			await flush();
+			await advance(60_000);
+			await waitUntil(
+				() => document.querySelector('[data-network-avatar-status]'),
+				'Transient issues did not appear on avatar after Settings closed'
+			);
 			emit([bttv]);
+			await flush();
 			await waitUntil(
 				() => document.querySelector('[data-network-avatar-status]'),
 				'Partial recovery hid remaining issues'
@@ -323,15 +441,33 @@
 				native.networkListeners === 1 && native.snapshots === 1,
 				'Navigation duplicated native status work'
 			);
+			emit([]);
+			await flush();
 			mounted = false;
 			await waitUntil(
 				() => native.networkListeners === 0,
 				'Unmount leaked the status subscription'
 			);
 			login = true;
+			await waitUntil(
+				() => native.networkListeners === 1 && native.snapshots === 2,
+				'Login status did not subscribe'
+			);
+			emit([bttv]);
+			await flush();
+			check(
+				!document.querySelector('[data-network-status]'),
+				'Standalone login status button surfaced transient issue before 60 seconds'
+			);
+			await advance(59_000);
+			check(
+				!document.querySelector('[data-network-status]'),
+				'Standalone login status button surfaced transient issue at 59 seconds'
+			);
+			await advance(1_000);
 			const loginButton = await waitUntil(
 				() => document.querySelector<HTMLElement>('[data-network-status]'),
-				'Standalone login status button disappeared'
+				'Standalone login status button did not appear at 60 seconds'
 			);
 			loginButton.click();
 			await waitUntil(
@@ -349,6 +485,7 @@
 			);
 			emit([seven, bttv]);
 			await flush();
+			await advance(60_000);
 			const view = params.get('view') ?? 'chat';
 			if (view !== 'chat') {
 				await openSettingsOverlay();
