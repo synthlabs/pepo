@@ -42,7 +42,7 @@
 {#if status}
 	<div class="text-muted-foreground mt-2 text-xs" role="status">
 		<p>
-			{status.joined} joined · {status.eligible} eligible · {status.lingering} opened rooms retained
+			{status.joined} joined · {status.eligible} eligible · {status.lingering} kept open
 		</p>
 		{#if !status.connected}<p>Connecting to chat…</p>{/if}
 		{#if status.pending > 0}<p>{status.pending} rooms waiting to join</p>{/if}

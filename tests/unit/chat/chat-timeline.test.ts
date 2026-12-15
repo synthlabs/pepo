@@ -96,7 +96,7 @@ describe('shared ChatTimeline component', () => {
 			props: {
 				provider: 'twitch',
 				users: createLocalUsersStore().store,
-				chatSettings: DEFAULT_APP_SETTINGS.chat,
+				chatSettings: { ...DEFAULT_APP_SETTINGS.chat, batch_live_messages: false },
 				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
 				translationLayout: 'message_text',
 				showAuthor: false,
@@ -551,7 +551,7 @@ describe('shared ChatTimeline component', () => {
 			props: {
 				provider: 'twitch',
 				users: store,
-				chatSettings: DEFAULT_APP_SETTINGS.chat,
+				chatSettings: { ...DEFAULT_APP_SETTINGS.chat, batch_live_messages: false },
 				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
 				translationLayout: 'message_text'
 			}

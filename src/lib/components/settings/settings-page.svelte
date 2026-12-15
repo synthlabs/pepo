@@ -22,6 +22,7 @@
 		SETTINGS_CONTROLS,
 		matchingControls,
 		resetSettingsPatch,
+		type SettingControl,
 		type SettingsCategory
 	} from '$lib/settings/controls';
 	import { settingsState, updateAppSettings } from '$lib/stores/settings.svelte';
@@ -51,6 +52,15 @@
 	let basicControls = $derived(
 		SETTINGS_CONTROLS.filter((control) => control.category === selected && !control.more)
 	);
+	let basicSections = $derived.by(() => {
+		const groups: { title: string | undefined; controls: SettingControl[] }[] = [];
+		for (const control of basicControls) {
+			const last = groups.at(-1);
+			if (last && last.title === control.group) last.controls.push(control);
+			else groups.push({ title: control.group, controls: [control] });
+		}
+		return groups;
+	});
 	let extraControls = $derived(
 		SETTINGS_CONTROLS.filter((control) => control.category === selected && control.more)
 	);
@@ -269,20 +279,43 @@
 							/>
 						{/if}
 					{:else}
-						<div class="divide-y overflow-hidden rounded-lg border">
-							{#each basicControls as control (control.id)}<SettingRow {control} />{/each}
-						</div>
-						{#if selected === 'chat'}
-							<Button
-								variant="outline"
-								size="sm"
-								class="self-start"
-								onclick={(event) => network?.show(event.currentTarget)}
-								data-open-background-activity
-							>
-								Background activity
-							</Button>
-						{/if}
+						{#each basicSections as section (section.title ?? 'default')}
+							<div class="flex flex-col gap-2" data-settings-section={section.title}>
+								{#if section.title}<h3 class="text-muted-foreground text-xs font-medium">
+										{section.title}
+									</h3>{/if}
+								<div class="divide-y overflow-hidden rounded-lg border">
+									{#each section.controls as control (control.id)}<SettingRow {control} />{/each}
+									{#if selected === 'app' && section.title === 'Diagnostics & activity'}
+										<div
+											class="bg-background flex min-w-0 flex-col gap-3 px-4 py-4 @min-[480px]/settings:flex-row @min-[480px]/settings:items-center @min-[480px]/settings:justify-between @min-[480px]/settings:gap-6"
+											data-setting-action="background-activity"
+										>
+											<div class="min-w-0 flex-1">
+												<div class="text-sm font-medium">Background activity</div>
+												<p class="text-muted-foreground mt-1 text-[13px] leading-relaxed">
+													Check live refresh status, view recent connection issues, and retry paused
+													requests.
+												</p>
+											</div>
+											<div
+												class="shrink-0 @min-[480px]/settings:flex @min-[480px]/settings:max-w-[55%] @min-[480px]/settings:flex-col @min-[480px]/settings:items-end"
+											>
+												<Button
+													variant="outline"
+													size="sm"
+													class="h-8 shrink-0 px-3 text-xs"
+													onclick={(event) => network?.show(event.currentTarget)}
+													data-open-background-activity
+												>
+													View activity
+												</Button>
+											</div>
+										</div>
+									{/if}
+								</div>
+							</div>
+						{/each}
 						{#if extraControls.length > 0}
 							<Button
 								variant="ghost"
@@ -307,9 +340,6 @@
 									id={`settings-more-${selected}`}
 									class="divide-y overflow-hidden rounded-lg border"
 								>
-									{#if selected === 'app'}<h3 class="px-4 py-3 text-sm font-semibold">
-											Network
-										</h3>{/if}
 									{#each extraControls as control (control.id)}<SettingRow {control} />{/each}
 								</div>{/if}
 						{/if}

@@ -284,6 +284,7 @@ export type ChatSettings = {
 	timestamp_locale: string,
 	timestamp_style: TimestampStyle,
 	show_badges: boolean,
+	inline_badge_px: number,
 	show_emotes: boolean,
 	alternate_backgrounds: boolean,
 	center_system_messages: boolean,
@@ -410,7 +411,6 @@ export type EmoteSettings = {
 	picker_columns: number,
 	picker_max_height_px: number,
 	inline_emote_px: number,
-	inline_badge_px: number,
 };
 
 export type EmoteTabCompletionMode = "picker" | "inline";

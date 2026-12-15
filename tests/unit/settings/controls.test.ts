@@ -24,7 +24,7 @@ describe('settings controls', () => {
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
-			went_live_enabled: false,
+			went_live_enabled: true,
 			went_live_channels: []
 		} as const;
 		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
@@ -57,7 +57,7 @@ describe('settings controls', () => {
 			desktop_enabled: true,
 			sound_enabled: false,
 			mentions_enabled: false,
-			went_live_enabled: true,
+			went_live_enabled: false,
 			mention_alert_mode: 'only_when_unfocused',
 			mention_match_case: true,
 			mention_match_whole_username: false,
@@ -141,7 +141,12 @@ describe('settings controls', () => {
 		writer.receive(saved);
 		for (const [field, value] of Object.entries(defaults)) {
 			const control = SETTINGS_CONTROLS.find((item) => item.id === `chat.${field}`)!;
-			expect(control).toMatchObject({ category: 'chat', more: true, kind: 'toggle' });
+			expect(control).toMatchObject({
+				category: 'chat',
+				kind: 'toggle',
+				...(field === 'mention_autocomplete_enabled' ? { group: 'Mentions' } : { more: true })
+			});
+			expect(control.more ?? false).toBe(field !== 'mention_autocomplete_enabled');
 			expect(matchingControls(control.label)).toContain(control);
 			expect(await writer.update(controlUpdate(control, !value))).toBe(true);
 			writer.receive(JSON.parse(JSON.stringify(saved)));
@@ -158,10 +163,23 @@ describe('settings controls', () => {
 			more: true,
 			category: 'chat',
 			kind: 'toggle',
-			label: 'Receive moderation notices'
+			label: 'Moderation notices'
 		});
 		expect(matchingControls('ban timeout').map((item) => item.id)).toContain(control.id);
 		expect(resetSettingsPatch('chat').chat?.moderation_notices_enabled).toBe(true);
+	});
+	it('keeps badge size in Chat advanced settings and resets with Chat', () => {
+		const control = SETTINGS_CONTROLS.find((item) => item.id === 'chat.inline_badge_px')!;
+		expect(control).toMatchObject({
+			more: true,
+			category: 'chat',
+			path: 'chat.inline_badge_px',
+			kind: 'number',
+			unit: 'px'
+		});
+		expect(matchingControls('badge size')).toContain(control);
+		expect(resetSettingsPatch('chat').chat?.inline_badge_px).toBe(20);
+		expect(resetSettingsPatch('emotes').emotes).not.toHaveProperty('inline_badge_px');
 	});
 	it('keeps notice alignment in Advanced, searchable, and resettable with a legacy default', () => {
 		const control = SETTINGS_CONTROLS.find((item) => item.id === 'chat.center_system_messages')!;
@@ -173,7 +191,7 @@ describe('settings controls', () => {
 		delete legacy.chat.center_system_messages;
 		expect(normalizeAppSettings(legacy).chat.center_system_messages).toBe(false);
 	});
-	it('keeps the system background beside centering, searchable, and resettable to off', () => {
+	it('keeps the system background beside centering, searchable, and resettable to on', () => {
 		const control = SETTINGS_CONTROLS.find(
 			(item) => item.id === 'chat.show_system_message_background'
 		)!;
@@ -182,11 +200,11 @@ describe('settings controls', () => {
 			'chat.center_system_messages'
 		);
 		expect(matchingControls('system background')).toContain(control);
-		expect(controlUpdate(control, true)).toEqual({
-			chat: { show_system_message_background: true }
+		expect(controlUpdate(control, false)).toEqual({
+			chat: { show_system_message_background: false }
 		});
 		for (const category of ['chat', 'all'] as const) {
-			expect(resetSettingsPatch(category).chat?.show_system_message_background).toBe(false);
+			expect(resetSettingsPatch(category).chat?.show_system_message_background).toBe(true);
 		}
 	});
 	it('autosaves and restores the system background independently of centering and striping', async () => {
@@ -339,10 +357,32 @@ describe('settings controls', () => {
 		);
 	});
 
-	it('searches collapsed controls, category names, and option labels', () => {
+	it('assigns section groups to main-view controls outside Translation and keeps More options ungrouped', () => {
+		for (const control of SETTINGS_CONTROLS) {
+			if (control.more) {
+				expect(control.group, control.id).toBeUndefined();
+			} else if (control.category === 'translation') {
+				expect(control.group, control.id).toBeUndefined();
+			} else {
+				expect(control.group, control.id).toBeTruthy();
+			}
+		}
+	});
+
+	it('searches collapsed controls, category names, info popovers, keywords, and option labels', () => {
 		expect(matchingControls('cleanup').map((control) => control.id)).toContain(
 			'chat.message_gc_interval_ms'
 		);
+		expect(matchingControls('wayland').map((control) => control.id)).toEqual([
+			'chat.user_card_placement'
+		]);
+		expect(matchingControls('debounce').map((control) => control.id)).toEqual([
+			'emotes.search_debounce_ms'
+		]);
+		expect(matchingControls('backoff').map((control) => control.id)).toEqual([
+			'network.retry_base_secs',
+			'network.retry_max_secs'
+		]);
 		expect(matchingControls('connector').map((control) => control.id)).toEqual([
 			'translation.layout'
 		]);

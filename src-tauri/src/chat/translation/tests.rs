@@ -130,7 +130,7 @@ fn identical_room_and_message_ids_schedule_and_publish_independent_translations(
 }
 
 #[test]
-fn enabled_defaults_translate_new_arrivals_without_retained_history() {
+fn enabled_defaults_translate_retained_history_and_new_arrivals() {
     let engine = engine(TranslationSettings {
         enabled: true,
         ..Default::default()
@@ -138,18 +138,26 @@ fn enabled_defaults_translate_new_arrivals_without_retained_history() {
     engine.insert(message("a", 1));
     open(&engine, "window", "a", 1);
     engine.state.lock().unwrap().refill_translations();
-    assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 0);
+    assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 1);
+    let (history_job, _) = take(&engine);
+    assert_eq!(history_job.message_id, "a-1");
+    engine.finish_translation(history_job.id, result("from history"));
     engine.insert(message("a", 2));
     let (job, _) = take(&engine);
     assert_eq!(job.message_id, "a-2");
     engine.finish_translation(job.id, result("new arrival"));
     engine.state.lock().unwrap().refill_translations();
     assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 0);
-    assert!(engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
-        .as_chat()
-        .unwrap()
-        .translation
-        .is_none());
+    assert_eq!(
+        engine.history_for(crate::chat::ProviderId::TWITCH, "a")[0]
+            .as_chat()
+            .unwrap()
+            .translation
+            .as_ref()
+            .unwrap()
+            .translated_text,
+        "from history"
+    );
 }
 
 #[test]
@@ -168,7 +176,7 @@ fn only_open_rooms_schedule_unique_accepted_messages_without_delaying_originals(
     assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 1);
     let (job, _) = take(&engine);
     assert_eq!(job.room.login, "a");
-    assert_eq!(job.request.detection_policy, DetectionPolicy::ReliableOnly);
+    assert_eq!(job.request.detection_policy, DetectionPolicy::BestGuess);
     engine.finish_translation(job.id, result("translated"));
     assert!(
         matches!(&feed.poll()[0].event, FeedEvent::Translation { update } if update.translation.translated_text == "translated")
@@ -380,7 +388,7 @@ fn processing_changes_cancel_atomically_but_layout_changes_preserve_work() {
         Box::new(|s| s.enabled = false),
         Box::new(|s| s.target_language = "rus".into()),
         Box::new(|s| s.translate_history = false),
-        Box::new(|s| s.detection_policy = ChatDetectionPolicy::BestGuess),
+        Box::new(|s| s.detection_policy = ChatDetectionPolicy::ReliableOnly),
         Box::new(|s| s.queue_policy = TranslationQueuePolicy::OldestFirst),
         Box::new(|s| s.queue_capacity = 2),
         Box::new(|s| s.max_in_flight = 2),
@@ -391,7 +399,7 @@ fn processing_changes_cancel_atomically_but_layout_changes_preserve_work() {
         open(&engine, "window", "a", 1);
         engine.insert(message("a", 1));
         let (job, cancel) = take(&engine);
-        settings.layout = ChatTranslationLayout::Connector;
+        settings.layout = ChatTranslationLayout::MessageText;
         engine.configure_translation(settings.clone());
         assert!(!*cancel.borrow());
         change(&mut settings);
@@ -678,7 +686,7 @@ fn old_settings_receive_defaults_and_limits_round_trip_without_a_schema_bump() {
     let settings: crate::types::AppSettings = serde_json::from_value(json!({
         "schema_version":1, "translation":{"enabled":true,"target_language":"rus","layout":"connector"}
     })).unwrap();
-    assert!(!settings.translation.translate_history);
+    assert!(settings.translation.translate_history);
     assert_eq!(settings.translation.queue_capacity, 256);
     assert_eq!(settings.translation.max_in_flight, 16);
     let settings = TranslationSettings {

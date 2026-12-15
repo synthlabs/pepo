@@ -104,13 +104,10 @@
 	</div>{/if}
 
 <style>
-	.translation-preferences :global([data-setting-row]) {
+	.translation-preferences :global([data-setting-row='translation.enabled']) {
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
-	}
-	.translation-preferences :global([data-setting-row] > :last-child) {
-		max-width: 48%;
 	}
 	.translation-progress {
 		appearance: none;

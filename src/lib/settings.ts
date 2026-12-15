@@ -25,18 +25,19 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		message_limit: 500,
 		initial_history_rows: 40,
 		pause_message_gc_while_paused: true,
-		batch_live_messages: false,
-		message_batch_interval_ms: 250,
+		batch_live_messages: true,
+		message_batch_interval_ms: 200,
 		message_gc_interval_ms: 250,
 		autoscroll_threshold_px: 32,
 		show_timestamps: true,
 		timestamp_locale: 'en',
 		timestamp_style: 'short',
 		show_badges: true,
+		inline_badge_px: 20,
 		show_emotes: true,
 		alternate_backgrounds: true,
 		center_system_messages: false,
-		show_system_message_background: false,
+		show_system_message_background: true,
 		moderation_notices_enabled: true,
 		retry_rejected_sends: true,
 		show_login_for_different_display_name: true,
@@ -56,15 +57,15 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		mention_match_case: false,
 		mention_match_whole_username: true,
 		mention_match_bare_username: true,
-		went_live_enabled: false,
+		went_live_enabled: true,
 		went_live_channels: []
 	},
 	translation: {
 		enabled: false,
 		target_language: 'eng',
-		layout: 'message_text',
-		translate_history: false,
-		detection_policy: 'reliable_only',
+		layout: 'connector',
+		translate_history: true,
+		detection_policy: 'best_guess',
 		queue_policy: 'newest_first',
 		queue_capacity: 256,
 		max_in_flight: 16
@@ -86,8 +87,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		picker_result_limit: 50,
 		picker_columns: 8,
 		picker_max_height_px: 192,
-		inline_emote_px: 28,
-		inline_badge_px: 20
+		inline_emote_px: 28
 	},
 	channel_cache: {
 		recurring_poll_enabled: true,
@@ -165,7 +165,11 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 		mention_match_bare_username: rawChat.mention_match_bare_username !== false
 	};
 	const translation = source.translation ?? DEFAULT_APP_SETTINGS.translation;
-	const emotes = source.emotes ?? DEFAULT_APP_SETTINGS.emotes;
+	const rawEmotes = (source.emotes ?? DEFAULT_APP_SETTINGS.emotes) as AppSettings['emotes'] & {
+		inline_badge_px?: unknown;
+	};
+	const emotes = { ...rawEmotes };
+	delete emotes.inline_badge_px;
 	const channelCache = source.channel_cache ?? DEFAULT_APP_SETTINGS.channel_cache;
 	const auth = source.auth ?? DEFAULT_APP_SETTINGS.auth;
 	const eventsub = source.eventsub ?? DEFAULT_APP_SETTINGS.eventsub;
@@ -251,7 +255,8 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			show_system_message_background:
 				typeof chat.show_system_message_background === 'boolean'
 					? chat.show_system_message_background
-					: false,
+					: DEFAULT_APP_SETTINGS.chat.show_system_message_background,
+			inline_badge_px: positive(chat.inline_badge_px, DEFAULT_APP_SETTINGS.chat.inline_badge_px),
 
 			pause_message_gc_while_paused:
 				chat.pause_message_gc_while_paused ??
@@ -287,7 +292,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			mention_match_case: notifications.mention_match_case === true,
 			mention_match_whole_username: notifications.mention_match_whole_username !== false,
 			mention_match_bare_username: notifications.mention_match_bare_username !== false,
-			went_live_enabled: notifications.went_live_enabled === true,
+			went_live_enabled: notifications.went_live_enabled !== false,
 			went_live_channels: normalizeWentLiveChannels(notifications.went_live_channels)
 		},
 		translation: {
@@ -298,7 +303,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					? translation.translate_history
 					: DEFAULT_APP_SETTINGS.translation.translate_history,
 			detection_policy:
-				translation.detection_policy === 'best_guess' ? 'best_guess' : 'reliable_only',
+				translation.detection_policy === 'reliable_only' ? 'reliable_only' : 'best_guess',
 			queue_policy: translation.queue_policy === 'oldest_first' ? 'oldest_first' : 'newest_first',
 			queue_capacity: translationLimit(translation.queue_capacity, 256),
 			max_in_flight: translationLimit(translation.max_in_flight, 16),
@@ -351,11 +356,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				emotes.picker_max_height_px,
 				DEFAULT_APP_SETTINGS.emotes.picker_max_height_px
 			),
-			inline_emote_px: positive(
-				emotes.inline_emote_px,
-				DEFAULT_APP_SETTINGS.emotes.inline_emote_px
-			),
-			inline_badge_px: positive(emotes.inline_badge_px, DEFAULT_APP_SETTINGS.emotes.inline_badge_px)
+			inline_emote_px: positive(emotes.inline_emote_px, DEFAULT_APP_SETTINGS.emotes.inline_emote_px)
 		},
 		channel_cache: {
 			...DEFAULT_APP_SETTINGS.channel_cache,

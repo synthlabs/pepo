@@ -611,10 +611,10 @@
 			<span
 				aria-hidden="true"
 				class="pointer-events-none invisible inline-block"
-				style="width: {chatBadgePlaceholderWidth(msg.badges.length, emoteSettings.inline_badge_px)}"
+				style="width: {chatBadgePlaceholderWidth(msg.badges.length, chatSettings.inline_badge_px)}"
 			></span>
 		{:else}
-			<Badges badges={msg.badges} sizePx={emoteSettings.inline_badge_px} />
+			<Badges badges={msg.badges} sizePx={chatSettings.inline_badge_px} />
 		{/if}
 	{/if}
 {/snippet}

@@ -360,7 +360,7 @@ describe('settings page', () => {
 
 	it('manages went-live channels with followed suggestions, Twitch lookup validation, and removal', async () => {
 		await click('[data-settings-category="notifications"]');
-		expect(element('#setting-notifications-went_live_enabled').ariaChecked).toBe('false');
+		expect(element('#setting-notifications-went_live_enabled').ariaChecked).toBe('true');
 		expect(element('[data-went-live-empty]').textContent).toContain('No channels added yet');
 
 		// Picking a followed channel adds it immediately without hitting Twitch lookup.
@@ -461,7 +461,7 @@ describe('settings page', () => {
 			'true'
 		);
 		expect(document.body.textContent).toContain(
-			'Add ban, timeout, and chat-clear notices to open chats.'
+			'Show moderation events in chat when someone is timed out, banned, etc.'
 		);
 		await click('#setting-chat-moderation_notices_enabled');
 		expect(getNormalizedAppSettings().chat.moderation_notices_enabled).toBe(false);
@@ -786,8 +786,40 @@ describe('settings page', () => {
 		component = undefined;
 		await session.dispose();
 	});
+	it('renders titled main-view sections, keeps More options flat, moves Background activity to App, and toggles technical info popovers', async () => {
+		expect(
+			Array.from(
+				document.querySelectorAll('[data-settings-section]'),
+				(node) => (node as HTMLElement).dataset.settingsSection
+			)
+		).toEqual(['Display', 'Mentions', 'History & user-cards']);
+		expect(document.querySelector('[data-open-background-activity]')).toBeNull();
+
+		// Clicking a setting's info icon toggles its technical details popover.
+		expect(document.querySelector('[data-setting-info-popover="chat.message_limit"]')).toBeNull();
+		await click('[data-setting-info-trigger="chat.message_limit"]');
+		expect(
+			element('[data-setting-info-popover="chat.message_limit"][data-state="open"]').textContent
+		).toContain('normal cleanup target');
+		await click('[data-setting-info-trigger="chat.message_limit"]');
+		expect(
+			document.querySelector('[data-setting-info-popover="chat.message_limit"][data-state="open"]')
+		).toBeNull();
+
+		await click('[data-settings-category="app"]');
+		expect(
+			Array.from(
+				document.querySelectorAll('[data-settings-section]'),
+				(node) => (node as HTMLElement).dataset.settingsSection
+			)
+		).toEqual(['Appearance', 'Diagnostics & activity']);
+		expect(element('[data-open-background-activity]').textContent?.trim()).toBe('View activity');
+		await click('[aria-controls="settings-more-app"]');
+		expect(element('#settings-more-app').querySelector('h3')).toBeNull();
+	});
+
 	it('starts with Chat essentials and searches editable collapsed controls and choice labels', async () => {
-		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(8);
+		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(9);
 		expect(element('#setting-chat-highlight_mentions').ariaChecked).toBe('true');
 		expect(document.querySelector('#setting-notifications-mention_alert_mode')).toBeNull();
 		await search('only when pepo is unfocused');

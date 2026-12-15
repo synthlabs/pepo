@@ -203,6 +203,8 @@ beforeEach(async () => {
 	const baseline = structuredClone(DEFAULT_APP_SETTINGS);
 	baseline.channel_cache.poll_interval_secs = 1000 + sequence++;
 	baseline.chat.timestamp_locale = 'en-US';
+	baseline.chat.batch_live_messages = false;
+	baseline.translation.layout = 'message_text';
 	native.emit(baseline);
 	await flushUi();
 	const target = document.createElement('div');

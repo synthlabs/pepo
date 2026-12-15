@@ -589,7 +589,7 @@ mod tests {
         let settings: NotificationSettings = serde_json::from_value(json!({})).unwrap();
         assert!(!settings.desktop_enabled);
         assert!(settings.mentions_enabled);
-        assert!(!settings.went_live_enabled);
+        assert!(settings.went_live_enabled);
         assert_eq!(
             settings.mention_alert_mode,
             MentionAlertMode::EveryJoinedChat

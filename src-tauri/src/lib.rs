@@ -1323,7 +1323,7 @@ mod tests {
 
         assert!(!hydrated.notifications.desktop_enabled);
         assert!(hydrated.notifications.sound_enabled);
-        assert!(!snapshotted.notifications.went_live_enabled);
+        assert!(snapshotted.notifications.went_live_enabled);
 
         let _ = std::fs::remove_dir_all(store_path.parent().unwrap());
     }

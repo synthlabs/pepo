@@ -132,6 +132,7 @@ const checkHistoricalTranslationsSource = `async function checkHistoricalTransla
 	await settle();
 	require(translated(protectedRow) && gap() < 1, 'Scrolling back did not show the completed translation');
 	native.push('backlog', 'live-after-backlog');
+	await wait(240);
 	await settle();
 	native.translate('backlog', 'live-translation-after-backlog');
 	await wait(50);
@@ -187,19 +188,25 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 		native.system('notices', { icon, segments: [{ type: 'text', text: 'Synthetic ' + icon + ' notice' }] });
 	}
 	native.push('notices', 'chat-after-notices');
+	await waitFor(() => notices().length === 6 && rows().at(-1)?.textContent?.includes('chat-after-notices'), 500);
 	await flush();
 	require(notices().length === 6, 'Missing system icons');
 	require(notices().every((row) => row.querySelector('svg[aria-hidden="true"]')), 'System icon is not decorative');
-	require(!native.settings.obj.chat.show_system_message_background &&
-		notices().every((row) => getComputedStyle(row).backgroundColor === 'rgba(0, 0, 0, 0)'),
-		'System backgrounds are not off by default');
-	native.settings.obj.chat.show_system_message_background = true;
-	await native.settings.sync();
-	await flush();
+	require(native.settings.obj.chat.show_system_message_background &&
+		notices().every((row) => getComputedStyle(row).backgroundColor !== 'rgba(0, 0, 0, 0)'),
+		'System backgrounds are not on by default');
 	require(getComputedStyle(rows().at(-1)).backgroundColor !== previousBackground, 'Notices consumed ordinary row alternation');
 	const backgrounds = new Set([previousBackground, getComputedStyle(rows().at(-1)).backgroundColor]);
 	require(!backgrounds.has(getComputedStyle(notices()[0]).backgroundColor), 'System background matches a chat shade');
 	const enabledBackground = getComputedStyle(notices()[0]).backgroundColor;
+	native.settings.obj.chat.show_system_message_background = false;
+	await native.settings.sync();
+	await flush();
+	require(notices().every((row) => getComputedStyle(row).backgroundColor === 'rgba(0, 0, 0, 0)'),
+		'Disabling system backgrounds did not clear notice fill');
+	native.settings.obj.chat.show_system_message_background = true;
+	await native.settings.sync();
+	await flush();
 	native.system('notices', {
 		icon: 'shield',
 		segments: [
@@ -210,6 +217,7 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 			{ type: 'link', text: ' Details', url: 'https://example.com/notice' }
 		]
 	});
+	await waitFor(() => notices().length === 7, 500);
 	await flush();
 	const notice = notices().at(-1);
 	const canvas = document.createElement('canvas');

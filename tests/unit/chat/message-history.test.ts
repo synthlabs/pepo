@@ -25,8 +25,9 @@ function createHistory(paused = false) {
 }
 
 describe('message history scheduling', () => {
-	it('appends live messages immediately and collects all excess in one delayed pass', () => {
-		const { messages, append, trim, scheduler } = createHistory();
+	it('appends live messages immediately when live batching is disabled and collects all excess in one delayed pass', () => {
+		const { messages, state, append, trim, scheduler } = createHistory();
+		state.batch_live_messages = false;
 		scheduler.enqueue(4);
 		scheduler.enqueue(5);
 		expect(append.mock.calls).toEqual([[[4]], [[5]]]);
@@ -39,10 +40,10 @@ describe('message history scheduling', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it('uses a fixed 250 ms batch deadline while paused and keeps the older history', () => {
+	it('uses a fixed 200 ms batch deadline while paused and keeps the older history', () => {
 		const { messages, append, trim, scheduler } = createHistory(true);
 		scheduler.enqueue(4);
-		vi.advanceTimersByTime(200);
+		vi.advanceTimersByTime(150);
 		scheduler.enqueue(5);
 		vi.advanceTimersByTime(49);
 		expect(messages).toEqual([1, 2, 3]);
@@ -54,13 +55,13 @@ describe('message history scheduling', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it('continues publishing four batches per second under continuous paused traffic', () => {
+	it('continues publishing five batches per second under continuous paused traffic', () => {
 		const { messages, append, trim, scheduler } = createHistory(true);
 		for (let i = 4; i < 24; i++) {
 			scheduler.enqueue(i);
 			vi.advanceTimersByTime(50);
 		}
-		expect(append).toHaveBeenCalledTimes(4);
+		expect(append).toHaveBeenCalledTimes(5);
 		expect(messages).toEqual(Array.from({ length: 23 }, (_, i) => i + 1));
 		expect(trim).not.toHaveBeenCalled();
 	});
@@ -97,7 +98,7 @@ describe('message history scheduling', () => {
 		state.pause_message_gc_while_paused = false;
 		scheduler.enqueue(4);
 		scheduler.enqueue(5);
-		vi.advanceTimersByTime(499);
+		vi.advanceTimersByTime(449);
 		expect(messages).toEqual([1, 2, 3, 4, 5]);
 		expect(trim).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
@@ -119,12 +120,12 @@ describe('message history scheduling', () => {
 		expect(messages).toEqual([2, 3, 4]);
 	});
 
-	it('supports optional live batching and flushes in order when it is disabled', () => {
+	it('supports live batching by default and flushes in order when it is disabled', () => {
 		const { messages, state, append, scheduler } = createHistory();
-		state.batch_live_messages = true;
+		expect(state.batch_live_messages).toBe(true);
 		scheduler.enqueue(4);
 		scheduler.enqueue(5);
-		vi.advanceTimersByTime(249);
+		vi.advanceTimersByTime(199);
 		expect(append).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
 		expect(append).toHaveBeenCalledExactlyOnceWith([4, 5]);
@@ -170,6 +171,7 @@ describe('message history scheduling', () => {
 
 	it('drops pending work and cancels both timers when the channel is disposed', () => {
 		const { messages, state, append, trim, scheduler } = createHistory();
+		state.batch_live_messages = false;
 		scheduler.enqueue(4);
 		state.batch_live_messages = true;
 		scheduler.enqueue(5);

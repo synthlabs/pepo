@@ -37,7 +37,7 @@ describe('settings helpers', () => {
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
-			went_live_enabled: false,
+			went_live_enabled: true,
 			went_live_channels: []
 		});
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
@@ -58,7 +58,7 @@ describe('settings helpers', () => {
 			mention_match_case: true,
 			mention_match_whole_username: false,
 			mention_match_bare_username: false,
-			went_live_enabled: false,
+			went_live_enabled: true,
 			went_live_channels: []
 		});
 		expect(migrated.chat).not.toHaveProperty('desktop_mention_notifications');
@@ -82,17 +82,27 @@ describe('settings helpers', () => {
 		]);
 	});
 
-	it('defaults system backgrounds off for legacy settings and preserves explicit choices', () => {
-		expect(DEFAULT_APP_SETTINGS.chat.show_system_message_background).toBe(false);
+	it('defaults system backgrounds on and badge size to 20px, preserving explicit choices without migrating legacy emotes.inline_badge_px', () => {
+		expect(DEFAULT_APP_SETTINGS.chat.show_system_message_background).toBe(true);
+		expect(DEFAULT_APP_SETTINGS.chat.inline_badge_px).toBe(20);
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
 		delete legacy.chat.show_system_message_background;
-		expect(normalizeAppSettings(legacy).chat.show_system_message_background).toBe(false);
+		delete legacy.chat.inline_badge_px;
+		legacy.emotes.inline_badge_px = 32;
+		const normalized = normalizeAppSettings(legacy);
+		expect(normalized.chat.show_system_message_background).toBe(true);
+		expect(normalized.chat.inline_badge_px).toBe(20);
+		expect(normalized.emotes).not.toHaveProperty('inline_badge_px');
 		for (const enabled of [true, false]) {
 			legacy.chat.show_system_message_background = enabled;
 			expect(normalizeAppSettings(legacy).chat.show_system_message_background).toBe(enabled);
 		}
 		legacy.chat.show_system_message_background = 'yes';
-		expect(normalizeAppSettings(legacy).chat.show_system_message_background).toBe(false);
+		expect(normalizeAppSettings(legacy).chat.show_system_message_background).toBe(true);
+		legacy.chat.inline_badge_px = 0;
+		expect(normalizeAppSettings(legacy).chat.inline_badge_px).toBe(20);
+		legacy.chat.inline_badge_px = 24;
+		expect(normalizeAppSettings(legacy).chat.inline_badge_px).toBe(24);
 	});
 
 	it('defaults reduce_motion to system for legacy or invalid values and preserves explicit choices', () => {
@@ -124,13 +134,13 @@ describe('settings helpers', () => {
 		expect(legacy.layout.sidebar_open).toBe(false);
 	});
 
-	it('defaults retained-history translation off and preserves an explicit opt-in', () => {
-		expect(DEFAULT_APP_SETTINGS.translation.translate_history).toBe(false);
+	it('defaults history translation on and preserves an explicit opt-out', () => {
+		expect(DEFAULT_APP_SETTINGS.translation.translate_history).toBe(true);
 		const legacy = { ...DEFAULT_APP_SETTINGS, translation: { enabled: true } } as AppSettings;
-		expect(normalizeAppSettings(legacy).translation.translate_history).toBe(false);
-		const enabled = structuredClone(DEFAULT_APP_SETTINGS);
-		enabled.translation.translate_history = true;
-		expect(normalizeAppSettings(enabled).translation.translate_history).toBe(true);
+		expect(normalizeAppSettings(legacy).translation.translate_history).toBe(true);
+		const disabled = structuredClone(DEFAULT_APP_SETTINGS);
+		disabled.translation.translate_history = false;
+		expect(normalizeAppSettings(disabled).translation.translate_history).toBe(false);
 	});
 	it('fills older translation preferences and normalizes processing bounds', () => {
 		const older = {
@@ -211,8 +221,8 @@ describe('settings helpers', () => {
 		legacy.chat = { message_limit: 500 } as AppSettings['chat'];
 		const defaults = normalizeAppSettings(legacy as AppSettings).chat;
 		expect(defaults.pause_message_gc_while_paused).toBe(true);
-		expect(defaults.batch_live_messages).toBe(false);
-		expect(defaults.message_batch_interval_ms).toBe(250);
+		expect(defaults.batch_live_messages).toBe(true);
+		expect(defaults.message_batch_interval_ms).toBe(200);
 		expect(defaults.message_gc_interval_ms).toBe(250);
 
 		const configured = normalizeAppSettings({
@@ -220,14 +230,14 @@ describe('settings helpers', () => {
 			chat: {
 				...DEFAULT_APP_SETTINGS.chat,
 				pause_message_gc_while_paused: false,
-				batch_live_messages: true,
+				batch_live_messages: false,
 				message_batch_interval_ms: 0,
 				message_gc_interval_ms: -1
 			}
 		}).chat;
 		expect(configured.pause_message_gc_while_paused).toBe(false);
-		expect(configured.batch_live_messages).toBe(true);
-		expect(configured.message_batch_interval_ms).toBe(250);
+		expect(configured.batch_live_messages).toBe(false);
+		expect(configured.message_batch_interval_ms).toBe(200);
 		expect(configured.message_gc_interval_ms).toBe(250);
 	});
 	it('defaults emote tab completion settings for legacy configs and normalizes invalid values', () => {
@@ -378,8 +388,8 @@ describe('settings helpers', () => {
 			}
 		} as unknown as AppSettings);
 
-		expect(missingLayout.translation.layout).toBe('message_text');
-		expect(invalidLayout.translation.layout).toBe('message_text');
+		expect(missingLayout.translation.layout).toBe('connector');
+		expect(invalidLayout.translation.layout).toBe('connector');
 	});
 
 	it('formats positive layout values', () => {

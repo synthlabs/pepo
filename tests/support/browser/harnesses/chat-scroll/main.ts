@@ -73,7 +73,7 @@ async function createFixture() {
 	const messages: number[] = [];
 	const batches: number[] = [];
 	const gcPasses: number[] = [];
-	const state = { ...settings, paused: false, interacting: false };
+	const state = { ...settings, batch_live_messages: false, paused: false, interacting: false };
 	const selector = '[data-chat-message-index]';
 	let initialized = false;
 	let resuming = false;

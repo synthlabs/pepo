@@ -478,6 +478,7 @@ pub struct ChatSettings {
     pub timestamp_locale: String,
     pub timestamp_style: TimestampStyle,
     pub show_badges: bool,
+    pub inline_badge_px: u32,
     pub show_emotes: bool,
     pub alternate_backgrounds: bool,
     pub center_system_messages: bool,
@@ -502,18 +503,19 @@ impl Default for ChatSettings {
             message_limit: 500,
             initial_history_rows: 40,
             pause_message_gc_while_paused: true,
-            batch_live_messages: false,
-            message_batch_interval_ms: 250,
+            batch_live_messages: true,
+            message_batch_interval_ms: 200,
             message_gc_interval_ms: 250,
             autoscroll_threshold_px: 32,
             show_timestamps: true,
             timestamp_locale: "en".to_string(),
             timestamp_style: TimestampStyle::Short,
             show_badges: true,
+            inline_badge_px: 20,
             show_emotes: true,
             alternate_backgrounds: true,
             center_system_messages: false,
-            show_system_message_background: false,
+            show_system_message_background: true,
             moderation_notices_enabled: true,
             retry_rejected_sends: true,
             show_login_for_different_display_name: true,
@@ -568,7 +570,7 @@ impl Default for NotificationSettings {
             mention_match_case: false,
             mention_match_whole_username: true,
             mention_match_bare_username: true,
-            went_live_enabled: false,
+            went_live_enabled: true,
             went_live_channels: Vec::new(),
         }
     }
@@ -665,6 +667,9 @@ impl ChatSettings {
         if self.autoscroll_threshold_px == 0 {
             self.autoscroll_threshold_px = defaults.autoscroll_threshold_px;
         }
+        if self.inline_badge_px == 0 {
+            self.inline_badge_px = defaults.inline_badge_px;
+        }
         if self.timestamp_locale.trim().is_empty() {
             self.timestamp_locale = defaults.timestamp_locale;
         }
@@ -690,9 +695,9 @@ impl Default for TranslationSettings {
         Self {
             enabled: false,
             target_language: "eng".to_owned(),
-            layout: ChatTranslationLayout::MessageText,
-            translate_history: false,
-            detection_policy: ChatDetectionPolicy::ReliableOnly,
+            layout: ChatTranslationLayout::Connector,
+            translate_history: true,
+            detection_policy: ChatDetectionPolicy::BestGuess,
             queue_policy: TranslationQueuePolicy::NewestFirst,
             queue_capacity: 256,
             max_in_flight: 16,
@@ -714,8 +719,8 @@ impl TranslationSettings {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatDetectionPolicy {
-    #[default]
     ReliableOnly,
+    #[default]
     BestGuess,
 }
 
@@ -731,9 +736,9 @@ pub enum TranslationQueuePolicy {
 #[serde(rename_all = "snake_case")]
 pub enum ChatTranslationLayout {
     LanguageTag,
-    #[default]
     MessageText,
     TimestampEnd,
+    #[default]
     Connector,
 }
 
@@ -778,7 +783,6 @@ pub struct EmoteSettings {
     pub picker_columns: usize,
     pub picker_max_height_px: u32,
     pub inline_emote_px: u32,
-    pub inline_badge_px: u32,
 }
 
 impl Default for EmoteSettings {
@@ -796,7 +800,6 @@ impl Default for EmoteSettings {
             picker_columns: 8,
             picker_max_height_px: 192,
             inline_emote_px: 28,
-            inline_badge_px: 20,
         }
     }
 }
@@ -843,9 +846,6 @@ impl EmoteSettings {
         }
         if self.inline_emote_px == 0 {
             self.inline_emote_px = defaults.inline_emote_px;
-        }
-        if self.inline_badge_px == 0 {
-            self.inline_badge_px = defaults.inline_badge_px;
         }
 
         self
@@ -1345,10 +1345,16 @@ mod tests {
         assert!(matches!(settings.appearance.theme, AppearanceTheme::Dark));
         assert_eq!(settings.chat.message_limit, 500);
         assert_eq!(settings.chat.autoscroll_threshold_px, 32);
-        assert!(!settings.chat.show_system_message_background);
+        assert_eq!(settings.chat.inline_badge_px, 20);
+        assert!(settings.chat.show_system_message_background);
         assert_eq!(
             settings.translation.layout,
-            ChatTranslationLayout::MessageText
+            ChatTranslationLayout::Connector
+        );
+        assert!(settings.translation.translate_history);
+        assert_eq!(
+            settings.translation.detection_policy,
+            ChatDetectionPolicy::BestGuess
         );
         assert_eq!(settings.emotes.autocomplete_min_chars, 2);
         assert!(settings.emotes.tab_completion_enabled);
@@ -1485,14 +1491,15 @@ mod tests {
         assert!(!settings.translation.enabled);
         assert_eq!(settings.translation.target_language, "eng");
         assert!(settings.chat.pause_message_gc_while_paused);
-        assert!(!settings.chat.batch_live_messages);
-        assert_eq!(settings.chat.message_batch_interval_ms, 250);
+        assert!(settings.chat.batch_live_messages);
+        assert_eq!(settings.chat.message_batch_interval_ms, 200);
         assert_eq!(settings.chat.message_gc_interval_ms, 250);
         assert!(settings.chat.show_timestamps);
-        assert!(!settings.chat.show_system_message_background);
+        assert_eq!(settings.chat.inline_badge_px, 20);
+        assert!(settings.chat.show_system_message_background);
         assert_eq!(
             settings.translation.layout,
-            ChatTranslationLayout::MessageText
+            ChatTranslationLayout::Connector
         );
         assert_eq!(settings.emotes.providers.len(), 4);
         assert_eq!(settings.channel_cache.poll_interval_secs, 60);
@@ -1549,20 +1556,18 @@ mod tests {
     #[test]
     fn translation_settings_reset_legacy_layout_and_round_trip_new_preferences() {
         let legacy: AppSettings = serde_json::from_str(
-            r#"{"schema_version":1,"chat":{"translation_layout":"connector","message_limit":900}}"#,
+            r#"{"schema_version":1,"chat":{"translation_layout":"timestamp_end","message_limit":900},"emotes":{"inline_badge_px":32}}"#,
         )
         .unwrap();
-        assert_eq!(
-            legacy.translation.layout,
-            ChatTranslationLayout::MessageText
-        );
+        assert_eq!(legacy.translation.layout, ChatTranslationLayout::Connector);
         assert_eq!(legacy.chat.message_limit, 900);
-        assert!(serde_json::to_value(&legacy).unwrap()["chat"]
-            .get("translation_layout")
-            .is_none());
+        assert_eq!(legacy.chat.inline_badge_px, 20);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized["chat"].get("translation_layout").is_none());
+        assert!(serialized["emotes"].get("inline_badge_px").is_none());
 
         let configured: AppSettings = serde_json::from_str(
-            r#"{"translation":{"enabled":true,"target_language":"rus","layout":"connector"}}"#,
+            r#"{"translation":{"enabled":true,"target_language":"rus","layout":"message_text"}}"#,
         )
         .unwrap();
         let round_trip: AppSettings =
@@ -1571,7 +1576,7 @@ mod tests {
         assert_eq!(round_trip.translation.target_language, "rus");
         assert_eq!(
             round_trip.translation.layout,
-            ChatTranslationLayout::Connector
+            ChatTranslationLayout::MessageText
         );
         let invalid = TranslationSettings {
             target_language: "deu".into(),
@@ -1585,17 +1590,19 @@ mod tests {
     fn chat_history_policy_normalizes_intervals_without_changing_toggles() {
         let settings = ChatSettings {
             pause_message_gc_while_paused: false,
-            batch_live_messages: true,
+            batch_live_messages: false,
             message_batch_interval_ms: 0,
             message_gc_interval_ms: 0,
+            inline_badge_px: 0,
             ..Default::default()
         }
         .normalized();
 
         assert!(!settings.pause_message_gc_while_paused);
-        assert!(settings.batch_live_messages);
-        assert_eq!(settings.message_batch_interval_ms, 250);
+        assert!(!settings.batch_live_messages);
+        assert_eq!(settings.message_batch_interval_ms, 200);
         assert_eq!(settings.message_gc_interval_ms, 250);
+        assert_eq!(settings.inline_badge_px, 20);
     }
 
     #[test]
@@ -1787,7 +1794,7 @@ mod slow_network_settings_tests {
         assert!(!defaults.mention_match_case);
         assert!(defaults.mention_match_whole_username);
         assert!(defaults.mention_match_bare_username);
-        assert!(!defaults.went_live_enabled);
+        assert!(defaults.went_live_enabled);
         assert!(defaults.went_live_channels.is_empty());
 
         let normalized = NotificationSettings {
@@ -1849,7 +1856,7 @@ mod slow_network_settings_tests {
         assert!(migrated.notifications.mention_match_case);
         assert!(!migrated.notifications.mention_match_whole_username);
         assert!(!migrated.notifications.mention_match_bare_username);
-        assert!(!migrated.notifications.went_live_enabled);
+        assert!(migrated.notifications.went_live_enabled);
 
         let (already_new, changed) = migrate_app_settings(serde_json::json!({
             "chat": { "desktop_mention_notifications": true },

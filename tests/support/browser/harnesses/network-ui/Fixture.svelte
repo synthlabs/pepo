@@ -238,7 +238,11 @@
 				{ ...seven, id: '7tv:unavailable', retryable: false },
 				{ ...issue, id: 'chat', feature: 'Chat', core: true }
 			]);
-			button('Background activity').focus();
+			await click('App');
+			const activityButton = () =>
+				document.querySelector<HTMLElement>('[data-open-background-activity]')!;
+			check(activityButton(), 'Missing Background activity button in App settings');
+			activityButton().focus();
 			await waitUntil(() => !tooltip(), 'Moving focus did not close settings tooltip');
 			icon.focus();
 			await waitUntil(
@@ -255,10 +259,11 @@
 			check(icon.querySelector('.text-destructive'), 'Urgent status had no distinct icon');
 			emit([issue]);
 			await flush();
-			await click('Background activity');
+			activityButton().click();
+			await flush();
 			await waitUntil(
 				() => drawer() && animationsSettled(drawer()),
-				'Chat settings did not open the drawer'
+				'App settings did not open the drawer'
 			);
 			check(
 				document.querySelectorAll('[data-network-issues] > li').length === 1,
@@ -282,17 +287,14 @@
 			appErrors.closeReport();
 			await waitUntil(() => !drawer(), 'Drawer stayed open after report close');
 			await flush();
-			await click('Background activity');
+			activityButton().click();
+			await flush();
 			await waitUntil(
 				() => drawer()?.textContent?.includes('Everything has caught up.'),
 				'Healthy drawer button did not work'
 			);
 			await closeDrawer();
-			check(
-				document.activeElement === button('Background activity'),
-				'Drawer did not restore focus'
-			);
-			await click('App');
+			check(document.activeElement === activityButton(), 'Drawer did not restore focus');
 			await click('Advanced');
 			const input = document.querySelector<HTMLInputElement>(
 				'[id="setting-providers-http_request_timeout_secs"]'
@@ -352,7 +354,9 @@
 				await openSettingsOverlay();
 			}
 			if (view === 'drawer') {
-				await click('Background activity');
+				await click('App');
+				document.querySelector<HTMLElement>('[data-open-background-activity]')!.click();
+				await flush();
 				await waitUntil(() => drawer() && animationsSettled(drawer()), 'Final drawer did not open');
 			} else {
 				const target = await waitUntil(

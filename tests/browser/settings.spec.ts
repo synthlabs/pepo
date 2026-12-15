@@ -162,7 +162,7 @@ for (const scenario of cases) {
 			};
 		})()`);
 		assert.equal(layout.overflow, false, scenario.name + ' page overflow');
-		assert.equal(layout.rows, 8, scenario.name + ' Chat essentials');
+		assert.equal(layout.rows, 9, scenario.name + ' Chat essentials');
 		assert.equal(
 			layout.direction,
 			layout.shellWidth < 640 ? 'row' : 'column',
@@ -485,10 +485,10 @@ for (const scenario of cases) {
 			input.value = '32'; input.dispatchEvent(new Event('input', { bubbles: true }));
 			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 			const select = document.querySelector('#setting-translation-detection_policy');
-			select.value = 'best_guess'; select.dispatchEvent(new Event('change', { bubbles: true }));
+			select.value = 'reliable_only'; select.dispatchEvent(new Event('change', { bubbles: true }));
 		})()`);
 		await waitFor(
-			`JSON.parse(localStorage.getItem('settings-check')).translation.queue_capacity === 32 && JSON.parse(localStorage.getItem('settings-check')).translation.detection_policy === 'best_guess'`
+			`JSON.parse(localStorage.getItem('settings-check')).translation.queue_capacity === 32 && JSON.parse(localStorage.getItem('settings-check')).translation.detection_policy === 'reliable_only'`
 		);
 		assert.equal(await evaluate(`!!document.querySelector('#setting-translation-layout')`), false);
 		assert.equal(
@@ -553,6 +553,55 @@ for (const scenario of cases) {
 			false,
 			'opening settings does not verify models'
 		);
+
+		await click('[data-settings-category="chat"]');
+		await click('[data-setting-info-trigger="chat.message_limit"]');
+		await waitFor(
+			`!!document.querySelector('[data-setting-info-popover="chat.message_limit"][data-state="open"]')`
+		);
+		await pressKey('Escape');
+		await waitFor(
+			`!document.querySelector('[data-setting-info-popover="chat.message_limit"][data-state="open"]')`
+		);
+		assert.equal(
+			await evaluate(`!!document.querySelector('[data-content-overlay]')`),
+			true,
+			scenario.name + ' Escape closes info popover without closing Settings'
+		);
+
+		await click('[data-settings-category="emotes"]');
+		await click('[aria-controls="settings-more-emotes"]');
+		await waitFor(
+			`document.querySelectorAll('#settings-more-emotes [data-setting-input-box]').length === 6`
+		);
+		const emoteAlignment = await evaluate<{
+			overflow: boolean;
+			inputLeftSpread: number;
+			inputRightSpread: number;
+			selectWidthSpread: number;
+		}>(`(() => {
+			const boxes = [...document.querySelectorAll('#settings-more-emotes [data-setting-input-box]')].map((el) => el.getBoundingClientRect());
+			const selects = [...document.querySelectorAll('#settings-more-emotes select')].map((el) => el.getBoundingClientRect());
+			const spread = (values) => Math.max(...values) - Math.min(...values);
+			return {
+				overflow: document.documentElement.scrollWidth > innerWidth,
+				inputLeftSpread: spread(boxes.map((rect) => rect.left)),
+				inputRightSpread: spread(boxes.map((rect) => rect.right)),
+				selectWidthSpread: spread(selects.map((rect) => rect.width))
+			};
+		})()`);
+		assert.equal(emoteAlignment.overflow, false, scenario.name + ' Emotes more options overflow');
+		assert.equal(
+			emoteAlignment.inputLeftSpread <= 1 && emoteAlignment.inputRightSpread <= 1,
+			true,
+			`${scenario.name} Emotes numeric inputs align vertically (leftSpread=${emoteAlignment.inputLeftSpread}, rightSpread=${emoteAlignment.inputRightSpread})`
+		);
+		assert.equal(
+			emoteAlignment.selectWidthSpread <= 1,
+			true,
+			`${scenario.name} Emotes selects share identical width (spread=${emoteAlignment.selectWidthSpread})`
+		);
+		await click('[aria-controls="settings-more-emotes"]');
 
 		await click('[data-settings-category="chat"]');
 		await click('[aria-controls="settings-more-chat"]');
@@ -979,6 +1028,8 @@ test('settings persistence, save status, provider order, and sidebar local state
 	await click('[data-settings-category="notifications"]');
 	await click('#setting-notifications-desktop_enabled');
 	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.desktop_enabled === true`);
+	await click('#setting-notifications-went_live_enabled');
+	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.went_live_enabled === false`);
 	await click('#setting-notifications-went_live_enabled');
 	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.went_live_enabled === true`);
 	await evaluate(`(() => {

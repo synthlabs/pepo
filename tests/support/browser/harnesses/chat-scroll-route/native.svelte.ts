@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { DEFAULT_APP_SETTINGS } from '$lib/settings';
 
-export const settings = $state(structuredClone(DEFAULT_APP_SETTINGS));
+const initialSettings = structuredClone(DEFAULT_APP_SETTINGS);
+initialSettings.chat.batch_live_messages = false;
+export const settings = $state(initialSettings);
 export const page = { params: { provider: 'twitch', id: 'fixture' } };
 export const authState = {
 	obj: { phase: 'authorized', token: { login: 'fixture', user_id: '1' } }

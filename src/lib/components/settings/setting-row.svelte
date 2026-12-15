@@ -6,8 +6,9 @@
 	import WentLiveChannelsSetting from './went-live-channels-setting.svelte';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import Info from '@lucide/svelte/icons/info';
 	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
+	import * as Popover from '$lib/components/ui/popover';
 	import {
 		controlValue,
 		controlUpdate,
@@ -100,6 +101,9 @@
 				(!translationSession ||
 					(translationBusy && !(control.id === 'translation.enabled' && value))))
 	);
+	const topAlign = $derived(
+		control.kind === 'provider-order' || control.id === 'chat.join_mode' || notificationStatusActive
+	);
 
 	$effect(() => {
 		const current = String(value);
@@ -177,13 +181,40 @@
 	}
 </script>
 
+{#snippet labelRow()}
+	<div class="flex items-center gap-1.5">
+		<div id={`${id}-label`} class="text-sm font-medium">{control.label}</div>
+		{#if control.info}
+			<Popover.Root>
+				<Popover.Trigger
+					type="button"
+					class="text-muted-foreground hover:text-foreground focus-visible:ring-ring focus-visible:ring-offset-background inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+					aria-label={`More info about ${control.label}`}
+					data-setting-info-trigger={control.id}
+				>
+					<Info class="size-3.5" aria-hidden="true" />
+				</Popover.Trigger>
+				<Popover.Content
+					side="top"
+					align="start"
+					sideOffset={6}
+					class="border-border bg-popover text-popover-foreground w-72 max-w-[calc(100vw-2rem)] rounded-md border px-3 py-2.5 text-xs leading-relaxed shadow-md ring-0"
+					data-setting-info-popover={control.id}
+				>
+					{control.info}
+				</Popover.Content>
+			</Popover.Root>
+		{/if}
+	</div>
+{/snippet}
+
 {#if control.kind === 'went-live-channels'}
 	<div class="bg-background flex min-w-0 flex-col gap-3 px-4 py-4" data-setting-row={control.id}>
 		<div class="min-w-0">
 			{#if showCategory}<p class="text-muted-foreground mb-1 text-xs">
 					{SETTINGS_CATEGORIES.find((category) => category.id === control.category)?.label}
 				</p>{/if}
-			<div id={`${id}-label`} class="text-sm font-medium">{control.label}</div>
+			{@render labelRow()}
 			<p id={`${id}-description`} class="text-muted-foreground mt-1 text-[13px] leading-relaxed">
 				{control.description}
 			</p>
@@ -192,14 +223,17 @@
 	</div>
 {:else}
 	<div
-		class="bg-background flex min-w-0 flex-col gap-3 px-4 py-4 @min-[480px]/settings:flex-row @min-[480px]/settings:items-center @min-[480px]/settings:justify-between @min-[480px]/settings:gap-6"
+		class={[
+			'bg-background flex min-w-0 flex-col gap-3 px-4 py-4 @min-[480px]/settings:flex-row @min-[480px]/settings:justify-between @min-[480px]/settings:gap-6',
+			topAlign ? '@min-[480px]/settings:items-start' : '@min-[480px]/settings:items-center'
+		]}
 		data-setting-row={control.id}
 	>
 		<div class="min-w-0 flex-1">
 			{#if showCategory}<p class="text-muted-foreground mb-1 text-xs">
 					{SETTINGS_CATEGORIES.find((category) => category.id === control.category)?.label}
 				</p>{/if}
-			<div id={`${id}-label`} class="text-sm font-medium">{control.label}</div>
+			{@render labelRow()}
 			<p id={`${id}-description`} class="text-muted-foreground mt-1 text-[13px] leading-relaxed">
 				{control.description}
 			</p>
@@ -227,7 +261,9 @@
 				{/if}
 			{/if}
 		</div>
-		<div class="shrink-0 @min-[480px]/settings:max-w-[55%]">
+		<div
+			class="shrink-0 @min-[480px]/settings:flex @min-[480px]/settings:max-w-[55%] @min-[480px]/settings:flex-col @min-[480px]/settings:items-end"
+		>
 			{#if control.kind === 'toggle' || control.kind === 'provider'}
 				<Switch.Root
 					{id}
@@ -273,7 +309,7 @@
 					{disabled}
 					aria-labelledby={`${id}-label`}
 					aria-describedby={`${id}-description`}
-					class="border-input bg-background focus-visible:ring-ring h-8 max-w-full rounded-md border px-2 text-sm outline-none focus-visible:ring-2 disabled:opacity-50"
+					class="border-input bg-background focus-visible:ring-ring focus-visible:ring-offset-background h-8 w-56 max-w-full rounded-md border px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
 				>
 					{#each control.options ?? [] as option (option.value)}<option value={option.value}>
 							{option.label}
@@ -313,15 +349,18 @@
 					{/each}
 				</ol>
 			{:else}
-				<div class="flex items-center gap-2">
-					<Input
+				<div
+					class="border-input bg-background focus-within:ring-ring focus-within:ring-offset-background flex h-8 w-40 max-w-full items-center gap-2 rounded-md border px-2.5 text-sm transition-colors focus-within:ring-2 focus-within:ring-offset-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50"
+					data-setting-input-box
+				>
+					<input
 						{id}
 						type={control.kind === 'number' ? 'number' : 'text'}
 						value={input}
 						min={control.kind === 'number' ? 1 : undefined}
 						max={control.kind === 'number' ? (control.max ?? Number.MAX_SAFE_INTEGER) : undefined}
 						step={control.kind === 'number' ? 1 : undefined}
-						class="h-8 w-28 text-sm"
+						class="placeholder:text-muted-foreground min-w-0 flex-1 [appearance:textfield] bg-transparent text-sm tabular-nums outline-none disabled:cursor-not-allowed [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
 						disabled={!settingsState.ready}
 						aria-labelledby={`${id}-label`}
 						aria-describedby={`${id}-description${error ? ` ${id}-error` : ''}`}
@@ -339,11 +378,16 @@
 							}
 						}}
 					/>
-					{#if control.unit}<span class="text-muted-foreground text-xs">{control.unit}</span>{/if}
+					{#if control.unit}<span
+							class="text-muted-foreground pointer-events-none shrink-0 text-xs select-none"
+							data-setting-input-unit
+						>
+							{control.unit}
+						</span>{/if}
 				</div>
 				{#if error}<p
 						id={`${id}-error`}
-						class="text-destructive mt-1 max-w-56 text-xs"
+						class="text-destructive mt-1 max-w-56 text-xs @min-[480px]/settings:text-right"
 						role="alert"
 					>
 						{error}
