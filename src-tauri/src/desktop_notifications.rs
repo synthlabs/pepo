@@ -280,6 +280,7 @@ pub(crate) fn send_desktop_notification(
     app: &AppHandle,
     engine: std::sync::Weak<crate::chat::ChatEngine>,
     notification: DesktopNotification,
+    allow_sound: bool,
 ) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -292,7 +293,12 @@ pub(crate) fn send_desktop_notification(
                     if !state.enabled {
                         return Ok(());
                     }
-                    submit(&app, &notification, status, state.sound_enabled)?
+                    submit(
+                        &app,
+                        &notification,
+                        status,
+                        state.sound_enabled && allow_sound,
+                    )?
                 };
                 submission.finish().await?;
             }

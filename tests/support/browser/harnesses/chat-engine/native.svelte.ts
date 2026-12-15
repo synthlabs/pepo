@@ -28,9 +28,27 @@ export const native: any = (window.chatNative = {
 	acknowledgements: [],
 	metadataRequests: 0,
 	delays: {},
+	holdSnapshot: {},
+	pendingSnapshots: new Map(),
+	releaseSnapshot(channel: string) {
+		const release = this.pendingSnapshots.get(channel);
+		if (!release) return;
+		this.pendingSnapshots.delete(channel);
+		release();
+	},
 	resolutionErrors: {},
 	roomFailures: {},
-	users: new Map()
+	users: new Map(),
+	visibilityCalls: [],
+	currentVisibility: null,
+	markReadCalls: [],
+	clearNotificationsCalls: 0,
+	setNotifications(next: any) {
+		const store = this.notifications;
+		if (!store) return;
+		store.obj = structuredClone(next);
+		store.revision = (store.revision ?? 0) + 1;
+	}
 });
 
 let sequence = 0;
@@ -261,6 +279,10 @@ export class SyncedState {
 			};
 		}
 		if (key === 'app_settings') native.settings = this;
+		if (key === 'session_notifications') {
+			this.obj = { latest_sequence: 0, last_read_sequence: 0, seen_sequences: [], items: [] };
+			native.notifications = this;
+		}
 		if (key === 'user_directory') {
 			this.obj = { providers: { twitch: { users: {}, logins: {} } } };
 			native.userDirectory = this;
@@ -321,15 +343,22 @@ export const commands = {
 			return { status: 'error', error: native.resolutionErrors[channel] };
 		}
 		native.feeds.set(request, { channel, onmessage: sink.onmessage });
-		sink.onmessage({
-			cursor: sequence,
-			event: { type: 'snapshot', messages: structuredClone(histories.get(channel) ?? []) }
-		});
-		if (native.roomFailures[channel]) {
+		const emitSnapshot = () => {
 			sink.onmessage({
 				cursor: sequence,
-				event: { type: 'unavailable', error: native.roomFailures[channel] }
+				event: { type: 'snapshot', messages: structuredClone(histories.get(channel) ?? []) }
 			});
+			if (native.roomFailures[channel]) {
+				sink.onmessage({
+					cursor: sequence,
+					event: { type: 'unavailable', error: native.roomFailures[channel] }
+				});
+			}
+		};
+		if (native.holdSnapshot[channel]) {
+			native.pendingSnapshots.set(channel, emitSnapshot);
+		} else {
+			emitSnapshot();
 		}
 		await new Promise((resolveDelay) => setTimeout(resolveDelay, native.delays[channel] ?? 0));
 		return {
@@ -341,6 +370,42 @@ export const commands = {
 		const feed = native.feeds.get(request);
 		if (feed) native.closed.push(feed);
 		native.feeds.delete(request);
+	},
+	async setLiveChatVisibility(room: { provider: string; login: string } | null) {
+		const normalized = room ? { provider: room.provider, login: room.login } : null;
+		native.visibilityCalls.push(normalized);
+		native.currentVisibility = normalized;
+		return { status: 'ok', data: null };
+	},
+	async markSessionNotificationsRead(upToSequence: number) {
+		native.markReadCalls.push(upToSequence);
+		const store = native.notifications;
+		if (store?.obj) {
+			const clamped = Math.min(upToSequence, store.obj.latest_sequence ?? 0);
+			if (clamped > (store.obj.last_read_sequence ?? 0)) {
+				store.obj = {
+					...store.obj,
+					last_read_sequence: clamped,
+					seen_sequences: (store.obj.seen_sequences ?? []).filter((seq: number) => seq > clamped)
+				};
+				store.revision = (store.revision ?? 0) + 1;
+			}
+		}
+		return { status: 'ok', data: null };
+	},
+	async clearSessionNotifications() {
+		native.clearNotificationsCalls += 1;
+		const store = native.notifications;
+		if (store?.obj) {
+			store.obj = {
+				...store.obj,
+				last_read_sequence: store.obj.latest_sequence ?? 0,
+				seen_sequences: [],
+				items: []
+			};
+			store.revision = (store.revision ?? 0) + 1;
+		}
+		return { status: 'ok', data: null };
 	},
 	async acknowledgeChat(request: unknown, cursor: unknown) {
 		native.acknowledgements.push({ request, cursor });

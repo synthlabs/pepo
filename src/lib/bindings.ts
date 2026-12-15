@@ -10,6 +10,7 @@ export const commands = {
 	subscribeUserHistory: (scope: ChatUserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
 	postSystemMessage: (provider: string, room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { provider, room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
+	setLiveChatVisibility: (room: ChatRoomRef | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("set_live_chat_visibility", { room }, options)),
 	acknowledgeChat: (request: ChatFeedRequest, cursor: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("acknowledge_chat", { request, cursor }, options),
 	formatChatTimestamps: (locale: string, style: TimestampStyle, timestamps: string[], options?: InvokeOptions) => typedError<ChatTimestampBatch, string>(__TAURI_INVOKE("format_chat_timestamps", { locale, style, timestamps }, options)),
 	getChatEngineStatus: (provider: string, options?: InvokeOptions) => typedError<EngineStatus, string>(__TAURI_INVOKE("get_chat_engine_status", { provider }, options)),
@@ -533,6 +534,7 @@ export type NotificationSettings = {
 	sound_enabled: boolean,
 	mentions_enabled: boolean,
 	mention_alert_mode: MentionAlertMode,
+	alert_for_visible_mentions: boolean,
 	mention_match_case: boolean,
 	mention_match_whole_username: boolean,
 	mention_match_bare_username: boolean,
@@ -595,6 +597,7 @@ export type SessionNotification = {
 export type SessionNotificationsState = {
 	latest_sequence: number,
 	last_read_sequence: number,
+	seen_sequences: number[],
 	items: SessionNotification[],
 };
 

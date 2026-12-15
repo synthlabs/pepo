@@ -10,6 +10,7 @@ const themes = [
 const SAMPLE_NOTIFICATIONS = {
 	latest_sequence: 3,
 	last_read_sequence: 1,
+	seen_sequences: [],
 	items: [
 		{
 			kind: 'mention',
@@ -366,6 +367,7 @@ for (const scenario of themes) {
 			`window.settingsNative.setNotifications(${JSON.stringify({
 				latest_sequence: 114,
 				last_read_sequence: 9,
+				seen_sequences: [],
 				items: manyItems
 			})})`
 		);
@@ -402,3 +404,209 @@ for (const scenario of themes) {
 		await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
 	});
 }
+
+test('visible mentions track live-edge/overlay visibility, preserve chat highlight, and keep unrelated unread counts accurate', async ({
+	app
+}) => {
+	const { cdp, evaluate, waitFor } = app;
+	const send = cdp as (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+
+	const pressKey = async (key: string, code = key) => {
+		const virtualKeyCode = { Enter: 13, Escape: 27 }[code];
+		for (const type of ['keyDown', 'keyUp']) {
+			await send('Input.dispatchKeyEvent', {
+				type,
+				key,
+				code,
+				text: type === 'keyDown' && code === 'Enter' ? '\r' : undefined,
+				windowsVirtualKeyCode: virtualKeyCode,
+				nativeVirtualKeyCode: virtualKeyCode
+			});
+		}
+	};
+
+	const openAccountMenu = async () => {
+		await evaluate(
+			`document.querySelector('[data-sidebar="footer"] [data-account-menu-trigger]').focus()`
+		);
+		await pressKey('Enter');
+		await waitFor(`!!document.querySelector('[data-account-menu-notifications]')`);
+		await app.waitForAnimations('[role="menu"]');
+	};
+
+	await app.viewport(1200, 800);
+	await app.page.goto('/app/chat/twitch/rooma?harness=chat-engine', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`document.querySelectorAll('[data-chat-message-index]').length >= 3`);
+
+	// Live-edge visibility reports rooma once initial snapshot has rendered.
+	await waitFor(
+		`window.chatNative.currentVisibility?.provider === 'twitch' && window.chatNative.currentVisibility?.login === 'rooma'`
+	);
+
+	// Push enough messages to make the timeline scrollable so scrolling away pauses chat.
+	await evaluate(`(() => {
+		for (let i = 0; i < 40; i++) window.chatNative.push('rooma', 'filler message ' + i);
+	})()`);
+	await waitFor(`document.querySelectorAll('[data-chat-message-index]').length >= 43`);
+
+	// Start with two unrelated unread items (mention in roomb + went-live for luna) and one seen mention in rooma.
+	const withVisibleMention = {
+		latest_sequence: 3,
+		last_read_sequence: 0,
+		seen_sequences: [3],
+		items: [
+			{
+				...SAMPLE_NOTIFICATIONS.items[0],
+				sequence: 1,
+				channel_id: 'roomb',
+				channel_login: 'roomb',
+				channel_display_name: 'Room B',
+				message_id: 'unread-roomb'
+			},
+			{
+				...SAMPLE_NOTIFICATIONS.items[1],
+				sequence: 2
+			},
+			{
+				...SAMPLE_NOTIFICATIONS.items[2],
+				sequence: 3,
+				channel_id: 'rooma',
+				channel_login: 'rooma',
+				channel_display_name: 'Room A',
+				message_id: 'seen-rooma'
+			}
+		]
+	};
+	await evaluate(`(() => {
+		window.chatNative.custom('rooma', {
+			message_id: 'seen-rooma',
+			text: 'hey @jerod right here',
+			mentions_current_user: true,
+			fragments: [{ Text: { index: 0, text: 'hey @jerod right here' } }]
+		});
+		window.chatNative.setNotifications(${JSON.stringify(withVisibleMention)});
+	})()`);
+
+	// Mention stays highlighted in live chat while unread badge stays at 2 (not 3).
+	await waitFor(`!!document.querySelector('[data-chat-mention-highlight="true"]')`);
+	await waitFor(
+		`document.querySelector('[data-notifications-unread-badge]')?.textContent?.trim() === '2'`
+	);
+
+	// Scrolling away pauses chat and clears live-chat visibility.
+	await evaluate(`(() => {
+		const timeline = document.querySelector('[data-chat-timeline]');
+		timeline.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
+		timeline.scrollTop = Math.max(0, timeline.scrollTop - 200);
+		timeline.dispatchEvent(new Event('scroll'));
+	})()`);
+	await waitFor(`!!document.querySelector('button[aria-label^="Jump to"]')`);
+	await waitFor(`window.chatNative.currentVisibility === null`);
+
+	// Resuming to bottom restores live-chat visibility for rooma.
+	await evaluate(`document.querySelector('button[aria-label^="Jump to"]').click()`);
+	await waitFor(`!document.querySelector('button[aria-label^="Jump to"]')`);
+	await waitFor(
+		`window.chatNative.currentVisibility?.provider === 'twitch' && window.chatNative.currentVisibility?.login === 'rooma'`
+	);
+
+	// Opening Notifications overlay covers chat (clears visibility) and shows seq 3 as read while seqs 1 & 2 remain unread.
+	await openAccountMenu();
+	assert.equal(
+		await evaluate<string>(
+			`document.querySelector('[data-notifications-menu-badge]')?.textContent?.trim() ?? ''`
+		),
+		'2'
+	);
+	await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+	);
+	await waitFor(`window.chatNative.currentVisibility === null`);
+
+	const rowState = await evaluate<Array<{ seq: string; unread: boolean }>>(`
+		Array.from(document.querySelectorAll('[data-notification-row]')).map((el) => ({
+			seq: el.dataset.notificationSequence,
+			unread: el.dataset.notificationUnread === 'true'
+		}))
+	`);
+	assert.deepEqual(rowState, [
+		{ seq: '3', unread: false },
+		{ seq: '2', unread: true },
+		{ seq: '1', unread: true }
+	]);
+
+	// Morphing to Settings overlay keeps chat covered; toggle Alert for visible mentions under More options.
+	await evaluate(`document.querySelector('[data-notifications-settings]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+	);
+	await waitFor(`window.chatNative.currentVisibility === null`);
+	await evaluate(`document.querySelector('[aria-controls="settings-more-notifications"]').click()`);
+	await waitFor(`!!document.querySelector('#setting-notifications-alert_for_visible_mentions')`);
+	assert.equal(
+		await evaluate<string | null>(
+			`document.querySelector('#setting-notifications-alert_for_visible_mentions')?.getAttribute('aria-checked')`
+		),
+		'false'
+	);
+	await evaluate(
+		`document.querySelector('#setting-notifications-alert_for_visible_mentions').click()`
+	);
+	await waitFor(
+		`document.querySelector('#setting-notifications-alert_for_visible_mentions')?.getAttribute('aria-checked') === 'true'`
+	);
+
+	// Closing Settings overlay restores live-chat visibility for rooma and badge is cleared after Notifications flushed read.
+	await pressKey('Escape');
+	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+	await waitFor(
+		`window.chatNative.currentVisibility?.provider === 'twitch' && window.chatNative.currentVisibility?.login === 'rooma'`
+	);
+	await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+
+	// Navigating to roomb with a held snapshot clears visibility until roomb's initial snapshot arrives.
+	await evaluate(`(() => {
+		window.chatNative.holdSnapshot.roomb = true;
+		window.chatNative.go('roomb');
+	})()`);
+	await waitFor(`location.pathname === '/app/chat/twitch/roomb'`);
+	await waitFor(`window.chatNative.currentVisibility === null`);
+	await evaluate(`window.chatNative.releaseSnapshot('roomb')`);
+	await waitFor(
+		`window.chatNative.currentVisibility?.provider === 'twitch' && window.chatNative.currentVisibility?.login === 'roomb'`
+	);
+
+	// A subsequent unread mention increments badge to 1, and Clear all resets both list and badge.
+	await evaluate(
+		`window.chatNative.setNotifications(${JSON.stringify({
+			latest_sequence: 4,
+			last_read_sequence: 3,
+			seen_sequences: [],
+			items: [
+				...withVisibleMention.items,
+				{
+					...SAMPLE_NOTIFICATIONS.items[0],
+					sequence: 4,
+					channel_id: 'rooma',
+					channel_login: 'rooma',
+					channel_display_name: 'Room A',
+					message_id: 'unread-after-switch'
+				}
+			]
+		})})`
+	);
+	await waitFor(
+		`document.querySelector('[data-notifications-unread-badge]')?.textContent?.trim() === '1'`
+	);
+	await openAccountMenu();
+	await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+	);
+	await evaluate(`document.querySelector('[data-notifications-clear]').click()`);
+	await waitFor(`!!document.querySelector('[data-notifications-empty="all"]')`);
+	await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+});

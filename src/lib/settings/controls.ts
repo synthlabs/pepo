@@ -433,6 +433,16 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...notificationsMore,
+		id: 'notifications.alert_for_visible_mentions',
+		path: 'notifications.alert_for_visible_mentions',
+		label: 'Alert for visible mentions',
+		description:
+			'Still send desktop alerts and sounds for mentions in the active live chat, using your existing alert and focus rules. Visible mentions remain marked read.',
+		keywords: ['visible', 'active chat', 'suppress', 'unread', 'sound'],
+		kind: 'toggle'
+	},
+	{
+		...notificationsMore,
 		id: 'notifications.mention_match_bare_username',
 		path: 'notifications.mention_match_bare_username',
 		label: 'Match mentions without @',

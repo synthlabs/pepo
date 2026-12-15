@@ -214,7 +214,11 @@ export const commands = {
 		if (store?.obj) {
 			const clamped = Math.min(upToSequence, store.obj.latest_sequence ?? 0);
 			if (clamped > (store.obj.last_read_sequence ?? 0)) {
-				store.obj = { ...store.obj, last_read_sequence: clamped };
+				store.obj = {
+					...store.obj,
+					last_read_sequence: clamped,
+					seen_sequences: (store.obj.seen_sequences ?? []).filter((seq: number) => seq > clamped)
+				};
 				store.revision = (store.revision ?? 0) + 1;
 			}
 		}
@@ -227,6 +231,7 @@ export const commands = {
 			store.obj = {
 				...store.obj,
 				last_read_sequence: store.obj.latest_sequence ?? 0,
+				seen_sequences: [],
 				items: []
 			};
 			store.revision = (store.revision ?? 0) + 1;

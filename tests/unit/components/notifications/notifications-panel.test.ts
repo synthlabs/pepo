@@ -169,6 +169,7 @@ describe('NotificationsPanel', () => {
 		const state: SessionNotificationsState = {
 			latest_sequence: 2,
 			last_read_sequence: 1,
+			seen_sequences: [],
 			items: [makeMention(1), makeWentLive(2)]
 		};
 
@@ -240,6 +241,7 @@ describe('NotificationsPanel', () => {
 		const emptyState: SessionNotificationsState = {
 			latest_sequence: 0,
 			last_read_sequence: 0,
+			seen_sequences: [],
 			items: []
 		};
 
@@ -299,5 +301,50 @@ describe('NotificationsPanel', () => {
 		expect(configuredEmpty.textContent).toContain('Updates when a configured channel goes live.');
 		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 		expect(cleared).toBe(0);
+	});
+
+	it('renders individually seen mentions as read alongside older and newer unread items and flushes read on close', async () => {
+		const host = document.createElement('div');
+		document.body.append(host);
+		const readMarks: number[] = [];
+		const { store: users } = createLocalUsersStore();
+
+		const state: SessionNotificationsState = {
+			latest_sequence: 4,
+			last_read_sequence: 0,
+			seen_sequences: [3],
+			items: [makeMention(1), makeWentLive(2), makeMention(3), makeMention(4)]
+		};
+
+		mounted = mount(NotificationsPanel, {
+			target: host,
+			props: {
+				notificationsState: state,
+				users,
+				onopenchannel: () => {},
+				onopensettings: () => {},
+				onmarkread: (seq) => readMarks.push(seq),
+				onclear: () => {}
+			}
+		});
+		await flushUi();
+
+		const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-notification-row]')).map(
+			(row) => ({
+				seq: row.dataset.notificationSequence,
+				unread: row.dataset.notificationUnread === 'true'
+			})
+		);
+		expect(rows).toEqual([
+			{ seq: '4', unread: true },
+			{ seq: '3', unread: false },
+			{ seq: '2', unread: true },
+			{ seq: '1', unread: true }
+		]);
+
+		expect(readMarks).toEqual([]);
+		await unmount(mounted);
+		mounted = undefined;
+		expect(readMarks).toEqual([4]);
 	});
 });

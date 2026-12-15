@@ -108,7 +108,8 @@ impl ChatRuntime {
         self.stop(app);
         let publisher_app = app.clone();
         let notification_app = app.clone();
-        let engine = ChatEngine::with_publishers(
+        let visibility_app = app.clone();
+        let engine = ChatEngine::with_publishers_and_visibility(
             settings.chat,
             Some(Arc::new(move |snapshot| {
                 publisher_app
@@ -121,6 +122,15 @@ impl ChatRuntime {
                     snapshot,
                     true,
                 );
+            })),
+            Some(Arc::new(move || {
+                visibility_app
+                    .get_webview_window(crate::MAIN_WINDOW_LABEL)
+                    .is_some_and(|window| {
+                        window.is_visible().unwrap_or(false)
+                            && window.is_focused().unwrap_or(false)
+                            && !window.is_minimized().unwrap_or(true)
+                    })
             })),
         );
         for (provider, _) in &providers {
@@ -587,6 +597,46 @@ pub fn unsubscribe_chat(request: ChatFeedRequest, window: tauri::WebviewWindow, 
     if let Ok(engine) = app.state::<ChatRuntime>().current() {
         engine.detach(window.label(), &request);
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_live_chat_visibility(
+    room: Option<ChatRoomRef>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    if window.label() != crate::MAIN_WINDOW_LABEL {
+        return Ok(());
+    }
+    let runtime = app.state::<ChatRuntime>();
+    match room {
+        Some(room) => {
+            let login = crate::normalize_channel_login(&room.login);
+            if login.is_empty() {
+                if let Ok(engine) = runtime.current() {
+                    engine.set_visible_live_chat(None);
+                }
+                return Ok(());
+            }
+            match runtime.provider(&room.provider) {
+                Ok((engine, provider)) => {
+                    engine.set_visible_live_chat(Some((provider.id(), login)));
+                }
+                Err(_) => {
+                    if let Ok(engine) = runtime.current() {
+                        engine.set_visible_live_chat(None);
+                    }
+                }
+            }
+        }
+        None => {
+            if let Ok(engine) = runtime.current() {
+                engine.set_visible_live_chat(None);
+            }
+        }
+    }
+    Ok(())
 }
 #[tauri::command]
 #[specta::specta]

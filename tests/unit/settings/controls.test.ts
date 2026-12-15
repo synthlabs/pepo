@@ -21,6 +21,7 @@ describe('settings controls', () => {
 			sound_enabled: true,
 			mentions_enabled: true,
 			mention_alert_mode: 'every_joined_chat',
+			alert_for_visible_mentions: false,
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
@@ -59,6 +60,7 @@ describe('settings controls', () => {
 			mentions_enabled: false,
 			went_live_enabled: false,
 			mention_alert_mode: 'only_when_unfocused',
+			alert_for_visible_mentions: true,
 			mention_match_case: true,
 			mention_match_whole_username: false,
 			mention_match_bare_username: false

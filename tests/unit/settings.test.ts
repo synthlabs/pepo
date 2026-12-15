@@ -34,6 +34,7 @@ describe('settings helpers', () => {
 			sound_enabled: true,
 			mentions_enabled: true,
 			mention_alert_mode: 'every_joined_chat',
+			alert_for_visible_mentions: false,
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
@@ -55,6 +56,7 @@ describe('settings helpers', () => {
 			sound_enabled: false,
 			mentions_enabled: true,
 			mention_alert_mode: 'only_when_unfocused',
+			alert_for_visible_mentions: false,
 			mention_match_case: true,
 			mention_match_whole_username: false,
 			mention_match_bare_username: false,
@@ -66,7 +68,14 @@ describe('settings helpers', () => {
 
 		const invalidSound = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
 		invalidSound.notifications.sound_enabled = 'no';
-		expect(normalizeAppSettings(invalidSound).notifications.sound_enabled).toBe(true);
+		invalidSound.notifications.alert_for_visible_mentions = 'yes';
+		const normalizedInvalid = normalizeAppSettings(invalidSound);
+		expect(normalizedInvalid.notifications.sound_enabled).toBe(true);
+		expect(normalizedInvalid.notifications.alert_for_visible_mentions).toBe(false);
+
+		const visibleAlerts = structuredClone(DEFAULT_APP_SETTINGS);
+		visibleAlerts.notifications.alert_for_visible_mentions = true;
+		expect(normalizeAppSettings(visibleAlerts).notifications.alert_for_visible_mentions).toBe(true);
 
 		const channels = structuredClone(DEFAULT_APP_SETTINGS);
 		channels.notifications.went_live_enabled = true;

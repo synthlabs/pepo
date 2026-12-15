@@ -1,5 +1,11 @@
+import { SvelteSet } from 'svelte/reactivity';
 import { acquireSyncedState } from 'tauri-svelte-synced-store';
-import { commands, type SessionNotification, type SessionNotificationsState } from '$lib/bindings';
+import {
+	commands,
+	type ChatRoomRef,
+	type SessionNotification,
+	type SessionNotificationsState
+} from '$lib/bindings';
 import { appErrors } from '$lib/errors/controller';
 
 export type NotificationFilter = 'all' | 'mentions' | 'went_live';
@@ -7,13 +13,26 @@ export type NotificationFilter = 'all' | 'mentions' | 'went_live';
 export const DEFAULT_SESSION_NOTIFICATIONS: SessionNotificationsState = {
 	latest_sequence: 0,
 	last_read_sequence: 0,
+	seen_sequences: [],
 	items: []
 };
 
+export function isNotificationUnread(
+	sequence: number,
+	lastReadSequence: number,
+	seenSequences: readonly number[] | ReadonlySet<number> = []
+): boolean {
+	if (sequence <= lastReadSequence) return false;
+	return Array.isArray(seenSequences)
+		? !seenSequences.includes(sequence)
+		: !(seenSequences as ReadonlySet<number>).has(sequence);
+}
+
 export function countUnreadNotifications(state: SessionNotificationsState): number {
+	const seen = new SvelteSet(state.seen_sequences ?? []);
 	let unread = 0;
 	for (const item of state.items) {
-		if (item.sequence > state.last_read_sequence) {
+		if (isNotificationUnread(item.sequence, state.last_read_sequence, seen)) {
 			unread += 1;
 		}
 	}
@@ -106,6 +125,23 @@ export async function clearSessionNotifications(): Promise<void> {
 		appErrors.capture(error, {
 			source: 'notifications.clear',
 			title: 'Could not clear notifications'
+		});
+	}
+}
+
+export async function setLiveChatVisibility(room: ChatRoomRef | null): Promise<void> {
+	try {
+		const result = await commands.setLiveChatVisibility(room);
+		if (result.status === 'error') {
+			appErrors.capture(result.error, {
+				source: 'notifications.live_visibility',
+				title: 'Could not update chat visibility'
+			});
+		}
+	} catch (error) {
+		appErrors.capture(error, {
+			source: 'notifications.live_visibility',
+			title: 'Could not update chat visibility'
 		});
 	}
 }

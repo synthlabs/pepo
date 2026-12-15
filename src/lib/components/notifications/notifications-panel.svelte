@@ -11,6 +11,7 @@
 		clearSessionNotifications,
 		countNotificationsByKind,
 		filterSessionNotifications,
+		isNotificationUnread,
 		markSessionNotificationsRead,
 		sessionNotifications,
 		type NotificationFilter
@@ -45,11 +46,16 @@
 	let activeState = $derived(notificationsState ?? sessionNotifications.obj);
 	let settings = $derived(getNormalizedAppSettings());
 
-	// Snapshot the read watermark on open so items newly unread remain highlighted during this view.
+	// Snapshot read state on open so newly unread rows stay highlighted until close
+	// while individually seen mentions stay rendered as read.
 	const openedReadWatermark = untrack(() => activeState.last_read_sequence);
+	const openedSeenSequences = untrack(() => [...(activeState.seen_sequences ?? [])]);
 	let seenUpTo = $state(untrack(() => activeState.latest_sequence));
 	let filter = $state<NotificationFilter>('all');
 	let flushedRead = false;
+	let seenSequences = $derived(
+		new Set([...openedSeenSequences, ...(activeState.seen_sequences ?? [])])
+	);
 
 	$effect(() => {
 		const latest = activeState.latest_sequence;
@@ -146,7 +152,11 @@
 					<ChatTooltipHost>
 						<div role="list" aria-label="Session notifications" data-notifications-list>
 							{#each visibleItems as item (item.sequence)}
-								{@const unread = item.sequence > openedReadWatermark}
+								{@const unread = isNotificationUnread(
+									item.sequence,
+									openedReadWatermark,
+									seenSequences
+								)}
 								<div
 									role="listitem"
 									class={[

@@ -55,6 +55,7 @@ type SharedEventSubManager = Mutex<EventSubManager>;
 type SharedBadgeManager = Mutex<BadgeManager>;
 type SharedEmoteManager = Mutex<EmoteManager>;
 
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const APP_SETTINGS_KEY: &str = "app_settings";
 const MAIN_WINDOW_DEFAULT_WIDTH: f64 = 1140.0;
 const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 680.0;
@@ -65,7 +66,7 @@ fn main_window_builder<'a, R: tauri::Runtime, M: Manager<R>>(
     manager: &'a M,
     title: impl Into<String>,
 ) -> WebviewWindowBuilder<'a, R, M> {
-    let builder = WebviewWindowBuilder::new(manager, "main", WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(manager, MAIN_WINDOW_LABEL, WebviewUrl::default())
         .title(title)
         .inner_size(MAIN_WINDOW_DEFAULT_WIDTH, MAIN_WINDOW_DEFAULT_HEIGHT)
         .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
@@ -243,6 +244,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             subscribe_user_history,
             post_system_message,
             unsubscribe_chat,
+            chat::runtime::set_live_chat_visibility,
             acknowledge_chat,
             format_chat_timestamps,
             get_chat_engine_status,

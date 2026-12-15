@@ -126,6 +126,7 @@ export const commands = {
 		};
 	},
 	unsubscribeChat: async () => {},
+	setLiveChatVisibility: async () => ({ status: 'ok', data: null }),
 	acknowledgeChat: async () => {},
 	searchEmotes: async (query: string, _broadcasterId: string, limit: number | null) => {
 		native.searches.push(query);

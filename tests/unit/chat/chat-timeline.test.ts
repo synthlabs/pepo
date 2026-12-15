@@ -671,4 +671,70 @@ describe('shared ChatTimeline component', () => {
 			target.remove();
 		}
 	});
+
+	it('reports live-edge readiness only after initial snapshot and while pinned at the bottom', () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const states: boolean[] = [];
+		const instance = mount(ChatTimeline, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
+				chatSettings: DEFAULT_APP_SETTINGS.chat,
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'connector',
+				onLiveEdgeChange: (live) => states.push(live)
+			}
+		});
+		mounted = instance;
+
+		const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+		let scrollTop = 400;
+		Object.defineProperties(viewport, {
+			clientHeight: { configurable: true, value: 200 },
+			scrollHeight: { configurable: true, value: 600 },
+			scrollTop: {
+				configurable: true,
+				get: () => scrollTop,
+				set: (value: number) => {
+					scrollTop = value;
+				}
+			}
+		});
+
+		// Before initial snapshot arrives, live-edge visibility must be false.
+		flushSync();
+		expect(states.at(-1)).toBe(false);
+
+		// Applying the initial snapshot while pinned reports true.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 2,
+				event: {
+					type: 'snapshot',
+					messages: [chatEntry(1, 'm1', 'hello', 0), chatEntry(2, 'm2', 'world', 1)]
+				}
+			})
+		);
+		expect(states.at(-1)).toBe(true);
+
+		// Scrolling up pauses chat and reports false.
+		scrollTop = 100;
+		flushSync(() => {
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+			viewport.dispatchEvent(new Event('scroll'));
+		});
+		expect(states.at(-1)).toBe(false);
+
+		// Clicking Jump to bottom resumes live edge and reports true.
+		const resumeButton = target.querySelector<HTMLButtonElement>('button[aria-label^="Jump to"]')!;
+		expect(resumeButton).not.toBeNull();
+		flushSync(() => resumeButton.click());
+		expect(states.at(-1)).toBe(true);
+
+		// Clearing resets initialHistoryLoaded and reports false.
+		flushSync(() => instance.clear());
+		expect(states.at(-1)).toBe(false);
+	});
 });

@@ -588,6 +588,7 @@ pub struct NotificationSettings {
     pub sound_enabled: bool,
     pub mentions_enabled: bool,
     pub mention_alert_mode: MentionAlertMode,
+    pub alert_for_visible_mentions: bool,
     pub mention_match_case: bool,
     pub mention_match_whole_username: bool,
     pub mention_match_bare_username: bool,
@@ -602,6 +603,7 @@ impl Default for NotificationSettings {
             sound_enabled: true,
             mentions_enabled: true,
             mention_alert_mode: MentionAlertMode::EveryJoinedChat,
+            alert_for_visible_mentions: false,
             mention_match_case: false,
             mention_match_whole_username: true,
             mention_match_bare_username: true,
@@ -1888,6 +1890,7 @@ mod slow_network_settings_tests {
             defaults.mention_alert_mode,
             MentionAlertMode::EveryJoinedChat
         );
+        assert!(!defaults.alert_for_visible_mentions);
         assert!(!defaults.mention_match_case);
         assert!(defaults.mention_match_whole_username);
         assert!(defaults.mention_match_bare_username);
@@ -1966,10 +1969,21 @@ mod slow_network_settings_tests {
         assert!(!changed);
         assert!(!already_new.notifications.desktop_enabled);
         assert!(already_new.notifications.went_live_enabled);
+        assert!(!already_new.notifications.alert_for_visible_mentions);
         assert_eq!(
             already_new.notifications.watched_logins_for("twitch"),
             vec!["maya"]
         );
+
+        let (visible_alerts, changed) = migrate_app_settings(serde_json::json!({
+            "notifications": {
+                "alert_for_visible_mentions": true
+            }
+        }));
+        assert!(!changed);
+        assert!(visible_alerts.notifications.alert_for_visible_mentions);
+        let serialized = serde_json::to_value(&visible_alerts.notifications).unwrap();
+        assert_eq!(serialized["alert_for_visible_mentions"], true);
     }
 
     #[test]

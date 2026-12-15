@@ -5,7 +5,8 @@ import { createSyncedStoreMock, MockChannel } from '../../support/unit/synced-st
 const native = vi.hoisted(() => ({
 	mock: null as ReturnType<typeof createSyncedStoreMock> | null,
 	markReadCalls: [] as number[],
-	clearCalls: 0
+	clearCalls: 0,
+	visibilityCalls: [] as Array<{ provider: string; login: string } | null>
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -22,6 +23,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 			native.clearCalls += 1;
 			return null;
 		}
+		if (command === 'set_live_chat_visibility') {
+			native.visibilityCalls.push(
+				(args.room as { provider: string; login: string } | null) ?? null
+			);
+			return null;
+		}
 		const result = await native.mock.invoke(command, args as never);
 		if (result === undefined) throw new Error(`Unexpected command ${command}`);
 		return result;
@@ -35,7 +42,9 @@ import {
 	filterSessionNotifications,
 	formatAvatarUnreadBadge,
 	formatMenuUnreadBadge,
-	markSessionNotificationsRead
+	isNotificationUnread,
+	markSessionNotificationsRead,
+	setLiveChatVisibility
 } from '$lib/stores/notifications.svelte';
 
 function makeMention(sequence: number): SessionNotification {
@@ -78,17 +87,30 @@ function makeWentLive(sequence: number): SessionNotification {
 }
 
 describe('notifications store helpers', () => {
-	it('counts unread items strictly above last_read_sequence', () => {
+	it('counts unread items strictly above last_read_sequence and excludes individually seen mentions', () => {
 		const state: SessionNotificationsState = {
-			latest_sequence: 3,
-			last_read_sequence: 1,
-			items: [makeMention(1), makeWentLive(2), makeMention(3)]
+			latest_sequence: 4,
+			last_read_sequence: 0,
+			seen_sequences: [3],
+			items: [makeMention(1), makeWentLive(2), makeMention(3), makeMention(4)]
 		};
-		expect(countUnreadNotifications(state)).toBe(2);
-		expect(countUnreadNotifications({ ...state, last_read_sequence: 3 })).toBe(0);
-		expect(countUnreadNotifications({ latest_sequence: 0, last_read_sequence: 0, items: [] })).toBe(
+		expect(isNotificationUnread(1, 0, state.seen_sequences)).toBe(true);
+		expect(isNotificationUnread(2, 0, state.seen_sequences)).toBe(true);
+		expect(isNotificationUnread(3, 0, state.seen_sequences)).toBe(false);
+		expect(isNotificationUnread(4, 0, state.seen_sequences)).toBe(true);
+		expect(countUnreadNotifications(state)).toBe(3);
+		expect(countUnreadNotifications({ ...state, last_read_sequence: 2 })).toBe(1);
+		expect(countUnreadNotifications({ ...state, last_read_sequence: 4, seen_sequences: [] })).toBe(
 			0
 		);
+		expect(
+			countUnreadNotifications({
+				latest_sequence: 0,
+				last_read_sequence: 0,
+				seen_sequences: [],
+				items: []
+			})
+		).toBe(0);
 	});
 
 	it('counts items by kind and filters newest-first', () => {
@@ -118,9 +140,10 @@ describe('notifications store helpers', () => {
 		expect(formatMenuUnreadBadge(100)).toBe('99+');
 	});
 
-	it('invokes native read and clear commands', async () => {
+	it('invokes native read, clear, and live visibility commands', async () => {
 		native.markReadCalls = [];
 		native.clearCalls = 0;
+		native.visibilityCalls = [];
 
 		await markSessionNotificationsRead(0);
 		expect(native.markReadCalls).toEqual([]);
@@ -130,5 +153,9 @@ describe('notifications store helpers', () => {
 
 		await clearSessionNotifications();
 		expect(native.clearCalls).toBe(1);
+
+		await setLiveChatVisibility({ provider: 'twitch', login: 'maya' });
+		await setLiveChatVisibility(null);
+		expect(native.visibilityCalls).toEqual([{ provider: 'twitch', login: 'maya' }, null]);
 	});
 });

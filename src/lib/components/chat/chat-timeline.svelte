@@ -74,7 +74,8 @@
 		hideScrollbar = false,
 		ariaLabel = 'Chat messages',
 		empty,
-		onContentChange
+		onContentChange,
+		onLiveEdgeChange
 	}: {
 		provider: string;
 		users?: UsersStore;
@@ -94,6 +95,7 @@
 		ariaLabel?: string;
 		empty?: Snippet;
 		onContentChange?: (count: number) => void;
+		onLiveEdgeChange?: (atLiveEdge: boolean) => void;
 	} = $props();
 
 	let chatDIV = $state<HTMLDivElement>();
@@ -118,7 +120,8 @@
 			: 'Jump to more messages below'
 	);
 	let historyBoundary: HistoryBoundary | null = $state(null);
-	let initialHistoryLoaded = false;
+	let initialHistoryLoaded = $state(false);
+	let atLiveEdge = $derived(initialHistoryLoaded && autoScrollPinned);
 	let msgs: ChatTimelineEntry[] = $state.raw([]);
 	let historyStart = $state(0);
 	let historyRenderQueued = false;
@@ -248,6 +251,11 @@
 
 	$effect(() => {
 		messageHistory.update();
+	});
+
+	$effect(() => {
+		const live = atLiveEdge;
+		untrack(() => onLiveEdgeChange?.(live));
 	});
 
 	function cancelResumeTrim(): void {

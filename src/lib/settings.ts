@@ -61,6 +61,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		sound_enabled: true,
 		mentions_enabled: true,
 		mention_alert_mode: 'every_joined_chat',
+		alert_for_visible_mentions: false,
 		mention_match_case: false,
 		mention_match_whole_username: true,
 		mention_match_bare_username: true,
@@ -293,6 +294,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				notifications.mention_alert_mode === 'only_when_unfocused'
 					? notifications.mention_alert_mode
 					: 'every_joined_chat',
+			alert_for_visible_mentions: notifications.alert_for_visible_mentions === true,
 			mention_match_case: notifications.mention_match_case === true,
 			mention_match_whole_username: notifications.mention_match_whole_username !== false,
 			mention_match_bare_username: notifications.mention_match_bare_username !== false,

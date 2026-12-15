@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { slide } from 'svelte/transition';
 	import { quadInOut } from 'svelte/easing';
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { getContext, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import Clock from '@lucide/svelte/icons/clock';
@@ -9,6 +9,7 @@
 	import {
 		commands,
 		type ChatRoomInfo,
+		type ChatRoomRef,
 		type ChatSendErrorKind,
 		type Emote as EmoteType,
 		type MentionSuggestion
@@ -43,7 +44,13 @@
 	} from '$lib/chat/send-errors';
 	import { openUserCard } from '$lib/chat/user-card';
 	import { reducedMotion } from '$lib/motion.svelte';
+	import {
+		CONTENT_OVERLAY_CONTEXT,
+		type AppOverlayPanel,
+		type ContentOverlayController
+	} from '$lib/overlay/content-overlay.svelte';
 	import { authState } from '$lib/stores/auth.svelte';
+	import { setLiveChatVisibility } from '$lib/stores/notifications.svelte';
 	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
 	import { cn } from '$lib/utils';
 	import Logger from '$utils/log';
@@ -128,6 +135,26 @@
 
 	let roomFeed: ReturnType<typeof openRoomFeed> | undefined;
 	let destroyed = false;
+	const contentOverlay = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(
+		CONTENT_OVERLAY_CONTEXT
+	);
+	let timelineLiveEdge = $state(false);
+	let reportedVisibilityKey: string | null = null;
+
+	const reportLiveVisibility = (room: ChatRoomRef | null) => {
+		const key = room ? `${room.provider}:${room.login}` : null;
+		if (key === reportedVisibilityKey) return;
+		reportedVisibilityKey = key;
+		void setLiveChatVisibility(room);
+	};
+
+	$effect(() => {
+		const visibleRoom =
+			!destroyed && timelineLiveEdge && !contentOverlay?.visible && provider && channel_name
+				? { provider, login: channel_name }
+				: null;
+		untrack(() => reportLiveVisibility(visibleRoom));
+	});
 
 	onMount(async () => {
 		roomFeed = openRoomFeed({ provider, login: channel_name }, (frame) => {
@@ -147,6 +174,7 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		reportLiveVisibility(null);
 		clearTimeout(messageErrorTimer);
 		clearInterval(cooldownTickTimer);
 		clearTimeout(searchDebounceTimer);
@@ -837,6 +865,9 @@
 					stageInitialHistory
 					translationLayout={normalizedAppSettings.translation.layout}
 					onactivate={(target) => void openUserCard(provider, target)}
+					onLiveEdgeChange={(atLiveEdge) => {
+						timelineLiveEdge = atLiveEdge;
+					}}
 				/>
 			</div>
 			{#if noticeState.active}

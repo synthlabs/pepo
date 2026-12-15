@@ -829,6 +829,11 @@ describe('settings page', () => {
 		alertMode.dispatchEvent(new Event('change', { bubbles: true }));
 		await flushUi();
 		expect(getNormalizedAppSettings().notifications.mention_alert_mode).toBe('only_when_unfocused');
+		await search('alert for visible mentions');
+		const visibleMentionsSwitch = element('#setting-notifications-alert_for_visible_mentions');
+		expect(visibleMentionsSwitch.ariaChecked).toBe('false');
+		await click('#setting-notifications-alert_for_visible_mentions');
+		expect(getNormalizedAppSettings().notifications.alert_for_visible_mentions).toBe(true);
 		expect(document.querySelector('[data-setting-row="translation.layout"]')).toBeNull();
 		await search('connector');
 		const select = element<HTMLSelectElement>('#setting-translation-layout');

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -117,6 +117,7 @@ pub enum SessionNotification {
 pub struct SessionNotificationsState {
     pub latest_sequence: u64,
     pub last_read_sequence: u64,
+    pub seen_sequences: Vec<u64>,
     pub items: Vec<SessionNotification>,
 }
 
@@ -124,6 +125,7 @@ pub struct SessionNotificationsState {
 pub(super) struct SessionNotifications {
     next_sequence: u64,
     last_read_sequence: u64,
+    seen_sequences: BTreeSet<u64>,
     items: Vec<SessionNotification>,
     seen_mentions: HashSet<(ProviderId, String, String)>,
     mentions: HashMap<ProviderId, Vec<Arc<MentionNotification>>>,
@@ -143,6 +145,7 @@ impl SessionNotifications {
         &mut self,
         provider: ProviderId,
         mention: MentionNotification,
+        seen_at_arrival: bool,
     ) -> Option<Arc<MentionNotification>> {
         let key = (
             provider,
@@ -153,6 +156,9 @@ impl SessionNotifications {
             return None;
         }
         let sequence = self.next_sequence();
+        if seen_at_arrival {
+            self.seen_sequences.insert(sequence);
+        }
         self.items
             .push(SessionNotification::Mention(SessionMentionNotification {
                 sequence,
@@ -338,18 +344,21 @@ impl SessionNotifications {
             return false;
         }
         self.last_read_sequence = clamped;
+        self.seen_sequences.retain(|&sequence| sequence > clamped);
         true
     }
 
     pub(super) fn clear(&mut self) -> bool {
         let had_items = !self.items.is_empty();
-        let unread_changed = self.last_read_sequence < self.next_sequence;
+        let unread_changed =
+            self.last_read_sequence < self.next_sequence || !self.seen_sequences.is_empty();
         if !had_items && !unread_changed {
             return false;
         }
         self.items.clear();
         self.mentions.clear();
         self.went_live.clear();
+        self.seen_sequences.clear();
         self.last_read_sequence = self.next_sequence;
         true
     }
@@ -375,6 +384,7 @@ impl SessionNotifications {
         SessionNotificationsState {
             latest_sequence: self.next_sequence,
             last_read_sequence: self.last_read_sequence,
+            seen_sequences: self.seen_sequences.iter().copied().collect(),
             items: self.items.clone(),
         }
     }
@@ -397,13 +407,14 @@ pub(crate) struct MentionRecipient {
 pub(crate) struct DesktopMention {
     pub(super) mention: Arc<MentionNotification>,
     pub(super) only_when_unfocused: bool,
+    pub(super) play_sound: bool,
 }
 
 impl DesktopMention {
     fn deliver<E>(
         &self,
         any_window_focused: impl FnOnce() -> bool,
-        show: impl FnOnce(DesktopNotification) -> Result<(), E>,
+        show: impl FnOnce(DesktopNotification, bool) -> Result<(), E>,
     ) -> Result<(), E> {
         if self.only_when_unfocused && any_window_focused() {
             return Ok(());
@@ -414,7 +425,7 @@ impl DesktopMention {
             &mention.channel_login,
             &mention.text,
         );
-        show(notification)
+        show(notification, self.play_sound)
     }
 
     pub(crate) fn show(&self, app: &tauri::AppHandle, engine: &Arc<ChatEngine>) {
@@ -426,11 +437,12 @@ impl DesktopMention {
                     .values()
                     .any(|window| window.is_focused().unwrap_or(true))
             },
-            |notification| {
+            |notification, play_sound| {
                 crate::desktop_notifications::send_desktop_notification(
                     app,
                     Arc::downgrade(engine),
                     notification,
+                    play_sound,
                 );
                 Ok(())
             },
@@ -461,6 +473,7 @@ impl DesktopWentLive {
                 app,
                 Arc::downgrade(engine),
                 notification,
+                true,
             );
             Ok(())
         });
@@ -736,9 +749,10 @@ mod tests {
         assert_eq!(
             alert.deliver(
                 || true,
-                |notification| {
+                |notification, play_sound| {
                     assert_eq!(notification.title, "Viewer mentioned you in #other");
                     assert_eq!(notification.body, "hi maya");
+                    assert!(play_sound);
                     Err("native service unavailable")
                 }
             ),
@@ -788,7 +802,7 @@ mod tests {
         assert!(engine.begin_request("window", &request));
         assert!(engine.attach("window", &request, room.into(), feed.id));
         let alert = ingest(&engine, message(room, "1", "sender", "@maya"), true).unwrap();
-        assert_eq!(alert.deliver(|| true, |_| Err("called")), Err("called"));
+        assert_eq!(alert.deliver(|| true, |_, _| Err("called")), Err("called"));
         assert!(ingest(&engine, message("other", "2", "sender", "@maya"), true).is_none());
 
         let user_feed = engine.subscribe(FeedScope::User {
@@ -822,8 +836,8 @@ mod tests {
         notifications.mention_alert_mode = MentionAlertMode::OnlyWhenUnfocused;
         engine.configure_notifications(notifications.clone());
         let alert = ingest(&engine, message("other", "4", "sender", "@maya"), true).unwrap();
-        assert_eq!(alert.deliver(|| true, |_| Err("called")), Ok(()));
-        assert_eq!(alert.deliver(|| false, |_| Err("called")), Err("called"));
+        assert_eq!(alert.deliver(|| true, |_, _| Err("called")), Ok(()));
+        assert_eq!(alert.deliver(|| false, |_, _| Err("called")), Err("called"));
 
         notifications.mentions_enabled = false;
         engine.configure_notifications(notifications);
@@ -1183,5 +1197,353 @@ mod tests {
         engine.shutdown();
         let last = published.lock().unwrap().last().cloned().unwrap();
         assert_eq!(last, SessionNotificationsState::default());
+    }
+
+    #[test]
+    fn visible_mentions_suppress_alerts_and_unread_while_preserving_other_unread_and_rules() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        fn unread_sequences(state: &SessionNotificationsState) -> Vec<u64> {
+            state
+                .items
+                .iter()
+                .map(|item| match item {
+                    SessionNotification::Mention(m) => m.sequence,
+                    SessionNotification::WentLive(w) => w.sequence,
+                })
+                .filter(|seq| {
+                    *seq > state.last_read_sequence && !state.seen_sequences.contains(seq)
+                })
+                .collect()
+        }
+
+        fn ingest_provider(
+            engine: &ChatEngine,
+            provider: ProviderId,
+            mut msg: ChannelMessage,
+        ) -> Option<DesktopMention> {
+            let recipient = MentionRecipient {
+                user_id: "recipient".into(),
+                login: "maya".into(),
+            };
+            let settings = engine.state.lock().unwrap().notification_settings.clone();
+            let mentions = mentions_recipient(&msg, &[], &recipient, &settings);
+            msg.mentions_current_user = mentions;
+            let mention = mentions.then(|| MentionNotification::from(&msg));
+            match engine.insert_live_message(provider, msg, mention) {
+                super::super::ingress::IngestOutcome::Accepted(alert) => alert,
+                super::super::ingress::IngestOutcome::Rejected => None,
+            }
+        }
+
+        let main_active = Arc::new(AtomicBool::new(true));
+        let main_active_probe = Arc::clone(&main_active);
+        let engine = ChatEngine::with_publishers_and_visibility(
+            ChatSettings::default(),
+            None,
+            None,
+            Some(Arc::new(move || main_active_probe.load(Ordering::Relaxed))),
+        );
+
+        let mut settings = NotificationSettings {
+            desktop_enabled: true,
+            sound_enabled: true,
+            mentions_enabled: true,
+            mention_alert_mode: MentionAlertMode::EveryJoinedChat,
+            alert_for_visible_mentions: false,
+            went_live_enabled: true,
+            went_live_channels: vec![WentLiveChannel {
+                provider: "twitch".into(),
+                login: "luna".into(),
+            }],
+            ..Default::default()
+        };
+        engine.configure_notifications(settings.clone());
+
+        // Seed two unrelated unread items: (1) unread mention in #other, (2) went-live for luna.
+        let baseline = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
+        engine.observe_went_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-15T12:00:00Z");
+
+        let other_alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message("other", "m-other-1", "sender", "hey @maya"),
+        )
+        .unwrap();
+        let mut fired = None;
+        other_alert
+            .deliver(
+                || true,
+                |notif, sound| {
+                    fired = Some((notif, sound));
+                    Ok::<_, ()>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(fired.unwrap().1, true);
+
+        let live_poll = HashMap::from([(
+            "luna".into(),
+            channel_status("2", "luna", "Luna", Some(("s-luna-1", "Live", "Chat"))),
+        )]);
+        assert_eq!(
+            engine
+                .observe_went_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-15T12:01:00Z")
+                .len(),
+            1
+        );
+        let initial = engine.session_notifications_snapshot();
+        assert_eq!(unread_sequences(&initial), vec![1, 2]);
+        assert!(initial.seen_sequences.is_empty());
+
+        // Attach main window to #room and mark it visible at the live edge.
+        let room = "room";
+        let feed = engine.subscribe(FeedScope::Channel(room.into()));
+        let req = ChatFeedRequest {
+            epoch: engine.feed_context(crate::MAIN_WINDOW_LABEL).epoch,
+            revision: 1,
+        };
+        assert!(engine.begin_request(crate::MAIN_WINDOW_LABEL, &req));
+        assert!(engine.attach(crate::MAIN_WINDOW_LABEL, &req, room.into(), feed.id));
+        engine.set_visible_live_chat(Some((ProviderId::TWITCH, room.into())));
+
+        // 1) Visible mention with advanced option OFF -> read row, 2 unread remain, alert+sound suppressed,
+        //    and chat timeline message keeps mentions_current_user == true.
+        let visible_msg = message(room, "m-vis-1", "sender", "hi @maya");
+        assert!(ingest_provider(&engine, ProviderId::TWITCH, visible_msg.clone()).is_none());
+        let snap = engine.session_notifications_snapshot();
+        assert_eq!(snap.items.len(), 3);
+        assert_eq!(snap.last_read_sequence, 0);
+        assert_eq!(snap.seen_sequences, vec![3]);
+        assert_eq!(unread_sequences(&snap), vec![1, 2]);
+        let history = engine.history_for(ProviderId::TWITCH, room);
+        assert!(history.iter().any(|e| e
+            .as_chat()
+            .is_some_and(|c| c.message_id == "m-vis-1" && c.mentions_current_user)));
+
+        // Duplicate delivery of visible mention does not duplicate row or re-alert.
+        assert!(ingest_provider(&engine, ProviderId::TWITCH, visible_msg).is_none());
+        assert_eq!(engine.session_notifications_snapshot().items.len(), 3);
+
+        // 2) Advanced option ON -> still marked read (2 unread remain), obeys desktop/sound/mention/focus rules.
+        settings.alert_for_visible_mentions = true;
+        engine.configure_notifications(settings.clone());
+
+        let alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-vis-2", "sender", "again @maya"),
+        )
+        .unwrap();
+        let mut sound_flag = None;
+        alert
+            .deliver(
+                || true,
+                |_, play_sound| {
+                    sound_flag = Some(play_sound);
+                    Ok::<_, ()>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(sound_flag, Some(true));
+        let snap = engine.session_notifications_snapshot();
+        assert_eq!(snap.seen_sequences, vec![3, 4]);
+        assert_eq!(unread_sequences(&snap), vec![1, 2]);
+
+        // Sound disabled -> alert fires with play_sound == false, still read.
+        settings.sound_enabled = false;
+        engine.configure_notifications(settings.clone());
+        let alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-vis-3", "sender", "quiet @maya"),
+        )
+        .unwrap();
+        let mut sound_flag = None;
+        alert
+            .deliver(
+                || true,
+                |_, play_sound| {
+                    sound_flag = Some(play_sound);
+                    Ok::<_, ()>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(sound_flag, Some(false));
+        assert_eq!(
+            unread_sequences(&engine.session_notifications_snapshot()),
+            vec![1, 2]
+        );
+
+        // OpenChatsOnly -> alert fires for visible open room, still read.
+        settings.sound_enabled = true;
+        settings.mention_alert_mode = MentionAlertMode::OpenChatsOnly;
+        engine.configure_notifications(settings.clone());
+        let alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-vis-4", "sender", "open @maya"),
+        )
+        .unwrap();
+        assert_eq!(alert.deliver(|| true, |_, _| Err("fired")), Err("fired"));
+        assert_eq!(
+            unread_sequences(&engine.session_notifications_snapshot()),
+            vec![1, 2]
+        );
+
+        // OnlyWhenUnfocused -> suppressed when focused, still read.
+        settings.mention_alert_mode = MentionAlertMode::OnlyWhenUnfocused;
+        engine.configure_notifications(settings.clone());
+        let alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-vis-5", "sender", "focus @maya"),
+        )
+        .unwrap();
+        assert_eq!(alert.deliver(|| true, |_, _| Err("fired")), Ok(()));
+        assert_eq!(
+            unread_sequences(&engine.session_notifications_snapshot()),
+            vec![1, 2]
+        );
+
+        // Disabled global settings (desktop_enabled = false, then mentions_enabled = false) -> no alert, still read.
+        settings.mention_alert_mode = MentionAlertMode::EveryJoinedChat;
+        settings.desktop_enabled = false;
+        engine.configure_notifications(settings.clone());
+        assert!(ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-vis-6", "sender", "no desktop @maya"),
+        )
+        .is_none());
+        assert_eq!(
+            unread_sequences(&engine.session_notifications_snapshot()),
+            vec![1, 2]
+        );
+
+        settings.desktop_enabled = true;
+        settings.mentions_enabled = false;
+        engine.configure_notifications(settings.clone());
+        assert!(ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-vis-7", "sender", "no mentions @maya"),
+        )
+        .is_none());
+        assert_eq!(
+            unread_sequences(&engine.session_notifications_snapshot()),
+            vec![1, 2]
+        );
+
+        // 3) Non-qualifying states with advanced option OFF:
+        settings.mentions_enabled = true;
+        settings.alert_for_visible_mentions = false;
+        engine.configure_notifications(settings.clone());
+
+        // Different provider on same login -> unread + alert fires.
+        let kick = ProviderId::new("kick");
+        assert!(ingest_provider(
+            &engine,
+            kick,
+            message(room, "m-kick-1", "sender", "other provider @maya"),
+        )
+        .is_some());
+
+        // Different room on same provider -> unread + alert fires.
+        assert!(ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message("other", "m-other-2", "sender", "other room @maya"),
+        )
+        .is_some());
+
+        // Main window unfocused or minimized (or auxiliary window focused) -> unread;
+        // existing alert rules preserved (fires for EveryJoinedChat, suppressed for OnlyWhenUnfocused when aux focused).
+        main_active.store(false, Ordering::Relaxed);
+        let unfocused_alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-unfocused-1", "sender", "unfocused @maya"),
+        )
+        .unwrap();
+        assert_eq!(
+            unfocused_alert.deliver(|| false, |_, _| Err("fired")),
+            Err("fired")
+        );
+
+        settings.mention_alert_mode = MentionAlertMode::OnlyWhenUnfocused;
+        engine.configure_notifications(settings.clone());
+        let aux_focused_alert = ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-aux-1", "sender", "aux focused @maya"),
+        )
+        .unwrap();
+        // Auxiliary window focused => any_window_focused() is true => OnlyWhenUnfocused suppresses desktop alert,
+        // while the mention stays unread because main window is not focused.
+        assert_eq!(
+            aux_focused_alert.deliver(|| true, |_, _| Err("fired")),
+            Ok(())
+        );
+        settings.mention_alert_mode = MentionAlertMode::EveryJoinedChat;
+        engine.configure_notifications(settings.clone());
+
+        // Refocus main window, then scroll away / cover with overlay (visible_live_chat = None) -> unread + alert fires.
+        main_active.store(true, Ordering::Relaxed);
+        engine.set_visible_live_chat(None);
+        let paused_msg = message(room, "m-paused-1", "sender", "paused @maya");
+        assert!(ingest_provider(&engine, ProviderId::TWITCH, paused_msg.clone()).is_some());
+
+        // Resume to live edge -> earlier paused mention stays unread; duplicate delivery stays unread;
+        // subsequent visible mention is marked seen.
+        engine.set_visible_live_chat(Some((ProviderId::TWITCH, room.into())));
+        assert!(ingest_provider(&engine, ProviderId::TWITCH, paused_msg).is_none());
+        assert!(ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-resumed-1", "sender", "resumed @maya"),
+        )
+        .is_none());
+
+        // Detaching main window clears visibility so a subsequent mention is unread.
+        engine.detach(crate::MAIN_WINDOW_LABEL, &req);
+        assert!(ingest_provider(
+            &engine,
+            ProviderId::TWITCH,
+            message(room, "m-after-detach", "sender", "after detach @maya"),
+        )
+        .is_some());
+
+        // Sequences recorded:
+        // 1: m-other-1 (unread), 2: luna went-live (unread),
+        // 3..=9: m-vis-1..7 (seen),
+        // 10: m-kick-1 (unread), 11: m-other-2 (unread),
+        // 12: m-unfocused-1 (unread), 13: m-aux-1 (unread), 14: m-paused-1 (unread),
+        // 15: m-resumed-1 (seen), 16: m-after-detach (unread).
+        let snap = engine.session_notifications_snapshot();
+        assert_eq!(snap.latest_sequence, 16);
+        assert_eq!(snap.seen_sequences, vec![3, 4, 5, 6, 7, 8, 9, 15]);
+        assert_eq!(unread_sequences(&snap), vec![1, 2, 10, 11, 12, 13, 14, 16]);
+
+        // Partial mark_read prunes only seen sequences <= watermark.
+        engine.mark_notifications_read(11);
+        let partial = engine.session_notifications_snapshot();
+        assert_eq!(partial.last_read_sequence, 11);
+        assert_eq!(partial.seen_sequences, vec![15]);
+        assert_eq!(unread_sequences(&partial), vec![12, 13, 14, 16]);
+
+        // Full mark_read clears remaining seen_sequences and unread count.
+        engine.mark_notifications_read(16);
+        let full = engine.session_notifications_snapshot();
+        assert_eq!(full.last_read_sequence, 16);
+        assert!(full.seen_sequences.is_empty());
+        assert!(unread_sequences(&full).is_empty());
+
+        // Clear empties items and seen_sequences cleanly.
+        engine.clear_notifications();
+        let cleared = engine.session_notifications_snapshot();
+        assert!(cleared.items.is_empty());
+        assert!(cleared.seen_sequences.is_empty());
+        assert_eq!(cleared.last_read_sequence, 16);
     }
 }

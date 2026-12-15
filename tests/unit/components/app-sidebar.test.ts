@@ -60,7 +60,7 @@ vi.mock('$lib/stores/channel-cache.svelte', async () => {
 vi.mock('$lib/stores/notifications.svelte', () => ({
 	sessionNotifications: {
 		ready: true,
-		obj: { latest_sequence: 0, last_read_sequence: 0, items: [] }
+		obj: { latest_sequence: 0, last_read_sequence: 0, seen_sequences: [], items: [] }
 	},
 	countUnreadNotifications: () => 0,
 	formatAvatarUnreadBadge: () => null,

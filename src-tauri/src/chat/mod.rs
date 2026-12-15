@@ -247,10 +247,12 @@ pub struct EngineState {
     moderation_ids: HashMap<ProviderId, notices::RecentIds>,
     users: HashMap<ProviderId, users::UserDirectory>,
     notifications: SessionNotifications,
+    visible_live_chat: Option<RoomRoute>,
 }
 
 pub type UserDirectoryPublisher = Arc<dyn Fn(users::UserDirectoryState) + Send + Sync>;
 pub type SessionNotificationsPublisher = Arc<dyn Fn(SessionNotificationsState) + Send + Sync>;
+pub type MainWindowVisibilityProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub struct ChatEngine {
     pub state: Mutex<EngineState>,
@@ -262,6 +264,7 @@ pub struct ChatEngine {
     user_publish_lock: Mutex<()>,
     notification_publisher: Option<SessionNotificationsPublisher>,
     notification_publish_lock: Mutex<()>,
+    main_window_visibility: Option<MainWindowVisibilityProbe>,
 }
 
 impl ChatEngine {
@@ -413,6 +416,15 @@ impl ChatEngine {
         user_publisher: Option<UserDirectoryPublisher>,
         notification_publisher: Option<SessionNotificationsPublisher>,
     ) -> Arc<Self> {
+        Self::with_publishers_and_visibility(settings, user_publisher, notification_publisher, None)
+    }
+
+    pub fn with_publishers_and_visibility(
+        settings: ChatSettings,
+        user_publisher: Option<UserDirectoryPublisher>,
+        notification_publisher: Option<SessionNotificationsPublisher>,
+        main_window_visibility: Option<MainWindowVisibilityProbe>,
+    ) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         let (users_changed, _) = watch::channel(0);
         Arc::new(Self {
@@ -434,6 +446,7 @@ impl ChatEngine {
                 moderation_ids: HashMap::new(),
                 users: HashMap::new(),
                 notifications: SessionNotifications::default(),
+                visible_live_chat: None,
             }),
             changed,
             user_publisher,
@@ -442,7 +455,18 @@ impl ChatEngine {
             user_publish_lock: Mutex::new(()),
             notification_publisher,
             notification_publish_lock: Mutex::new(()),
+            main_window_visibility,
         })
+    }
+
+    pub fn set_visible_live_chat(&self, room: Option<(ProviderId, String)>) {
+        let mut state = self.state.lock().unwrap();
+        if !state.active {
+            return;
+        }
+        state.visible_live_chat = room
+            .map(|(provider, login)| RoomRoute::new(provider, &login))
+            .filter(|route| !route.login.is_empty());
     }
 
     fn publish_notifications(&self) {
@@ -568,13 +592,21 @@ impl ChatEngine {
         if let (Some(mention), ChatTimelineEntry::Chat(chat)) = (&mut mention, &entry) {
             mention.formatted_time = chat.formatted_time.clone();
         }
+        // Query OS main-window visibility before locking engine state to avoid UI-thread deadlocks.
+        let main_window_active = if mention.is_some() {
+            self.main_window_visibility
+                .as_ref()
+                .is_some_and(|probe| probe())
+        } else {
+            false
+        };
         let mut state = self.state.lock().unwrap();
         let (inserted, users_changed) = state.insert_entry(provider, entry);
         if !inserted {
             return IngestOutcome::Rejected;
         }
         let (mention_recorded, desktop_mention) = match mention {
-            Some(mention) => state.record_mention(provider, mention),
+            Some(mention) => state.record_mention(provider, mention, main_window_active),
             None => (false, None),
         };
         drop(state);
@@ -867,6 +899,13 @@ impl ChatEngine {
         rooms.membership.open(&login);
         if let Some(failure) = rooms.failures.get_mut(&login) {
             failure.retry_at = Instant::now();
+        }
+        if owner == crate::MAIN_WINDOW_LABEL
+            && !s.visible_live_chat.as_ref().is_some_and(|visible| {
+                visible.provider == provider && visible.login.eq_ignore_ascii_case(&login)
+            })
+        {
+            s.visible_live_chat = None;
         }
         s.leases.insert(
             owner.to_owned(),
@@ -1161,6 +1200,7 @@ impl ChatEngine {
         s.repository.clear();
         s.users.clear();
         s.notifications = SessionNotifications::default();
+        s.visible_live_chat = None;
         s.subscribers.clear();
         s.leases.clear();
         s.providers.clear();
@@ -1253,19 +1293,36 @@ impl EngineState {
         &mut self,
         provider: ProviderId,
         mention: MentionNotification,
+        main_window_active: bool,
     ) -> (bool, Option<DesktopMention>) {
         use crate::types::MentionAlertMode;
 
-        let Some(mention) = self.notifications.record_mention(provider, mention) else {
+        let seen_at_arrival = main_window_active
+            && self.visible_live_chat.as_ref().is_some_and(|visible| {
+                visible.provider == provider
+                    && visible.login.eq_ignore_ascii_case(&mention.channel_login)
+            })
+            && self.leases.get(crate::MAIN_WINDOW_LABEL).is_some_and(|lease| {
+                lease.provider == provider
+                    && matches!(&lease.kind, LeaseKind::Room(login) if login.eq_ignore_ascii_case(&mention.channel_login))
+            });
+
+        let Some(mention) = self
+            .notifications
+            .record_mention(provider, mention, seen_at_arrival)
+        else {
             return (false, None);
         };
+        if seen_at_arrival && !self.notification_settings.alert_for_visible_mentions {
+            return (true, None);
+        }
         let mode = self.notification_settings.mention_alert_mode;
         if !self.notification_settings.desktop_enabled
             || !self.notification_settings.mentions_enabled
             || (mode == MentionAlertMode::OpenChatsOnly
                 && !self.leases.values().any(|lease| {
                     lease.provider == provider
-                        && matches!(&lease.kind, LeaseKind::Room(login) if login == &mention.channel_login)
+                        && matches!(&lease.kind, LeaseKind::Room(login) if login.eq_ignore_ascii_case(&mention.channel_login))
                 }))
         {
             return (true, None);
@@ -1275,6 +1332,7 @@ impl EngineState {
             Some(DesktopMention {
                 mention,
                 only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
+                play_sound: self.notification_settings.sound_enabled,
             }),
         )
     }
@@ -1295,6 +1353,9 @@ impl EngineState {
     }
 
     fn detach_owner(&mut self, owner: &str) {
+        if owner == crate::MAIN_WINDOW_LABEL {
+            self.visible_live_chat = None;
+        }
         if let Some(lease) = self.leases.remove(owner) {
             self.subscribers.remove(&lease.feed_id);
             if let LeaseKind::Room(login) = lease.kind {

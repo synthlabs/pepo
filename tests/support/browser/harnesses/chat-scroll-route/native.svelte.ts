@@ -82,6 +82,7 @@ export const commands = {
 	unsubscribeChat: async (request: unknown) => {
 		if (native.feed?.request === request) native.feed = null;
 	},
+	setLiveChatVisibility: async () => ({ status: 'ok', data: null }),
 	acknowledgeChat: async () => {},
 	searchEmotes: async () => ({ status: 'ok', data: [] }),
 	searchMentionUsers: async () => ({ status: 'ok', data: [] })
