@@ -232,9 +232,14 @@ for (const scenario of cases) {
 		assert.equal(await evaluate(`location.pathname`), '/app', scenario.name + ' stays on Home');
 		if (scenario.width >= 768) {
 			assert.equal(
-				await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+				await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
 				true,
-				scenario.name + ' close restores focus to account trigger'
+				scenario.name + ' close focuses main landmark on Home'
+			);
+			assert.equal(
+				await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+				false,
+				scenario.name + ' close does not refocus account trigger'
 			);
 		}
 
@@ -705,9 +710,14 @@ for (const scenario of cases) {
 					action + ' returns to live chat underneath'
 				);
 				assert.equal(
-					await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+					await evaluate(`document.activeElement?.matches('[data-chat-input]')`),
 					true,
-					action + ' restores focus to account trigger'
+					action + ' focuses chat input'
+				);
+				assert.equal(
+					await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+					false,
+					action + ' does not refocus account trigger'
 				);
 			}
 
@@ -1538,6 +1548,11 @@ test('account menu morph handoff dissolves in place without shrinking while norm
 	// Close Settings, then re-open and dismiss the account menu normally via Escape.
 	await page.keyboard.press('Escape');
 	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+	assert.equal(
+		await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
+		true,
+		'Settings Escape focuses main landmark on Home'
+	);
 
 	await page.locator('[data-account-menu-trigger]').click();
 	await waitFor(`!!document.querySelector('[data-account-menu-content]')`);
@@ -1546,6 +1561,16 @@ test('account menu morph handoff dissolves in place without shrinking while norm
 
 	await page.keyboard.press('Escape');
 	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+	assert.equal(
+		await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
+		true,
+		'Account menu Escape focuses main landmark on Home'
+	);
+	assert.equal(
+		await evaluate(`document.activeElement?.hasAttribute('data-account-menu-trigger')`),
+		false,
+		'Account menu Escape does not refocus avatar trigger'
+	);
 
 	const normalExit = await evaluate<{
 		morphingAttr: string | null;
@@ -1553,4 +1578,43 @@ test('account menu morph handoff dissolves in place without shrinking while norm
 	} | null>(`window.__menuCloseSnapshot`);
 	assert.equal(normalExit?.morphingAttr, null);
 	assert.equal(normalExit?.animationName, 'morph-popover-exit');
+
+	// Report a bug sheet Escape focuses main on Home.
+	await page.locator('[data-account-menu-trigger]').click();
+	await page.getByRole('menuitem', { name: 'Report a bug' }).click();
+	await waitFor(`!!document.querySelector('[role="dialog"][data-state="open"]')`);
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[role="dialog"][data-state="open"]')`);
+	assert.equal(
+		await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
+		true,
+		'Report sheet Escape focuses main landmark on Home'
+	);
+
+	// Account menu Escape and Report sheet Escape focus chat input when in a chat room.
+	await page.goto('/app/chat/twitch/maya?harness=settings&open=true&theme=dark', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`!!document.querySelector('[data-chat-input]')`);
+
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-content]')`);
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+	assert.equal(
+		await evaluate(`document.activeElement?.matches('[data-chat-input]')`),
+		true,
+		'Account menu Escape focuses chat input in chat'
+	);
+
+	await page.locator('[data-account-menu-trigger]').click();
+	await page.getByRole('menuitem', { name: 'Report a bug' }).click();
+	await waitFor(`!!document.querySelector('[role="dialog"][data-state="open"]')`);
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[role="dialog"][data-state="open"]')`);
+	assert.equal(
+		await evaluate(`document.activeElement?.matches('[data-chat-input]')`),
+		true,
+		'Report sheet Escape focuses chat input in chat'
+	);
 });

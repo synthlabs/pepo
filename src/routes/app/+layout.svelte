@@ -132,7 +132,11 @@
 
 <Sidebar.Provider bind:ref={shellEl} class="h-dvh min-h-0 overflow-hidden">
 	<AppSidebar collapsible="icon"></AppSidebar>
-	<main class="flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden">
+	<main
+		data-app-main
+		tabindex="-1"
+		class="flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden outline-hidden"
+	>
 		{#if showHeader}
 			<header
 				bind:this={headerEl}

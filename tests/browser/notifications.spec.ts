@@ -268,10 +268,15 @@ for (const scenario of themes) {
 		await evaluate(`document.querySelector('[data-notifications-filter="all"]').click()`);
 		await waitFor(`document.querySelectorAll('[data-notification-row]').length === 3`);
 
-		// Closing via transparent click-away marks read and clears avatar badge.
+		// Closing via transparent click-away marks read, clears avatar badge, and focuses main.
 		await evaluate(`document.querySelector('[data-content-overlay-scrim]').click()`);
 		await waitFor(`!document.querySelector('[data-content-overlay]')`);
 		await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+		assert.equal(
+			await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
+			true,
+			'Notifications scrim close focuses main landmark on Home'
+		);
 
 		// Reopening shows previously unread items as read.
 		await openNotifications();
@@ -293,12 +298,28 @@ for (const scenario of themes) {
 		// Close Settings via Escape, reopen Notifications, click a row to jump to channel, and verify Clear all.
 		await pressKey('Escape');
 		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+		assert.equal(
+			await evaluate(`document.activeElement?.matches('main[data-app-main]')`),
+			true,
+			'Settings Escape after Notifications morph focuses main landmark on Home'
+		);
 
 		await openNotifications();
 		await evaluate(`document.querySelector('[data-notification-sequence="2"]').click()`);
 		await waitFor(`!document.querySelector('[data-content-overlay]')`);
 		const navigatedPath = await evaluate<string>(`location.pathname`);
 		assert.equal(navigatedPath, '/app/chat/twitch/luna');
+		await waitFor(`!!document.querySelector('[data-chat-input]')`);
+
+		// Dismissing Notifications via Escape in a chat room focuses chat input.
+		await openNotifications();
+		await pressKey('Escape');
+		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+		assert.equal(
+			await evaluate(`document.activeElement?.matches('[data-chat-input]')`),
+			true,
+			'Notifications Escape focuses chat input in chat'
+		);
 
 		// Verify 9+ avatar cap and 99+ menu cap + Clear all.
 		const manyItems = Array.from({ length: 105 }, (_, i) => ({

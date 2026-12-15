@@ -891,6 +891,7 @@
 					<input
 						bind:this={chatInputEl}
 						bind:value={chatInput}
+						data-chat-input
 						oninput={handleChatInput}
 						onclick={syncOpenCaretCompletions}
 						onkeyup={(event) => {

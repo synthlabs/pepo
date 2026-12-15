@@ -1,0 +1,233 @@
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const reportCloseHandlers = vi.hoisted(() => ({
+	current: null as (() => void) | null
+}));
+
+vi.mock('$utils/inbound', () => ({
+	ReportWizard: (_anchor: unknown, props: { onclose?: () => void }) => {
+		reportCloseHandlers.current = props.onclose ?? null;
+		return {};
+	}
+}));
+vi.mock('$lib/stores/notifications.svelte', () => ({
+	sessionNotifications: {
+		ready: true,
+		obj: { latest_sequence: 0, last_read_sequence: 0, items: [] }
+	},
+	countUnreadNotifications: () => 0,
+	formatAvatarUnreadBadge: () => null,
+	formatMenuUnreadBadge: () => null
+}));
+
+import {
+	focusAppDismissTarget,
+	isExternalFocusableTarget,
+	resolveAppDismissFocusTarget
+} from '$lib/overlay/dismiss-focus';
+import {
+	ContentOverlayController,
+	type AppOverlayPanel
+} from '$lib/overlay/content-overlay.svelte';
+import NavUserDismissFixture from '../../../support/unit/fixtures/nav-user-dismiss.svelte';
+
+let mounted: ReturnType<typeof mount> | undefined;
+
+async function flushUi() {
+	for (let pass = 0; pass < 3; pass++) {
+		flushSync();
+		await tick();
+	}
+}
+
+beforeEach(() => {
+	reportCloseHandlers.current = null;
+	vi.stubGlobal('matchMedia', () => ({
+		matches: false,
+		media: '',
+		addEventListener() {},
+		removeEventListener() {},
+		dispatchEvent: () => false
+	}));
+});
+
+afterEach(async () => {
+	if (mounted) {
+		await unmount(mounted);
+		mounted = undefined;
+	}
+	await flushUi();
+	document.body.replaceChildren();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+describe('dismiss-focus helpers', () => {
+	it('prefers enabled chat input inside main and falls back to main on Home or when input is unavailable', () => {
+		const main = document.createElement('main');
+		main.setAttribute('data-app-main', '');
+		main.tabIndex = -1;
+		document.body.append(main);
+
+		expect(resolveAppDismissFocusTarget()).toBe(main);
+		expect(focusAppDismissTarget()).toBe(main);
+		expect(document.activeElement).toBe(main);
+
+		const chatInput = document.createElement('input');
+		chatInput.setAttribute('data-chat-input', '');
+		main.append(chatInput);
+
+		expect(resolveAppDismissFocusTarget()).toBe(chatInput);
+		expect(focusAppDismissTarget()).toBe(chatInput);
+		expect(document.activeElement).toBe(chatInput);
+
+		chatInput.disabled = true;
+		expect(resolveAppDismissFocusTarget()).toBe(main);
+
+		chatInput.disabled = false;
+		chatInput.setAttribute('hidden', '');
+		expect(resolveAppDismissFocusTarget()).toBe(main);
+	});
+
+	it('identifies external focusable controls while excluding non-focusable nodes and trigger root', () => {
+		const trigger = document.createElement('button');
+		const avatarSpan = document.createElement('span');
+		trigger.append(avatarSpan);
+
+		const externalButton = document.createElement('button');
+		const externalLabel = document.createElement('span');
+		externalButton.append(externalLabel);
+
+		const plainDiv = document.createElement('div');
+		const inertContainer = document.createElement('div');
+		inertContainer.setAttribute('inert', '');
+		const inertButton = document.createElement('button');
+		inertContainer.append(inertButton);
+
+		document.body.append(trigger, externalButton, plainDiv, inertContainer);
+
+		expect(isExternalFocusableTarget(externalButton, trigger)).toBe(true);
+		expect(isExternalFocusableTarget(externalLabel, trigger)).toBe(true);
+		expect(isExternalFocusableTarget(trigger, trigger)).toBe(false);
+		expect(isExternalFocusableTarget(avatarSpan, trigger)).toBe(false);
+		expect(isExternalFocusableTarget(plainDiv, trigger)).toBe(false);
+		expect(isExternalFocusableTarget(inertButton, trigger)).toBe(false);
+		expect(isExternalFocusableTarget(null, trigger)).toBe(false);
+	});
+});
+
+describe('NavUser dismiss focus behavior', () => {
+	async function mountFixture(inChat: boolean) {
+		const container = document.createElement('div');
+		document.body.append(container);
+		const contentOverlay = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(NavUserDismissFixture, {
+			target: container,
+			props: { inChat, contentOverlay }
+		});
+		await flushUi();
+		return { contentOverlay };
+	}
+
+	async function openAccountMenu() {
+		const trigger = document.querySelector<HTMLButtonElement>('[data-account-menu-trigger]')!;
+		trigger.focus();
+		trigger.click();
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).not.toBeNull();
+		return trigger;
+	}
+
+	it('focuses main on Home when dismissing account menu, overlay, or report sheet', async () => {
+		const { contentOverlay } = await mountFixture(false);
+		const main = document.querySelector<HTMLElement>('main[data-app-main]')!;
+
+		// Escape from account menu focuses main, not avatar trigger.
+		const trigger = await openAccountMenu();
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).toBeNull();
+		expect(document.activeElement).toBe(main);
+		expect(document.activeElement).not.toBe(trigger);
+
+		// Opening Settings from menu wires dynamic dismiss focus to main on close.
+		await openAccountMenu();
+		const settingsItem = Array.from(
+			document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+		).find((el) => el.textContent?.trim() === 'Settings')!;
+		settingsItem.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('settings');
+		contentOverlay.close({ immediate: true });
+		await flushUi();
+		expect(document.activeElement).toBe(main);
+
+		// Opening Report a bug sheet and closing via onclose focuses main.
+		await openAccountMenu();
+		const reportItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+			(el) => el.textContent?.trim() === 'Report a bug'
+		)!;
+		reportItem.click();
+		await flushUi();
+		expect(reportCloseHandlers.current).not.toBeNull();
+		reportCloseHandlers.current!();
+		await flushUi();
+		expect(document.activeElement).toBe(main);
+	});
+
+	it('focuses chat input in chat rooms when dismissing account menu, overlay, or report sheet', async () => {
+		const { contentOverlay } = await mountFixture(true);
+		const chatInput = document.querySelector<HTMLInputElement>('[data-chat-input]')!;
+
+		// Escape from account menu focuses chat input.
+		await openAccountMenu();
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await flushUi();
+		expect(document.activeElement).toBe(chatInput);
+
+		// Opening Notifications -> morphing to Settings -> closing focuses chat input.
+		await openAccountMenu();
+		document.querySelector<HTMLElement>('[data-account-menu-notifications]')!.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('notifications');
+		contentOverlay.open('settings', { settingsCategory: 'notifications' });
+		contentOverlay.close({ immediate: true });
+		await flushUi();
+		expect(document.activeElement).toBe(chatInput);
+
+		// Report a bug sheet Escape focuses chat input.
+		await openAccountMenu();
+		const reportItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+			(el) => el.textContent?.trim() === 'Report a bug'
+		)!;
+		reportItem.click();
+		await flushUi();
+		document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await flushUi();
+		expect(document.activeElement).toBe(chatInput);
+	});
+
+	it('does not steal focus when dismissing the account menu onto another focusable control', async () => {
+		await mountFixture(true);
+		const externalControl = document.querySelector<HTMLButtonElement>('[data-external-control]')!;
+		const chatInput = document.querySelector<HTMLInputElement>('[data-chat-input]')!;
+
+		await openAccountMenu();
+		externalControl.dispatchEvent(
+			new PointerEvent('pointerdown', {
+				bubbles: true,
+				cancelable: true,
+				pointerType: 'mouse',
+				clientX: 100,
+				clientY: 100
+			})
+		);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		await flushUi();
+
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).toBeNull();
+		expect(document.activeElement).toBe(externalControl);
+		expect(document.activeElement).not.toBe(chatInput);
+	});
+});

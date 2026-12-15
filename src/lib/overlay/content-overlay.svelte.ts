@@ -7,6 +7,7 @@ export type ContentOverlayPhase = 'closed' | 'opening' | 'open' | 'closing';
 export interface ContentOverlayOpenOptions {
 	sourceRect?: MorphRect | null;
 	returnFocusEl?: HTMLElement | null;
+	resolveReturnFocusEl?: (() => HTMLElement | null) | null;
 	closeTargetEl?: HTMLElement | null;
 	resolveCloseTargetRect?: (() => MorphRect | null) | null;
 	settingsCategory?: SettingsCategory | null;
@@ -28,6 +29,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	settingsCategory = $state<SettingsCategory | null>(null);
 
 	returnFocusEl: HTMLElement | null = null;
+	resolveReturnFocusEl: (() => HTMLElement | null) | null = null;
 	closeTargetEl: HTMLElement | null = null;
 	resolveCloseTargetRect: (() => MorphRect | null) | null = null;
 
@@ -46,6 +48,11 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	open(panel: T, options: ContentOverlayOpenOptions = {}): void {
 		if (options.returnFocusEl !== undefined) {
 			this.returnFocusEl = options.returnFocusEl;
+		}
+		if (options.resolveReturnFocusEl !== undefined) {
+			this.resolveReturnFocusEl = options.resolveReturnFocusEl;
+		} else if (options.returnFocusEl !== undefined) {
+			this.resolveReturnFocusEl = null;
 		}
 		if (options.closeTargetEl !== undefined) {
 			this.closeTargetEl = options.closeTargetEl;
@@ -83,6 +90,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		if (this.phase === 'closed') return;
 		if (options.restoreFocus === false) {
 			this.returnFocusEl = null;
+			this.resolveReturnFocusEl = null;
 		}
 		if (options.immediate) {
 			this.finishClose();
@@ -95,12 +103,15 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	finishClose(): void {
 		if (this.phase === 'closed') return;
-		const focusTarget = this.returnFocusEl;
+		const focusTarget = this.resolveReturnFocusEl
+			? this.resolveReturnFocusEl()
+			: this.returnFocusEl;
 		this.phase = 'closed';
 		this.panel = null;
 		this.sourceRect = null;
 		this.settingsCategory = null;
 		this.returnFocusEl = null;
+		this.resolveReturnFocusEl = null;
 		this.closeTargetEl = null;
 		this.resolveCloseTargetRect = null;
 		if (focusTarget?.isConnected) {

@@ -10,6 +10,11 @@
 		type AppOverlayPanel,
 		type ContentOverlayController
 	} from '$lib/overlay/content-overlay.svelte';
+	import {
+		findExternalFocusableTarget,
+		focusAppDismissTarget,
+		resolveAppDismissFocusTarget
+	} from '$lib/overlay/dismiss-focus';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 	import * as Sheet from '$lib/components/ui/sheet/index.js';
@@ -60,6 +65,8 @@
 	let reportOpen = $state(false);
 	let accountMenuOpen = $state(false);
 	let morphingToOverlay = $state(false);
+	let menuCloseAction: 'dismiss' | 'handoff' | 'external-focus' = 'dismiss';
+	let externalFocusTarget: HTMLElement | null = null;
 	let triggerEl = $state<HTMLButtonElement | null>(null);
 	let menuContentEl = $state<HTMLElement | null>(null);
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
@@ -87,6 +94,7 @@
 	function openOverlayPanel(panel: AppOverlayPanel) {
 		if (!contentOverlay) return;
 		const sourceRect = captureElementRect(menuContentEl);
+		menuCloseAction = 'handoff';
 		morphingToOverlay = true;
 		accountMenuOpen = false;
 		if (sidebar.isMobile) {
@@ -94,9 +102,23 @@
 		}
 		contentOverlay.open(panel, {
 			sourceRect,
-			returnFocusEl: triggerEl,
+			resolveReturnFocusEl: () => resolveAppDismissFocusTarget(),
 			resolveCloseTargetRect: resolveMenuCornerAnchorRect
 		});
+	}
+
+	function openReport() {
+		menuCloseAction = 'handoff';
+		accountMenuOpen = false;
+		if (sidebar.isMobile) {
+			sidebar.setOpenMobile(false);
+		}
+		reportOpen = true;
+	}
+
+	function handleLogout() {
+		menuCloseAction = 'handoff';
+		onlogout();
 	}
 	let activeAccount = $derived(
 		accounts.find((account) => account.id === activeAccountId) ?? accounts[0] ?? null
@@ -140,7 +162,11 @@
 				<DropdownMenu.Root
 					bind:open={accountMenuOpen}
 					onOpenChange={(open) => {
-						if (open) morphingToOverlay = false;
+						if (open) {
+							morphingToOverlay = false;
+							menuCloseAction = 'dismiss';
+							externalFocusTarget = null;
+						}
 					}}
 				>
 					<Tooltip.Trigger>
@@ -209,10 +235,38 @@
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"
 						sideOffset={sidebarSideOffset}
-						onCloseAutoFocus={(event) => {
-							if (morphingToOverlay) {
-								event.preventDefault();
+						onInteractOutside={(event) => {
+							const target = findExternalFocusableTarget(event.target, triggerEl);
+							if (target) {
+								menuCloseAction = 'external-focus';
+								externalFocusTarget = target;
 							}
+						}}
+						onkeydown={(event) => {
+							if (event.key === 'Tab') {
+								menuCloseAction = 'handoff';
+							}
+						}}
+						onCloseAutoFocus={(event) => {
+							event.preventDefault();
+							const action = menuCloseAction;
+							const externalTarget = externalFocusTarget;
+							menuCloseAction = 'dismiss';
+							externalFocusTarget = null;
+							if (action === 'external-focus') {
+								if (externalTarget?.isConnected && document.activeElement !== externalTarget) {
+									externalTarget.focus({ preventScroll: true });
+								}
+								return;
+							}
+							if (action !== 'dismiss') return;
+							if (sidebar.isMobile && sidebar.openMobile) {
+								document
+									.querySelector<HTMLElement>('[data-sidebar="sidebar"][data-mobile="true"]')
+									?.focus({ preventScroll: true });
+								return;
+							}
+							focusAppDismissTarget();
 						}}
 					>
 						<div class="morph-popover-inner">
@@ -308,7 +362,7 @@
 										</span>
 									{/if}
 								</DropdownMenu.Item>
-								<DropdownMenu.Item class="rounded-md px-2 py-2" onclick={() => (reportOpen = true)}>
+								<DropdownMenu.Item class="rounded-md px-2 py-2" onclick={openReport}>
 									<Bug />
 									Report a bug
 								</DropdownMenu.Item>
@@ -317,7 +371,7 @@
 							{#if !isSignedIn}
 								<DropdownMenu.Item
 									class="text-destructive focus:text-destructive data-highlighted:text-destructive rounded-md px-2 py-2"
-									onclick={onlogout}
+									onclick={handleLogout}
 								>
 									<TriangleAlert />
 									Reauthenticate
@@ -326,7 +380,7 @@
 							{/if}
 							<DropdownMenu.Item
 								class="rounded-md px-2 py-2 text-red-600 focus:text-red-600 data-highlighted:text-red-600 dark:text-red-400 dark:focus:text-red-400 dark:data-highlighted:text-red-400"
-								onclick={onlogout}
+								onclick={handleLogout}
 							>
 								<LogOut />
 								Log out
@@ -348,7 +402,13 @@
 </Sidebar.Menu>
 
 <Sheet.Root bind:open={reportOpen}>
-	<Sheet.Content class="w-full sm:max-w-xl">
+	<Sheet.Content
+		class="w-full sm:max-w-xl"
+		onCloseAutoFocus={(event) => {
+			event.preventDefault();
+			focusAppDismissTarget();
+		}}
+	>
 		<ReportWizard onclose={() => (reportOpen = false)} />
 	</Sheet.Content>
 </Sheet.Root>

@@ -157,6 +157,31 @@ describe('ContentOverlayController', () => {
 		controller.close({ immediate: true, restoreFocus: false });
 		expect(controller.phase).toBe('closed');
 		expect(focusSpy).not.toHaveBeenCalled();
+
+		// Dynamic resolveReturnFocusEl resolves at finishClose, survives panel switches,
+		// and is cleared on restoreFocus: false.
+		const chatInput = document.createElement('input');
+		document.body.append(chatInput);
+		const chatFocusSpy = vi.spyOn(chatInput, 'focus');
+		const resolveFocus = vi.fn(() => chatInput);
+
+		controller.open('notifications', { resolveReturnFocusEl: resolveFocus });
+		controller.markOpen();
+		controller.open('settings');
+		controller.markOpen();
+		expect(resolveFocus).not.toHaveBeenCalled();
+
+		controller.close();
+		controller.finishClose();
+		expect(resolveFocus).toHaveBeenCalledOnce();
+		expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+		resolveFocus.mockClear();
+		chatFocusSpy.mockClear();
+		controller.open('settings', { resolveReturnFocusEl: resolveFocus });
+		controller.close({ immediate: true, restoreFocus: false });
+		expect(resolveFocus).not.toHaveBeenCalled();
+		expect(chatFocusSpy).not.toHaveBeenCalled();
 	});
 });
 

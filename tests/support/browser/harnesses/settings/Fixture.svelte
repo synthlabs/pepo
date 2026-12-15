@@ -15,6 +15,9 @@
 	{#if page.url.pathname === '/app'}
 		<HomeRoute />
 	{:else}
-		<div class="p-4" data-chat-fixture>Chat navigation fixture</div>
+		<div class="p-4" data-chat-fixture>
+			Chat navigation fixture
+			<input type="text" data-chat-input aria-label="Chat message" />
+		</div>
 	{/if}
 </Layout>
