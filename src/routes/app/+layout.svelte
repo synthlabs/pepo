@@ -4,8 +4,6 @@
 	import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
 	import AppSidebar from '$lib/components/app-sidebar.svelte';
-	import { isTauriMobile } from '$lib/tauri';
-	import { cn } from '$lib/utils';
 	import { page } from '$app/state';
 	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
 	import { goto } from '$app/navigation';
@@ -148,10 +146,7 @@
 		{:else}
 			<Sidebar.Trigger class="fixed top-2 left-2 z-20 md:hidden" />
 		{/if}
-		<div
-			class={cn('relative flex min-h-0 w-full grow overflow-hidden', isTauriMobile && 'mb-10')}
-			data-app-content-area
-		>
+		<div class="relative flex min-h-0 w-full grow overflow-hidden" data-app-content-area>
 			{#key activeRoom && chatRoomPath(activeRoom)}
 				{@render children?.()}
 			{/key}

@@ -6,9 +6,7 @@ use linkify::LinkFinder;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
-use super::ChatEngine;
-use super::ProviderId;
+use super::{ChatEngine, ProviderId};
 use crate::desktop_notifications::DesktopNotification;
 use crate::message::Fragment;
 use crate::types::{BadgeRef, ChannelMessage, ChannelStatus, NotificationSettings};
@@ -419,7 +417,6 @@ impl DesktopMention {
         show(notification)
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn show(&self, app: &tauri::AppHandle, engine: &Arc<ChatEngine>) {
         use tauri::Manager;
 
@@ -458,7 +455,6 @@ impl DesktopWentLive {
         show(notification)
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn show(&self, app: &tauri::AppHandle, engine: &Arc<ChatEngine>) {
         let _: Result<(), std::convert::Infallible> = self.deliver(|notification| {
             crate::desktop_notifications::send_desktop_notification(

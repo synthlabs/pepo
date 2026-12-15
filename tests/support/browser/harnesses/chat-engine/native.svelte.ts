@@ -11,7 +11,6 @@ export const goto = async (value: string) => {
 		? { provider: 'twitch', id: value.split('/').at(-1)! }
 		: {};
 };
-export const isTauriMobile = false;
 export class Channel {
 	onmessage: (message: any) => void;
 	constructor(callback: (message: any) => void) {

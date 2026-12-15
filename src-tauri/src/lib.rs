@@ -800,8 +800,7 @@ async fn logout(app_handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
     #[cfg(target_os = "linux")]
     let nvidia_wayland_workaround_applied = platform::apply_nvidia_wayland_workaround();
 
@@ -857,7 +856,6 @@ pub fn run() {
         repo_root().join("internal/frontend/bindings.ts"),
     );
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             info!("{}, {argv:?}, {cwd}", app.package_info().name);
@@ -890,18 +888,15 @@ pub fn run() {
                 info!("NVIDIA on Wayland detected; disabled EGL explicit sync");
             }
 
-            #[cfg(desktop)]
-            {
-                let force_update = has_force_update_flag(std::env::args_os());
-                let mut updater_builder = tauri_plugin_updater::Builder::new();
-                if force_update {
-                    info!(
-                        "Force-update flag enabled; latest release will always be treated as an update"
-                    );
-                    updater_builder = updater_builder.default_version_comparator(|_, _| true);
-                }
-                app.handle().plugin(updater_builder.build()).unwrap();
+            let force_update = has_force_update_flag(std::env::args_os());
+            let mut updater_builder = tauri_plugin_updater::Builder::new();
+            if force_update {
+                info!(
+                    "Force-update flag enabled; latest release will always be treated as an update"
+                );
+                updater_builder = updater_builder.default_version_comparator(|_, _| true);
             }
+            app.handle().plugin(updater_builder.build()).unwrap();
 
             // This is also required if you want to use events
             public_handlers.mount_events(app);
@@ -1017,7 +1012,7 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(make_context())
         .expect("error while running tauri application");
 }
 

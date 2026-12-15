@@ -51,7 +51,6 @@ window.addEventListener('popstate', () => {
 	page.params = location.pathname.includes('/chat/') ? { provider: 'twitch', id: 'maya' } : {};
 });
 
-export const isTauriMobile = false;
 const pendingReleases: (() => void)[] = [];
 export const native: any = (window.settingsNative = {
 	delay: 0,

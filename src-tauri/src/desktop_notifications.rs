@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -208,7 +209,6 @@ async fn permission(_request: bool) -> Result<DesktopNotificationStatus, String>
     Ok(DesktopNotificationStatus::available())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn default_plugin_sound() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -242,48 +242,40 @@ impl Submission {
 }
 
 fn submit(
-    _app: &AppHandle,
-    _notification: &DesktopNotification,
+    app: &AppHandle,
+    notification: &DesktopNotification,
     _status: DesktopNotificationStatus,
-    _play_sound: bool,
+    play_sound: bool,
 ) -> Result<Submission, String> {
     #[cfg(target_os = "macos")]
     if macos::available() {
         return Ok(Submission {
             native_result: Some(macos::send(
-                &_notification.title,
-                &_notification.body,
+                &notification.title,
+                &notification.body,
                 _status.permission == DesktopNotificationPermission::Available,
-                _play_sound,
+                play_sound,
             )),
         });
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        use tauri_plugin_notification::NotificationExt;
-
-        let mut builder = _app
-            .notification()
-            .builder()
-            .title(&_notification.title)
-            .body(&_notification.body);
-        if _play_sound {
-            builder = builder.sound(default_plugin_sound());
-        }
-        builder
-            .show()
-            .map_err(|_| "Could not submit the notification.".to_owned())?;
-        Ok(Submission {
-            #[cfg(target_os = "macos")]
-            native_result: None,
-        })
+    let mut builder = app
+        .notification()
+        .builder()
+        .title(&notification.title)
+        .body(&notification.body);
+    if play_sound {
+        builder = builder.sound(default_plugin_sound());
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    Err("Desktop notifications are unavailable.".into())
+    builder
+        .show()
+        .map_err(|_| "Could not submit the notification.".to_owned())?;
+    Ok(Submission {
+        #[cfg(target_os = "macos")]
+        native_result: None,
+    })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn send_desktop_notification(
     app: &AppHandle,
     engine: std::sync::Weak<crate::chat::ChatEngine>,
@@ -378,7 +370,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn default_plugin_sound_matches_platform_spec() {
         #[cfg(target_os = "windows")]

@@ -14,7 +14,7 @@ describe('chat layout containment', () => {
 		expect(appLayout).toContain(
 			'class="flex h-full min-h-0 w-full max-w-full min-w-0 flex-col flex-nowrap overflow-hidden outline-hidden"'
 		);
-		expect(appLayout).toContain("cn('relative flex min-h-0 w-full grow overflow-hidden'");
+		expect(appLayout).toContain('class="relative flex min-h-0 w-full grow overflow-hidden"');
 	});
 
 	test('keeps the feed shrinkable and the composer surfaces fixed', () => {

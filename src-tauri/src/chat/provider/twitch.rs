@@ -271,15 +271,10 @@ async fn start_twitch_session(
                     }
                     eventsub::EventSubMessage::Chat(event) => {
                         let outcome = ingress.submit(event);
-                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if let IngestOutcome::Accepted(Some(alert)) = outcome {
                             if chat_engine_ref.active() {
                                 alert.show(&app_ref, &chat_engine_ref);
                             }
-                        }
-                        #[cfg(any(target_os = "android", target_os = "ios"))]
-                        if let IngestOutcome::Accepted(alert) = outcome {
-                            drop(alert);
                         }
                     }
                 }

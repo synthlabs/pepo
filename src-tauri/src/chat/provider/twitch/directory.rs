@@ -783,14 +783,11 @@ async fn poll_channel_cache_with_token(
             });
             if let Some(channels) = published_channels.as_ref() {
                 let alerts = polling_engine.observe_went_live_poll(TWITCH, channels);
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 for alert in alerts {
                     if polling_engine.active() {
                         alert.show(app_handle, polling_engine);
                     }
                 }
-                #[cfg(any(target_os = "android", target_os = "ios"))]
-                drop(alerts);
             }
             polling_engine.wake();
             app_handle

@@ -9,7 +9,6 @@ export const goto = async (value: string) => {
 	page.url = new URL(value, location.origin);
 	page.params = value.includes('/chat/') ? { provider: 'twitch', id: 'maya' } : {};
 };
-export const isTauriMobile = false;
 export const native: any = (window.networkFixture = {
 	listeners: new Map(),
 	retries: [],
