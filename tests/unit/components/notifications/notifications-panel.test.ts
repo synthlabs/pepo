@@ -268,8 +268,8 @@ describe('NotificationsPanel', () => {
 		await flushUi();
 		const mentionsEmpty = host.querySelector<HTMLElement>('[data-notifications-empty="mentions"]')!;
 		expect(mentionsEmpty).not.toBeNull();
-		expect(mentionsEmpty.textContent).toContain('No mentions yet');
-		expect(mentionsEmpty.textContent).toContain('Messages with your username in them.');
+		expect(mentionsEmpty.textContent?.trim()).toBe('No mentions yet');
+		expect(mentionsEmpty.querySelectorAll('p')).toHaveLength(1);
 		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 
 		host.querySelector<HTMLButtonElement>('[data-notifications-filter="go_live"]')!.click();
@@ -278,7 +278,7 @@ describe('NotificationsPanel', () => {
 			'[data-notifications-empty="go_live"]'
 		)!;
 		expect(unconfiguredEmpty).not.toBeNull();
-		expect(unconfiguredEmpty.textContent).toContain("Live alerts aren't set up");
+		expect(unconfiguredEmpty.textContent).toContain("Live alerts aren't enabled");
 		expect(unconfiguredEmpty.textContent).toContain(
 			'Turn them on and pick which channels to alert on.'
 		);
@@ -297,8 +297,8 @@ describe('NotificationsPanel', () => {
 		const configuredEmpty = host.querySelector<HTMLElement>(
 			'[data-notifications-empty="go_live"]'
 		)!;
-		expect(configuredEmpty.textContent).toContain('No live alerts yet');
-		expect(configuredEmpty.textContent).toContain('Updates when a configured channel goes live.');
+		expect(configuredEmpty.textContent?.trim()).toBe('No live alerts yet');
+		expect(configuredEmpty.querySelectorAll('p')).toHaveLength(1);
 		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 		expect(cleared).toBe(0);
 	});

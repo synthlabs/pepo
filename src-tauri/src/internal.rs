@@ -1,6 +1,8 @@
+pub use pepo_internal::InternalBuildInfo;
+
 #[cfg(internal_enabled)]
 mod local {
-    pub use pepo_internal::{apply_plugins, detect_language, setup, InternalBuildInfo};
+    pub use pepo_internal::{apply_plugins, detect_language, setup};
 
     #[cfg(debug_assertions)]
     pub use pepo_internal::specta_builder;
@@ -8,12 +10,7 @@ mod local {
 
 #[cfg(not(internal_enabled))]
 mod local {
-    #[allow(dead_code)]
-    pub struct InternalBuildInfo {
-        pub app_version: String,
-        pub app_commit: String,
-        pub build_time: String,
-    }
+    use super::InternalBuildInfo;
 
     pub fn apply_plugins<R: tauri::Runtime>(
         builder: tauri::Builder<R>,
@@ -36,7 +33,7 @@ mod local {
     }
 }
 
-pub use local::{apply_plugins, setup, InternalBuildInfo};
+pub use local::{apply_plugins, setup};
 
 #[cfg(all(debug_assertions, internal_enabled))]
 pub use local::specta_builder;

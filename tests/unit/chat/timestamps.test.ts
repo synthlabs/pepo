@@ -81,6 +81,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'format_chat_timestamps') {
 			return native.formatTimestamps(args.locale!, args.style!, args.timestamps!);
 		}
+		if (command === 'set_live_chat_visibility') {
+			return null;
+		}
 		const result = await native.mock.invoke(
 			command,
 			args as Parameters<typeof native.mock.invoke>[1]

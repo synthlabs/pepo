@@ -9,3 +9,6 @@ exclude = [
 members = [
     "src-tauri",
 ]
+
+[profile.dev.package.backtrace]
+opt-level = 3

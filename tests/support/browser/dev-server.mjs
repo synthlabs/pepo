@@ -11,11 +11,15 @@ import { createServer as createViteServer } from 'vite';
 const { values } = parseArgs({
 	options: {
 		host: { type: 'string', default: '127.0.0.1' },
-		port: { type: 'string', default: '0' }
+		port: { type: 'string', default: '0' },
+		'cache-dir': { type: 'string' }
 	}
 });
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
+const cacheRoot = values['cache-dir']
+	? path.resolve(values['cache-dir'])
+	: path.join(root, 'target/test-results/vite-cache');
 const supportDir = path.join(root, 'tests/support/browser');
 const harnessesDir = path.join(supportDir, 'harnesses');
 const internalNoop = path.join(supportDir, 'internal-noop.ts');
@@ -193,7 +197,55 @@ const HARNESSES = new Set([
 ]);
 
 const viteServers = new Map();
-const allowDirs = [root, realpathSync(path.join(root, 'node_modules'))];
+const allowDirs = [...new Set([root, realpathSync(path.join(root, 'node_modules')), cacheRoot])];
+
+async function settleDepsOptimizer(clientEnv) {
+	const optimizer = clientEnv.depsOptimizer;
+	if (!optimizer) return false;
+	let optimized = false;
+	for (let pass = 0; pass < 10; pass++) {
+		if (optimizer.scanProcessing) {
+			await optimizer.scanProcessing;
+		}
+		const discovered = Object.values(optimizer.metadata.discovered);
+		if (discovered.length === 0) {
+			return optimized;
+		}
+		optimized = true;
+		const processing = discovered.map((dep) => dep.processing).filter(Boolean);
+		if (processing.length === 0) {
+			return optimized;
+		}
+		await Promise.all(processing);
+		// Let runOptimizer() finish moduleGraph.invalidateAll() after commitProcessing() resolves.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+	throw new Error('Vite dependency optimizer did not settle');
+}
+
+async function drainPendingRequests(clientEnv) {
+	while (clientEnv._pendingRequests?.size > 0) {
+		await Promise.allSettled(
+			[...clientEnv._pendingRequests.values()].map((pending) => pending.request)
+		);
+	}
+}
+
+async function warmHarness(vite) {
+	const clientEnv = vite.environments.client;
+	await clientEnv.warmupRequest('/main.ts');
+	await clientEnv.waitForRequestsIdle();
+	await drainPendingRequests(clientEnv);
+	let reoptimized = await settleDepsOptimizer(clientEnv);
+	for (let pass = 0; reoptimized && pass < 5; pass++) {
+		await clientEnv.warmupRequest('/main.ts');
+		await drainPendingRequests(clientEnv);
+		reoptimized = await settleDepsOptimizer(clientEnv);
+	}
+	if (reoptimized) {
+		throw new Error('Vite harness warmup did not converge');
+	}
+}
 
 async function getVite(name) {
 	if (!HARNESSES.has(name)) throw new Error(`Unknown harness: ${name}`);
@@ -206,7 +258,7 @@ async function getVite(name) {
 				root: dir,
 				base: `/__harness/${name}/`,
 				publicDir: false,
-				cacheDir: path.join(root, 'target/test-results/vite-cache', name),
+				cacheDir: path.join(cacheRoot, name),
 				logLevel: 'warn',
 				plugins: [svelte({ configFile: false, preprocess: vitePreprocess() }), tailwindcss()],
 				optimizeDeps: {
@@ -233,8 +285,7 @@ async function getVite(name) {
 					fs: { allow: allowDirs }
 				}
 			});
-			await vite.warmupRequest('/main.ts');
-			await vite.waitForRequestsIdle();
+			await warmHarness(vite);
 			return vite;
 		})().catch((error) => {
 			viteServers.delete(name);

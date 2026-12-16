@@ -116,12 +116,6 @@ edition = "2021"
 name = "pepo"
 version = "0.2.37"
 
-[profile]
-[profile.dev]
-[profile.dev.package]
-[profile.dev.package.backtrace]
-opt-level = 3
-
 [target]
 [target."cfg(target_os = \"macos\")"]
 [target."cfg(target_os = \"macos\")".dependencies]

@@ -201,11 +201,8 @@
 						</p>
 					{:else if filter === 'mentions'}
 						<p class="text-sm font-medium">No mentions yet</p>
-						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
-							Messages with your username in them.
-						</p>
 					{:else if goLiveUnconfigured}
-						<p class="text-sm font-medium">Live alerts aren't set up</p>
+						<p class="text-sm font-medium">Live alerts aren't enabled</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
 							Turn them on and pick which channels to alert on.
 						</p>
@@ -221,9 +218,6 @@
 						</Button>
 					{:else}
 						<p class="text-sm font-medium">No live alerts yet</p>
-						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
-							Updates when a configured channel goes live.
-						</p>
 					{/if}
 				</div>
 			{/if}
