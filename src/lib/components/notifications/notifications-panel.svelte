@@ -23,10 +23,12 @@
 
 	interface Props {
 		closing?: boolean;
+		initialFilter?: NotificationFilter;
 		notificationsState?: SessionNotificationsState;
 		users?: UsersStore;
+		onfilterchange?: (filter: NotificationFilter) => void;
 		onopenchannel: (provider: string, channelLogin: string) => void;
-		onopensettings: () => void;
+		onopensettings: (returnFocusSelector?: string) => void;
 		onactivateuser?: (provider: string, target: UsernameActivation) => void;
 		onmarkread?: (upToSequence: number) => void;
 		onclear?: () => void;
@@ -34,8 +36,10 @@
 
 	let {
 		closing = false,
+		initialFilter = 'all',
 		notificationsState,
 		users = usersStore,
+		onfilterchange,
 		onopenchannel,
 		onopensettings,
 		onactivateuser = (provider, target) => void openUserCard(provider, target),
@@ -51,7 +55,7 @@
 	const openedReadWatermark = untrack(() => activeState.last_read_sequence);
 	const openedSeenSequences = untrack(() => [...(activeState.seen_sequences ?? [])]);
 	let seenUpTo = $state(untrack(() => activeState.latest_sequence));
-	let filter = $state<NotificationFilter>('all');
+	let filter = $state<NotificationFilter>(untrack(() => initialFilter));
 	let flushedRead = false;
 	let seenSequences = $derived(
 		new Set([...openedSeenSequences, ...(activeState.seen_sequences ?? [])])
@@ -118,7 +122,10 @@
 							!selected && 'text-muted-foreground hover:text-foreground'
 						]}
 						data-notifications-filter={tab.id}
-						onclick={() => (filter = tab.id)}
+						onclick={() => {
+							filter = tab.id;
+							onfilterchange?.(tab.id);
+						}}
 					>
 						<span>{tab.label}</span>
 						{#if tabCount > 0}
@@ -209,7 +216,7 @@
 							size="sm"
 							class="mt-4 h-8 text-xs"
 							data-notifications-empty-settings
-							onclick={() => onopensettings()}
+							onclick={() => onopensettings('[data-notifications-empty-settings]')}
 						>
 							Settings
 						</Button>

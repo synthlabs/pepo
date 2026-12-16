@@ -2,12 +2,24 @@
 export const params = new URLSearchParams(location.search);
 export const page = $state({
 	url: new URL('/app/chat/twitch/maya', location.origin),
-	params: { provider: 'twitch', id: 'maya' } as Record<string, string>
+	params: { provider: 'twitch', id: 'maya' } as Record<string, string>,
+	state: {} as App.PageState
 });
 export const resolve = (value: string) => value;
+export const pushState = (url: string | URL, state: App.PageState) => {
+	const target = url ? String(url) : location.pathname + location.search + location.hash;
+	history.pushState({ 'sveltekit:states': state }, '', target);
+	page.state = state;
+};
+export const replaceState = (url: string | URL, state: App.PageState) => {
+	const target = url ? String(url) : location.pathname + location.search + location.hash;
+	history.replaceState({ 'sveltekit:states': state }, '', target);
+	page.state = state;
+};
 export const goto = async (value: string) => {
 	page.url = new URL(value, location.origin);
 	page.params = value.includes('/chat/') ? { provider: 'twitch', id: 'maya' } : {};
+	page.state = {};
 };
 export const native: any = (window.networkFixture = {
 	listeners: new Map(),

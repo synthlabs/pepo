@@ -59,11 +59,35 @@
 		})
 	);
 
+	function isUnmodifiedPrimaryClick(event: MouseEvent): boolean {
+		return (
+			!event.defaultPrevented &&
+			event.button === 0 &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.shiftKey &&
+			!event.altKey
+		);
+	}
+
 	function joinChannel(login: string) {
 		const normalized = normalizeChannelLogin(login);
 		if (!normalized) return;
+		const targetPath = resolve(
+			chatRoomPath({ provider: DEFAULT_CHAT_PROVIDER, login: normalized })
+		);
+		const sameRoute = page.url.pathname === targetPath;
+		if (contentOverlay?.hasActiveHistory) {
+			contentOverlay.navigateAfterDismiss(
+				() => {
+					void goto(targetPath);
+				},
+				{ sameRoute }
+			);
+			return;
+		}
 		contentOverlay?.close({ restoreFocus: false });
-		void goto(resolve(chatRoomPath({ provider: DEFAULT_CHAT_PROVIDER, login: normalized })));
+		void goto(targetPath);
 	}
 
 	let accounts = $derived(
@@ -84,7 +108,16 @@
 		contentOverlay?.close({ immediate: true, restoreFocus: false });
 		let result = await commands.logout();
 		if (result.status == 'ok') {
-			goto(resolve('/'));
+			if (contentOverlay) {
+				contentOverlay.navigateAfterDismiss(
+					() => {
+						void goto(resolve('/'));
+					},
+					{ immediate: true }
+				);
+			} else {
+				goto(resolve('/'));
+			}
 		} else {
 			Logger.error('logout failed', result.error);
 		}
@@ -167,7 +200,21 @@
 					href={resolve(chatRoomPath(channel))}
 					aria-current={isActive ? 'page' : undefined}
 					{...mergeProps(props, {
-						onclick: () => contentOverlay?.close({ restoreFocus: false })
+						onclick: (event: MouseEvent) => {
+							if (!isUnmodifiedPrimaryClick(event)) return;
+							if (contentOverlay?.hasActiveHistory) {
+								event.preventDefault();
+								const targetPath = resolve(chatRoomPath(channel));
+								contentOverlay.navigateAfterDismiss(
+									() => {
+										void goto(targetPath);
+									},
+									{ sameRoute: isActive }
+								);
+								return;
+							}
+							contentOverlay?.close({ restoreFocus: false });
+						}
 					})}
 				>
 					<div class="relative">

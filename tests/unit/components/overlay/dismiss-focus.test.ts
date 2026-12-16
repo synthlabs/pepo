@@ -290,4 +290,52 @@ describe('NavUser dismiss focus behavior', () => {
 		contentOverlay.finishClose();
 		expect(document.activeElement).not.toBe(chatInput);
 	});
+
+	it('unwinds Settings and Notifications back to the account menu with item focus, then dismisses menu on Back', async () => {
+		const { contentOverlay } = await mountFixture(true);
+		const chatInput = document.querySelector<HTMLInputElement>('[data-chat-input]')!;
+
+		// Direct Account menu -> Back closes menu and focuses chat input.
+		await openAccountMenu();
+		expect(contentOverlay.trail).toHaveLength(1);
+		expect(contentOverlay.stepBack()).toBe(false);
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).toBeNull();
+		expect(document.activeElement).toBe(chatInput);
+
+		// Account menu -> Settings -> Back returns to menu focusing Settings item.
+		await openAccountMenu();
+		document.querySelector<HTMLElement>('[data-account-menu-settings]')!.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('settings');
+		expect(contentOverlay.backLabel).toBe('Back to account menu');
+
+		expect(contentOverlay.stepBack()).toBe(true);
+		contentOverlay.finishClose();
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).not.toBeNull();
+		expect(document.activeElement?.hasAttribute('data-account-menu-settings')).toBe(true);
+
+		// Next Back dismisses account menu and focuses chat input.
+		expect(contentOverlay.stepBack()).toBe(false);
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).toBeNull();
+		expect(document.activeElement).toBe(chatInput);
+
+		// Account menu -> Notifications -> Back returns to menu focusing Notifications item.
+		await openAccountMenu();
+		document.querySelector<HTMLElement>('[data-account-menu-notifications]')!.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('notifications');
+
+		expect(contentOverlay.stepBack()).toBe(true);
+		contentOverlay.finishClose();
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).not.toBeNull();
+		expect(document.activeElement?.hasAttribute('data-account-menu-notifications')).toBe(true);
+
+		expect(contentOverlay.stepBack()).toBe(false);
+		await flushUi();
+		expect(document.activeElement).toBe(chatInput);
+	});
 });

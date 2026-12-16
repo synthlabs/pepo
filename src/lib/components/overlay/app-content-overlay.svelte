@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import Settings from '@lucide/svelte/icons/settings';
 	import NetworkStatusIcon from '$lib/components/network-status-icon.svelte';
 	import NotificationsPanel from '$lib/components/notifications/notifications-panel.svelte';
@@ -28,17 +29,26 @@
 	let size = $derived<'full' | 'compact'>(isNotifications ? 'compact' : 'full');
 	let scrim = $derived<'dimmed' | 'transparent'>(isNotifications ? 'transparent' : 'dimmed');
 
-	function openNotificationSettings() {
+	function openNotificationSettings(returnFocusSelector = '[data-notifications-settings]') {
 		const sourceRect = overlayRef?.captureCardRect() ?? null;
 		controller.open('settings', {
 			sourceRect,
-			settingsCategory: 'notifications'
+			settingsCategory: 'notifications',
+			preserveTrail: true,
+			backLabel: 'Back to Settings',
+			predecessorReturnFocusSelector: returnFocusSelector
 		});
 	}
 
 	function openChannel(provider: string, channelLogin: string) {
-		controller.close({ restoreFocus: false });
-		void goto(resolve(chatRoomPath({ provider, login: channelLogin })));
+		const targetPath = resolve(chatRoomPath({ provider, login: channelLogin }));
+		const sameRoute = page.url.pathname === targetPath;
+		controller.navigateAfterDismiss(
+			() => {
+				void goto(targetPath);
+			},
+			{ sameRoute }
+		);
 	}
 </script>
 
@@ -54,7 +64,9 @@
 		{#if isNotifications}
 			<Tooltip.Provider delayDuration={0}>
 				<Tooltip.Root>
-					<Tooltip.Trigger onclick={openNotificationSettings}>
+					<Tooltip.Trigger
+						onclick={() => openNotificationSettings('[data-notifications-settings]')}
+					>
 						{#snippet child({ props })}
 							<Button
 								{...props}
@@ -75,12 +87,18 @@
 	{/snippet}
 
 	{#if isSettings}
-		<SettingsPage initialCategory={controller.settingsCategory ?? undefined} />
+		<SettingsPage
+			overlayController={controller}
+			initialCategory={controller.settingsCategory ?? undefined}
+		/>
 	{:else if isNotifications}
 		<NotificationsPanel
 			closing={controller.phase === 'closing'}
+			initialFilter={controller.notificationsFilter ?? 'all'}
+			onfilterchange={(filter) => controller.updateNotificationsFilter(filter)}
 			onopenchannel={openChannel}
-			onopensettings={openNotificationSettings}
+			onopensettings={(selector) =>
+				openNotificationSettings(selector ?? '[data-notifications-empty-settings]')}
 		/>
 	{/if}
 </ContentOverlay>

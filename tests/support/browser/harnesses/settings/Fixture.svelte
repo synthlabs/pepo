@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Layout from '../../../../../src/routes/app/+layout.svelte';
 	import HomeRoute from '../../../../../src/routes/app/+page.svelte';
+	import OverlayProbe from './OverlayProbe.svelte';
 	import { page } from './native.svelte';
 	import { applyReduceMotionPreference } from '$lib/motion.svelte';
 	import { applyThemePreference } from '$lib/settings';
@@ -12,6 +13,7 @@
 </script>
 
 <Layout>
+	<OverlayProbe />
 	{#if page.url.pathname === '/app'}
 		<HomeRoute />
 	{:else}

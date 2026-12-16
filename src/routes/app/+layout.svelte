@@ -6,7 +6,7 @@
 	import AppSidebar from '$lib/components/app-sidebar.svelte';
 	import { page } from '$app/state';
 	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
-	import { goto } from '$app/navigation';
+	import { goto, pushState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { hasUsableAuth } from '$lib/auth';
 	import { prefersReducedMotion } from '$lib/motion.svelte';
@@ -25,6 +25,7 @@
 		ContentOverlayController,
 		type AppOverlayPanel
 	} from '$lib/overlay/content-overlay.svelte';
+	import { createOverlayHistoryBridge } from '$lib/overlay/history';
 	import NetworkStatus from '$lib/components/network-status.svelte';
 	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
 	import { InternalRoot } from '$internal';
@@ -67,8 +68,20 @@
 		const pathname = page.url.pathname;
 		if (pathname !== previousPathname) {
 			previousPathname = pathname;
-			untrack(() => contentOverlay.close({ restoreFocus: false }));
+			untrack(() => contentOverlay.handleRouteChange());
 		}
+	});
+
+	onMount(() => {
+		const overlayHistory = createOverlayHistoryBridge({
+			pushState,
+			onBack: () => contentOverlay.stepBack()
+		});
+		contentOverlay.attachHistory(overlayHistory);
+		return () => {
+			contentOverlay.detachHistory(overlayHistory);
+			overlayHistory.dispose();
+		};
 	});
 
 	onMount(() => {

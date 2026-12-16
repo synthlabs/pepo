@@ -14,6 +14,13 @@ const native = vi.hoisted(() => ({
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/state', () => ({
+	page: {
+		url: new URL('http://localhost/app'),
+		params: {},
+		state: {}
+	}
+}));
 vi.mock('@tauri-apps/api/core', () => ({
 	Channel: MockChannel,
 	invoke: async (
@@ -182,6 +189,117 @@ describe('ContentOverlayController', () => {
 		controller.close({ immediate: true, restoreFocus: false });
 		expect(resolveFocus).not.toHaveBeenCalled();
 		expect(chatFocusSpy).not.toHaveBeenCalled();
+	});
+
+	it('unwinds only the path taken across external menu, nested panels, subviews, and rapid Back', () => {
+		const chatInput = document.createElement('input');
+		document.body.append(chatInput);
+		const chatFocusSpy = vi.spyOn(chatInput, 'focus');
+
+		const reopenMenu = vi.fn();
+		const dismissMenu = vi.fn();
+		const leaveAdvanced = vi.fn();
+		const controller = new ContentOverlayController<'settings' | 'notifications'>();
+
+		// 1) Full nested path: Menu -> Notifications -> Settings -> Advanced translation.
+		controller.openExternal({
+			id: 'account-menu',
+			backLabel: 'Back to account menu',
+			reopen: reopenMenu,
+			dismiss: dismissMenu
+		});
+		expect(controller.canGoBack).toBe(false);
+
+		controller.open('notifications', {
+			preserveTrail: true,
+			predecessorFocusTarget: 'notifications',
+			resolveReturnFocusEl: () => chatInput
+		});
+		controller.markOpen();
+		expect(controller.canGoBack).toBe(true);
+		expect(controller.backLabel).toBe('Back to account menu');
+
+		controller.updateNotificationsFilter('went_live');
+		controller.open('settings', {
+			preserveTrail: true,
+			settingsCategory: 'notifications',
+			predecessorReturnFocusSelector: '[data-notifications-empty-settings]'
+		});
+		controller.markOpen();
+		expect(controller.canGoBack).toBe(true);
+		expect(controller.backLabel).toBe('Back to Notifications');
+
+		controller.pushSubview({
+			id: 'translation-advanced',
+			panel: 'settings',
+			backLabel: 'Back to Translation',
+			onBack: leaveAdvanced
+		});
+		expect(controller.backLabel).toBe('Back to Translation');
+
+		// Step 1: Advanced translation -> Settings.
+		expect(controller.stepBack()).toBe(true);
+		expect(leaveAdvanced).toHaveBeenCalledOnce();
+		expect(controller.panel).toBe('settings');
+		expect(controller.backLabel).toBe('Back to Notifications');
+
+		// Step 2: Settings -> Notifications (restores filter and pending focus selector).
+		expect(controller.stepBack()).toBe(true);
+		expect(controller.panel).toBe('notifications');
+		expect(controller.phase).toBe('opening');
+		expect(controller.notificationsFilter).toBe('went_live');
+		expect(controller.consumePendingOpenFocusSelector()).toBe(
+			'[data-notifications-empty-settings]'
+		);
+		expect(controller.backLabel).toBe('Back to account menu');
+		controller.markOpen();
+
+		// Step 3: Notifications -> Account menu (deferred until finishClose).
+		expect(controller.stepBack()).toBe(true);
+		expect(controller.phase).toBe('closing');
+		expect(reopenMenu).not.toHaveBeenCalled();
+		controller.finishClose();
+		expect(reopenMenu).toHaveBeenCalledWith({ focusTarget: 'notifications' });
+		expect(chatFocusSpy).not.toHaveBeenCalled();
+
+		// Step 4: Account menu -> underlying view.
+		expect(controller.stepBack()).toBe(false);
+		expect(dismissMenu).toHaveBeenCalledWith({ restoreFocus: true });
+		expect(controller.trail).toHaveLength(0);
+
+		// 2) Rapid Back mid-closing skips reopening the menu and dismisses straight to chat input.
+		reopenMenu.mockClear();
+		chatFocusSpy.mockClear();
+		controller.openExternal({
+			id: 'account-menu',
+			backLabel: 'Back to account menu',
+			reopen: reopenMenu,
+			dismiss: dismissMenu
+		});
+		controller.open('settings', {
+			preserveTrail: true,
+			predecessorFocusTarget: 'settings',
+			resolveReturnFocusEl: () => chatInput
+		});
+		controller.markOpen();
+		expect(controller.stepBack()).toBe(true);
+		expect(controller.phase).toBe('closing');
+		expect(controller.stepBack()).toBe(false);
+		expect(controller.phase).toBe('closed');
+		expect(reopenMenu).not.toHaveBeenCalled();
+		expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+		// 3) Panel opened without a predecessor dismisses directly without calling menu reopen.
+		reopenMenu.mockClear();
+		chatFocusSpy.mockClear();
+		controller.open('settings', { resolveReturnFocusEl: () => chatInput });
+		controller.markOpen();
+		expect(controller.canGoBack).toBe(false);
+		expect(controller.backLabel).toBeNull();
+		expect(controller.stepBack()).toBe(false);
+		controller.finishClose();
+		expect(reopenMenu).not.toHaveBeenCalled();
+		expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
 	});
 });
 
@@ -738,5 +856,70 @@ describe('AppContentOverlay', () => {
 			HTMLElement.prototype.animate = origProtoAnimate;
 			HTMLElement.prototype.getBoundingClientRect = origProtoRect;
 		}
+	});
+
+	it('hides header Back without a predecessor, preserves Notifications tab and focuses triggering control or heading fallback on return', async () => {
+		const container = document.createElement('div');
+		document.body.append(container);
+
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(AppContentOverlay, { target: container, props: { controller } });
+		await flushUi();
+
+		// Direct Notifications open without predecessor hides the header Back button.
+		controller.open('notifications');
+		await flushUi();
+		expect(document.querySelector('[data-overlay-back]')).toBeNull();
+
+		// Switch to Went live tab -> click empty-state Settings CTA.
+		document.querySelector<HTMLButtonElement>('[data-notifications-filter="went_live"]')!.click();
+		await flushUi();
+		document.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
+		await flushUi();
+
+		expect(controller.panel).toBe('settings');
+		const backBtn = document.querySelector<HTMLButtonElement>('[data-overlay-back]');
+		expect(backBtn).not.toBeNull();
+		expect(backBtn?.getAttribute('aria-label')).toBe('Back to Notifications');
+
+		// Clicking header Back returns to Notifications on Went live tab and focuses the empty-state CTA.
+		backBtn!.click();
+		await flushUi();
+		expect(controller.panel).toBe('notifications');
+		expect(document.querySelector('[data-overlay-back]')).toBeNull();
+		expect(
+			document
+				.querySelector('[data-notifications-filter="went_live"]')
+				?.getAttribute('aria-selected')
+		).toBe('true');
+		expect(document.activeElement?.hasAttribute('data-notifications-empty-settings')).toBe(true);
+
+		// Open Settings via empty-state CTA again, enable went-live alerts + channel so CTA disappears,
+		// then click Back and verify focus falls back to the overlay heading.
+		document.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
+		await flushUi();
+		const configured = structuredClone(DEFAULT_APP_SETTINGS);
+		configured.notifications.went_live_enabled = true;
+		configured.notifications.went_live_channels = [{ provider: 'twitch', login: 'maya' }];
+		native.emit(configured);
+		await flushUi();
+
+		document.querySelector<HTMLButtonElement>('[data-overlay-back]')!.click();
+		await flushUi();
+		expect(controller.panel).toBe('notifications');
+		expect(document.querySelector('[data-notifications-empty-settings]')).toBeNull();
+		expect(document.activeElement?.id).toBe('content-overlay-title');
+
+		// Clicking header Settings shortcut then Back restores focus to the header Settings button.
+		document.querySelector<HTMLButtonElement>('[data-notifications-settings]')!.click();
+		await flushUi();
+		document.querySelector<HTMLButtonElement>('[data-overlay-back]')!.click();
+		await flushUi();
+		expect(document.activeElement?.hasAttribute('data-notifications-settings')).toBe(true);
+
+		// One more Back dismisses directly because there was no account menu predecessor.
+		controller.stepBack();
+		await flushUi();
+		expect(document.querySelector('[data-content-overlay]')).toBeNull();
 	});
 });

@@ -1,5 +1,6 @@
 <script lang="ts" generics="T extends string = string">
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import X from '@lucide/svelte/icons/x';
 	import { Button } from '$lib/components/ui/button';
 	import * as Tooltip from '$lib/components/ui/tooltip';
@@ -54,6 +55,29 @@
 	function focusHeading() {
 		titleEl?.focus({ preventScroll: true });
 	}
+
+	function isFocusableAvailable(element: HTMLElement): boolean {
+		if (
+			!element.isConnected ||
+			element.hasAttribute('hidden') ||
+			element.hasAttribute('disabled') ||
+			element.closest('[hidden], [inert]')
+		) {
+			return false;
+		}
+		if (typeof element.checkVisibility === 'function') {
+			return element.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true });
+		}
+		return true;
+	}
+
+	$effect(() => {
+		const activeController = controller;
+		activeController.registerCardRectCapturer(captureCardRect);
+		return () => {
+			activeController.registerCardRectCapturer(null);
+		};
+	});
 
 	function hasOpenHigherLayer(): boolean {
 		if (typeof document === 'undefined') return false;
@@ -174,14 +198,32 @@
 		}
 	});
 
+	let lastFocusedSequence = 0;
+
 	$effect(() => {
 		const isOpen = controller.phase === 'open';
 		const token = controller.focusToken;
+		const sequence = controller.openSequence;
 		const heading = titleEl;
 		void token;
 		if (!isOpen || !heading) return;
 		untrack(() => {
-			if (!cardEl?.contains(document.activeElement)) {
+			const isNewSequence = sequence !== lastFocusedSequence;
+			lastFocusedSequence = sequence;
+			const pendingSelector = controller.consumePendingOpenFocusSelector();
+			if (pendingSelector) {
+				const target = cardEl?.querySelector<HTMLElement>(pendingSelector);
+				if (target && isFocusableAvailable(target)) {
+					target.focus({ preventScroll: true });
+					return;
+				}
+				focusHeading();
+				return;
+			}
+			if (
+				!cardEl?.contains(document.activeElement) ||
+				(isNewSequence && document.activeElement?.hasAttribute('data-overlay-back'))
+			) {
 				focusHeading();
 			}
 		});
@@ -241,7 +283,31 @@
 						data-overlay-reveal-motion="header"
 						class="flex min-w-0 flex-1 items-center justify-between gap-2"
 					>
-						<div class="flex min-w-0 items-center">
+						<div class="flex min-w-0 items-center gap-1.5">
+							{#if controller.canGoBack && controller.backLabel}
+								<Tooltip.Provider delayDuration={0}>
+									<Tooltip.Root>
+										<Tooltip.Trigger onclick={() => controller.goBack()}>
+											{#snippet child({ props })}
+												<Button
+													{...props}
+													type="button"
+													variant="ghost"
+													size="icon"
+													class="-ml-2 size-8 shrink-0 [&_svg]:size-4"
+													aria-label={controller.backLabel}
+													data-overlay-back
+												>
+													<ArrowLeft aria-hidden="true" />
+												</Button>
+											{/snippet}
+										</Tooltip.Trigger>
+										<Tooltip.Content data-overlay-back-tooltip>
+											{controller.backLabel}
+										</Tooltip.Content>
+									</Tooltip.Root>
+								</Tooltip.Provider>
+							{/if}
 							<h1
 								bind:this={titleEl}
 								id="content-overlay-title"

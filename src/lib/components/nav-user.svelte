@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
+	import { getContext, tick, untrack } from 'svelte';
 	import { mergeProps } from 'bits-ui';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import NetworkTooltip from './network-tooltip.svelte';
@@ -67,6 +67,8 @@
 	let morphingToOverlay = $state(false);
 	let menuCloseAction: 'dismiss' | 'handoff' | 'external-focus' = 'dismiss';
 	let externalFocusTarget: HTMLElement | null = null;
+	let pendingReturnFocusItem: AppOverlayPanel | null = null;
+	let openedSheetForBackReturn = false;
 	let triggerEl = $state<HTMLButtonElement | null>(null);
 	let menuContentEl = $state<HTMLElement | null>(null);
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
@@ -91,11 +93,67 @@
 		});
 	}
 
+	function dismissAccountMenu(options: { restoreFocus?: boolean } = {}) {
+		menuCloseAction = options.restoreFocus === false ? 'handoff' : 'dismiss';
+		accountMenuOpen = false;
+		if (openedSheetForBackReturn && sidebar.isMobile) {
+			openedSheetForBackReturn = false;
+			sidebar.setOpenMobile(false);
+		}
+	}
+
+	function registerAccountMenuEntry() {
+		if (!contentOverlay) return;
+		const overlay = contentOverlay;
+		overlay.openExternal({
+			id: 'account-menu',
+			backLabel: 'Back to account menu',
+			reopen: ({ focusTarget }) => {
+				const shouldOpenSheet = sidebar.isMobile && !sidebar.openMobile;
+				if (shouldOpenSheet) {
+					sidebar.setOpenMobile(true);
+				}
+				overlay.requestExternalRestore('account-menu', focusTarget, {
+					openedMobileSheet: shouldOpenSheet
+				});
+			},
+			dismiss: (options) => dismissAccountMenu(options)
+		});
+	}
+
+	$effect(() => {
+		const pending = contentOverlay?.pendingExternalRestore;
+		if (!pending || pending.id !== 'account-menu') return;
+		untrack(() => {
+			const consumed = contentOverlay?.consumeExternalRestore('account-menu');
+			if (!consumed) return;
+			openedSheetForBackReturn = consumed.openedMobileSheet;
+			pendingReturnFocusItem =
+				consumed.focusTarget === 'settings' || consumed.focusTarget === 'notifications'
+					? consumed.focusTarget
+					: null;
+			morphingToOverlay = false;
+			menuCloseAction = 'dismiss';
+			externalFocusTarget = null;
+			void (async () => {
+				await tick();
+				if (sidebar.isMobile) {
+					await new Promise<void>((resolveFrame) => requestAnimationFrame(() => resolveFrame()));
+				}
+				const top = contentOverlay?.trail.at(-1);
+				if (!top || top.kind !== 'external' || top.id !== 'account-menu') return;
+				registerAccountMenuEntry();
+				accountMenuOpen = true;
+			})();
+		});
+	});
+
 	function openOverlayPanel(panel: AppOverlayPanel) {
 		if (!contentOverlay) return;
 		const sourceRect = captureElementRect(menuContentEl);
 		menuCloseAction = 'handoff';
 		morphingToOverlay = true;
+		openedSheetForBackReturn = false;
 		accountMenuOpen = false;
 		if (sidebar.isMobile) {
 			sidebar.setOpenMobile(false);
@@ -103,12 +161,17 @@
 		contentOverlay.open(panel, {
 			sourceRect,
 			resolveReturnFocusEl: () => resolveAppDismissFocusTarget(),
-			resolveCloseTargetRect: resolveMenuCornerAnchorRect
+			resolveCloseTargetRect: resolveMenuCornerAnchorRect,
+			preserveTrail: true,
+			backLabel: panel === 'notifications' ? 'Back to Notifications' : 'Back to Settings',
+			predecessorFocusTarget: panel
 		});
 	}
 
 	function openReport() {
 		menuCloseAction = 'handoff';
+		openedSheetForBackReturn = false;
+		contentOverlay?.dismissExternal('account-menu');
 		accountMenuOpen = false;
 		if (sidebar.isMobile) {
 			sidebar.setOpenMobile(false);
@@ -118,6 +181,8 @@
 
 	function handleLogout() {
 		menuCloseAction = 'handoff';
+		openedSheetForBackReturn = false;
+		contentOverlay?.dismissExternal('account-menu');
 		onlogout();
 	}
 	let activeAccount = $derived(
@@ -166,7 +231,13 @@
 							morphingToOverlay = false;
 							menuCloseAction = 'dismiss';
 							externalFocusTarget = null;
-							contentOverlay?.close({ immediate: true, restoreFocus: false });
+							openedSheetForBackReturn = false;
+							registerAccountMenuEntry();
+						} else {
+							openedSheetForBackReturn = false;
+							if (menuCloseAction !== 'handoff') {
+								contentOverlay?.dismissExternal('account-menu');
+							}
 						}
 					}}
 				>
@@ -236,6 +307,20 @@
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"
 						sideOffset={sidebarSideOffset}
+						onOpenAutoFocus={(event) => {
+							const item = pendingReturnFocusItem;
+							pendingReturnFocusItem = null;
+							if (!item) return;
+							const selector =
+								item === 'settings'
+									? '[data-account-menu-settings]'
+									: '[data-account-menu-notifications]';
+							const target = menuContentEl?.querySelector<HTMLElement>(selector);
+							if (target) {
+								event.preventDefault();
+								target.focus({ preventScroll: true });
+							}
+						}}
 						onInteractOutside={(event) => {
 							const target = findExternalFocusableTarget(event.target, triggerEl);
 							if (target) {
@@ -342,6 +427,7 @@
 							<DropdownMenu.Group>
 								<DropdownMenu.Item
 									class="rounded-md px-2 py-2"
+									data-account-menu-settings
 									onclick={() => openOverlayPanel('settings')}
 								>
 									<Settings />

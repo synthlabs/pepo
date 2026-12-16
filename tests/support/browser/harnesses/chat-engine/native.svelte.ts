@@ -1,15 +1,27 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
 export const page = $state({
 	url: new URL(location.href),
-	params: { provider: 'twitch', id: 'rooma' } as Record<string, string>
+	params: { provider: 'twitch', id: 'rooma' } as Record<string, string>,
+	state: {} as App.PageState
 });
 export const resolve = (value: string) => value;
+export const pushState = (url: string | URL, state: App.PageState) => {
+	const target = url ? String(url) : location.pathname + location.search + location.hash;
+	history.pushState({ 'sveltekit:states': state }, '', target);
+	page.state = state;
+};
+export const replaceState = (url: string | URL, state: App.PageState) => {
+	const target = url ? String(url) : location.pathname + location.search + location.hash;
+	history.replaceState({ 'sveltekit:states': state }, '', target);
+	page.state = state;
+};
 export const goto = async (value: string) => {
 	history.pushState({}, '', value);
 	page.url = new URL(value, location.origin);
 	page.params = value.includes('/chat/')
 		? { provider: 'twitch', id: value.split('/').at(-1)! }
 		: {};
+	page.state = {};
 };
 export class Channel {
 	onmessage: (message: any) => void;

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { mergeProps } from 'bits-ui';
@@ -65,8 +66,25 @@
 					{#snippet child({ props })}
 						<Button
 							{...mergeProps(props, {
-								onclick: () => {
+								onclick: (event: MouseEvent) => {
 									value = '';
+									if (
+										event.defaultPrevented ||
+										event.button !== 0 ||
+										event.metaKey ||
+										event.ctrlKey ||
+										event.shiftKey ||
+										event.altKey
+									) {
+										return;
+									}
+									if (contentOverlay?.hasActiveHistory) {
+										event.preventDefault();
+										contentOverlay.navigateAfterDismiss(() => {
+											void goto(resolve('/app'));
+										});
+										return;
+									}
 									contentOverlay?.close({ restoreFocus: false });
 								}
 							})}

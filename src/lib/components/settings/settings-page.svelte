@@ -1,10 +1,9 @@
 <script lang="ts">
-	import { getContext, tick, untrack } from 'svelte';
+	import { getContext, onDestroy, tick, untrack } from 'svelte';
 	import Languages from '@lucide/svelte/icons/languages';
 	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
 	import TranslationModels from './translation-models.svelte';
 	import TranslationSettings from './translation-settings.svelte';
-	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import { AlertDialog } from 'bits-ui';
 	import AppWindow from '@lucide/svelte/icons/app-window';
 	import Bell from '@lucide/svelte/icons/bell';
@@ -28,11 +27,24 @@
 	import { settingsState, updateAppSettings } from '$lib/stores/settings.svelte';
 	import SettingRow from './setting-row.svelte';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import {
+		CONTENT_OVERLAY_CONTEXT,
+		type AppOverlayPanel,
+		type ContentOverlayController
+	} from '$lib/overlay/content-overlay.svelte';
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
+	const contextOverlay = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(
+		CONTENT_OVERLAY_CONTEXT
+	);
 	let {
 		translationSession = getContext<TranslationSession | undefined>(TRANSLATION_CONTEXT),
+		overlayController = contextOverlay,
 		initialCategory = 'chat'
-	}: { translationSession?: TranslationSession; initialCategory?: SettingsCategory } = $props();
+	}: {
+		translationSession?: TranslationSession;
+		overlayController?: ContentOverlayController<AppOverlayPanel>;
+		initialCategory?: SettingsCategory;
+	} = $props();
 
 	let selected = $state<SettingsCategory>(untrack(() => initialCategory));
 	let query = $state('');
@@ -82,10 +94,29 @@
 				void translationSession?.connect();
 			});
 	});
+	$effect(() => {
+		if (searching && advanced) {
+			untrack(() => {
+				advanced = false;
+				overlayController?.popSubview('translation-advanced');
+			});
+		}
+	});
+	onDestroy(() => {
+		overlayController?.popSubview('translation-advanced');
+	});
 	async function openTranslationAdvanced(destination: 'top' | 'models') {
 		selected = 'translation';
 		query = '';
 		advanced = true;
+		overlayController?.pushSubview({
+			id: 'translation-advanced',
+			panel: 'settings',
+			backLabel: 'Back to Translation',
+			onBack: () => {
+				void closeModels();
+			}
+		});
 		await tick();
 		document.querySelector('[data-settings-content]')?.scrollTo?.(0, 0);
 		if (destination === 'models') document.getElementById('translation-models')?.focus();
@@ -93,6 +124,7 @@
 	}
 	async function closeModels() {
 		advanced = false;
+		overlayController?.popSubview('translation-advanced');
 		await tick();
 		document.querySelector('[data-settings-content]')?.scrollTo?.(0, 0);
 		document.querySelector<HTMLButtonElement>('[data-open-translation-models]')?.focus();
@@ -144,7 +176,10 @@
 							onclick={() => {
 								selected = item.id;
 								query = '';
-								advanced = false;
+								if (advanced) {
+									advanced = false;
+									overlayController?.popSubview('translation-advanced');
+								}
 							}}
 						>
 							{#if item.id === 'translation'}<Languages
@@ -164,17 +199,6 @@
 			data-settings-content
 		>
 			<div data-overlay-reveal-motion="body" class="mx-auto flex max-w-3xl flex-col gap-5">
-				{#if !searching && selected === 'translation' && advanced}
-					<Button
-						variant="ghost"
-						size="sm"
-						class="-ml-2 self-start"
-						onclick={closeModels}
-						data-translation-back
-					>
-						<ArrowLeft class="size-4" />Back to Translation
-					</Button>
-				{/if}
 				<div class="flex flex-wrap items-start justify-between gap-4">
 					<div class="min-w-0">
 						<h2 id="settings-category-title" tabindex="-1" class="text-lg font-medium">

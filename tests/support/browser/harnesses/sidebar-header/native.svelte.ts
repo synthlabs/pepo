@@ -28,7 +28,8 @@ const initialCache =
 					};
 
 export const page = $state({
-	url: new URL(params.get('path') ?? '/app/chat/twitch/maya', 'http://localhost')
+	url: new URL(params.get('path') ?? '/app/chat/twitch/maya', 'http://localhost'),
+	state: {} as App.PageState
 });
 
 export const sidebarNative: any = ((window as any).sidebarNative = {
@@ -111,9 +112,20 @@ export async function closeAllSyncedStates() {
 export const appErrors = {
 	capture() {}
 };
+export const pushState = (url: string | URL, state: App.PageState) => {
+	const target = url ? String(url) : location.pathname + location.search + location.hash;
+	history.pushState({ 'sveltekit:states': state }, '', target);
+	page.state = state;
+};
+export const replaceState = (url: string | URL, state: App.PageState) => {
+	const target = url ? String(url) : location.pathname + location.search + location.hash;
+	history.replaceState({ 'sveltekit:states': state }, '', target);
+	page.state = state;
+};
 export const goto = (path: string) => {
 	sidebarNative.navigations.push(path);
 	page.url = new URL(path, 'http://localhost');
+	page.state = {};
 };
 export const resolve = (value: string) => value;
 export default { debug() {}, error() {} };

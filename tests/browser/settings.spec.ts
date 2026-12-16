@@ -450,7 +450,11 @@ for (const scenario of cases) {
 				`${scenario.name} Advanced opens at the top via ${activation}`
 			);
 			await evaluate(`document.querySelector('[data-settings-content]').scrollTop = 200`);
-			await click('[data-translation-back]');
+			assert.equal(
+				await evaluate(`document.querySelector('[data-overlay-back]')?.getAttribute('aria-label')`),
+				'Back to Translation'
+			);
+			await click('[data-overlay-back]');
 			assert.equal(
 				await evaluate(`document.activeElement.hasAttribute('data-open-translation-models')`),
 				true

@@ -69,8 +69,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 import SettingsPage from '$lib/components/settings/settings-page.svelte';
 import SettingsStatus from '$lib/components/settings/settings-status.svelte';
 import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
+import {
+	ContentOverlayController,
+	type AppOverlayPanel
+} from '$lib/overlay/content-overlay.svelte';
 import { getNormalizedAppSettings, updateAppSettings } from '$lib/stores/settings.svelte';
 import { TranslationSession } from '$lib/translation/session.svelte';
+import SettingsOverlayFixture from '../../../support/unit/fixtures/settings-overlay.svelte';
 import { EN_RU, fixture, local, settle } from '../../../support/unit/translation';
 
 let component: ReturnType<typeof mount> | undefined;
@@ -701,30 +706,55 @@ describe('settings page', () => {
 		expect(f.client.removeModel).not.toHaveBeenCalled();
 	});
 	it.each([true, false])(
-		'opens Advanced at its heading on every visit (translation session: %s)',
+		'opens Advanced at its heading on every visit and unwinds via overlay Back (translation session: %s)',
 		async (withSession) => {
-			const f = withSession ? await translationPage() : undefined;
-			if (!withSession) await click('[data-settings-category="translation"]');
+			await unmount(component!);
+			const controller = new ContentOverlayController<AppOverlayPanel>();
+			controller.open('settings');
+			const f = withSession ? fixture() : undefined;
+			const session = f ? new TranslationSession(f.client) : undefined;
+			if (session) sessions.push(session);
+			const target = document.createElement('div');
+			document.body.append(target);
+			component = mount(SettingsOverlayFixture, {
+				target,
+				props: { controller, translationSession: session }
+			});
+			if (session) confirmation = mount(TranslationConfirmation, { target, props: { session } });
+			await flushUi();
+			await click('[data-settings-category="translation"]');
+			expect(document.querySelector('[data-overlay-back]')).toBeNull();
 			for (let visit = 0; visit < 2; visit++) {
 				await click('[data-open-translation-models]');
 				expect(document.activeElement).toBe(element('#settings-category-title'));
 				expect(document.activeElement?.textContent?.trim()).toBe('Advanced translation');
 				expect(document.querySelector('#setting-translation-translate_history')).not.toBeNull();
+				expect(document.querySelector('[data-translation-back]')).toBeNull();
+				expect(element('[data-overlay-back]').getAttribute('aria-label')).toBe(
+					'Back to Translation'
+				);
 				if (f) expect(f.client.watchState).toHaveBeenCalledTimes(1);
 				else expect(document.querySelector('#translation-models')).toBeNull();
-				await click('[data-translation-back]');
+				await click('[data-overlay-back]');
 				expect(document.activeElement?.hasAttribute('data-open-translation-models')).toBe(true);
+				expect(document.querySelector('[data-overlay-back]')).toBeNull();
 			}
 		}
 	);
 	it('finds model management and saves translation preferences with independent reset and rollback', async () => {
 		await unmount(component!);
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		controller.open('settings');
 		const f = fixture();
 		f.rows([local(), local(EN_RU)]);
 		const session = new TranslationSession(f.client);
+		sessions.push(session);
 		const target = document.createElement('div');
 		document.body.append(target);
-		component = mount(SettingsPage, { target, props: { translationSession: session } });
+		component = mount(SettingsOverlayFixture, {
+			target,
+			props: { controller, translationSession: session }
+		});
 		await flushUi();
 		await search('models');
 		await click('[data-open-translation-models]');
@@ -746,7 +776,8 @@ describe('settings page', () => {
 		]);
 		expect(f.client.watchState).toHaveBeenCalledTimes(1);
 		expect(getNormalizedAppSettings().translation.enabled).toBe(false);
-		await click('[data-translation-back]');
+		expect(element('[data-overlay-back]').getAttribute('aria-label')).toBe('Back to Translation');
+		await click('[data-overlay-back]');
 		expect(document.activeElement?.hasAttribute('data-open-translation-models')).toBe(true);
 		const layout = element<HTMLSelectElement>('#setting-translation-layout');
 		layout.value = 'connector';
