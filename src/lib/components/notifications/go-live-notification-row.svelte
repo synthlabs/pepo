@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import type { SessionWentLiveNotification } from '$lib/bindings';
+	import type { SessionGoLiveNotification } from '$lib/bindings';
 	import * as Avatar from '$lib/components/ui/avatar/index.js';
 	import { channelStatus, chatRoomPath } from '$lib/sidebar/channels';
 	import { channelCache } from '$lib/stores/channel-cache.svelte';
 	import { cn } from '$lib/utils';
 
 	interface Props {
-		item: SessionWentLiveNotification;
+		item: SessionGoLiveNotification;
 		unread: boolean;
 		onopenchannel: (provider: string, channelLogin: string) => void;
 	}
@@ -44,7 +44,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <article
-	data-notification-row="went_live"
+	data-notification-row="go_live"
 	data-notification-sequence={item.sequence}
 	data-notification-unread={unread ? 'true' : undefined}
 	class={cn(

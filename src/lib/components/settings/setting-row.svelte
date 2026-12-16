@@ -4,7 +4,7 @@
 	import { Switch } from 'bits-ui';
 	import BackgroundCollectionSetting from './background-collection-setting.svelte';
 	import ChatEngineStatus from './chat-engine-status.svelte';
-	import WentLiveChannelsSetting from './went-live-channels-setting.svelte';
+	import GoLiveChannelsSetting from './go-live-channels-setting.svelte';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import Info from '@lucide/svelte/icons/info';
@@ -37,7 +37,7 @@
 	let settings = $derived(getNormalizedAppSettings());
 	let value = $derived(
 		control.kind === 'provider-order' ||
-			control.kind === 'went-live-channels' ||
+			control.kind === 'go-live-channels' ||
 			control.kind === 'background-collection'
 			? ''
 			: controlValue(settings, control)
@@ -213,7 +213,7 @@
 	</div>
 {/snippet}
 
-{#if control.kind === 'went-live-channels'}
+{#if control.kind === 'go-live-channels'}
 	<div class="bg-background flex min-w-0 flex-col gap-3 px-4 py-4" data-setting-row={control.id}>
 		<div class="min-w-0">
 			{#if showCategory}<p class="text-muted-foreground mb-1 text-xs">
@@ -224,7 +224,7 @@
 				{control.description}
 			</p>
 		</div>
-		<WentLiveChannelsSetting {id} />
+		<GoLiveChannelsSetting {id} />
 	</div>
 {:else}
 	<div

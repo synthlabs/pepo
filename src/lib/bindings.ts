@@ -25,9 +25,10 @@ export const commands = {
 	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<UpdateOutcome, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
 	desktopNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<DesktopNotificationStatus, string>(__TAURI_INVOKE("desktop_notification_permission", { sendConfirmation }, options)),
 	openDesktopNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_desktop_notification_settings", undefined, options)),
+	takePendingNotificationChannel: (options?: InvokeOptions) => __TAURI_INVOKE<NotificationChannelTarget | null>("take_pending_notification_channel", undefined, options),
 	markSessionNotificationsRead: (upToSequence: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("mark_session_notifications_read", { upToSequence }, options)),
 	clearSessionNotifications: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("clear_session_notifications", undefined, options)),
-	resolveWentLiveChannel: (provider: string, login: string, options?: InvokeOptions) => typedError<ChannelStatus, string>(__TAURI_INVOKE("resolve_went_live_channel", { provider, login }, options)),
+	resolveGoLiveChannel: (provider: string, login: string, options?: InvokeOptions) => typedError<ChannelStatus, string>(__TAURI_INVOKE("resolve_go_live_channel", { provider, login }, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
 	searchMentionUsers: (provider: string, channelId: string, query: string, excludeUserId: string | null, excludeLogin: string | null, limit: number | null, options?: InvokeOptions) => typedError<MentionSuggestion[], string>(__TAURI_INVOKE("search_mention_users", { provider, channelId, query, excludeUserId, excludeLogin, limit }, options)),
 	getNetworkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NetworkHealthSnapshot>("get_network_status", undefined, options),
@@ -449,6 +450,11 @@ export type FeedFrame = {
 
 export type Fragment = ({ Text: TextFragment }) & { Cheer?: never; Emote?: never; Mention?: never } | ({ Emote: EmoteFragment }) & { Cheer?: never; Mention?: never; Text?: never } | ({ Cheer: CheerFragment }) & { Emote?: never; Mention?: never; Text?: never } | ({ Mention: MentionFragment }) & { Cheer?: never; Emote?: never; Text?: never };
 
+export type GoLiveChannel = {
+	provider: string,
+	login: string,
+};
+
 /**  RFC 6902 JSON Patch operation using RFC 6901 JSON Pointer paths. */
 export type JsonPatchOp = { op: "add"; path: string; value: JsonValue } | { op: "remove"; path: string } | { op: "replace"; path: string; value: JsonValue };
 
@@ -529,6 +535,11 @@ export type NetworkSettings = {
 	retry_max_secs: number,
 };
 
+export type NotificationChannelTarget = {
+	provider: string,
+	channel_login: string,
+};
+
 export type NotificationSettings = {
 	desktop_enabled: boolean,
 	sound_enabled: boolean,
@@ -538,8 +549,8 @@ export type NotificationSettings = {
 	mention_match_case: boolean,
 	mention_match_whole_username: boolean,
 	mention_match_bare_username: boolean,
-	went_live_enabled: boolean,
-	went_live_channels: WentLiveChannel[],
+	go_live_enabled: boolean,
+	go_live_channels: GoLiveChannel[],
 };
 
 export type ProfileStatus = "loading" | "ready" | "unavailable" | "error";
@@ -570,6 +581,21 @@ export type ProviderUserDirectoryState = {
 
 export type ReduceMotionPreference = "system" | "on" | "off";
 
+export type SessionGoLiveNotification = {
+	sequence: number,
+	provider: string,
+	timestamp: string,
+	formatted_time: string,
+	channel_id: string,
+	channel_login: string,
+	channel_display_name: string,
+	profile_image_url: string,
+	stream_id: string,
+	title: string,
+	game_name: string,
+	started_at: string,
+};
+
 export type SessionMentionNotification = {
 	sequence: number,
 	provider: string,
@@ -591,29 +617,14 @@ export type SessionMentionNotification = {
 export type SessionNotification = {
 	kind: "mention",
 } & SessionMentionNotification | {
-	kind: "went_live",
-} & SessionWentLiveNotification;
+	kind: "go_live",
+} & SessionGoLiveNotification;
 
 export type SessionNotificationsState = {
 	latest_sequence: number,
 	last_read_sequence: number,
 	seen_sequences: number[],
 	items: SessionNotification[],
-};
-
-export type SessionWentLiveNotification = {
-	sequence: number,
-	provider: string,
-	timestamp: string,
-	formatted_time: string,
-	channel_id: string,
-	channel_login: string,
-	channel_display_name: string,
-	profile_image_url: string,
-	stream_id: string,
-	title: string,
-	game_name: string,
-	started_at: string,
 };
 
 /**  Revisioned full state snapshot returned by `snapshot_state` and stale `update_state` outcomes. */
@@ -777,11 +788,6 @@ export type UserToken = {
 	refresh_token: string | null,
 	expires_in: number,
 	profile_image_url?: string,
-};
-
-export type WentLiveChannel = {
-	provider: string,
-	login: string,
 };
 
 /* Tauri Specta runtime */

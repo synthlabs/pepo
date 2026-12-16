@@ -37,14 +37,21 @@ let state: any = {
 	workload: { queuedRequests: 0, runningRequests: 0, cachedResults: 0, residentModels: [] }
 };
 const listeners = new Set<(event: { payload: any }) => void>();
+const eventListeners = new Map<string, Set<(event: { payload: any }) => void>>();
 const calls: string[] = [];
 function emit(patch: Record<string, any>) {
 	state = { ...state, ...patch, revision: String(BigInt(state.revision) + 1n) };
 	for (const callback of listeners) callback({ payload: structuredClone(state) });
 }
+function emitEvent(event: string, payload: any = null) {
+	for (const callback of eventListeners.get(event) ?? []) {
+		callback({ payload });
+	}
+}
 window.translationNative = {
 	calls,
 	emit,
+	emitEvent,
 	state: () => structuredClone(state),
 	finish(error: any = null) {
 		const operation = state.installation;
@@ -76,8 +83,19 @@ window.translationNative = {
 	}
 };
 export async function listen(event: string, callback: (event: { payload: any }) => void) {
-	if (event === 'translate://state-changed') listeners.add(callback);
-	return () => listeners.delete(callback);
+	if (event === 'translate://state-changed') {
+		listeners.add(callback);
+		return () => listeners.delete(callback);
+	}
+	const callbacks = eventListeners.get(event) ?? new Set();
+	callbacks.add(callback);
+	eventListeners.set(event, callbacks);
+	return () => {
+		callbacks.delete(callback);
+		if (callbacks.size === 0) {
+			eventListeners.delete(event);
+		}
+	};
 }
 export async function invoke(command: string, args: Record<string, any> = {}) {
 	const action = command.replace('plugin:translate|', '');

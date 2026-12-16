@@ -6,7 +6,7 @@ const LUNA_NOTIFICATION = {
 	last_read_sequence: 0,
 	items: [
 		{
-			kind: 'went_live',
+			kind: 'go_live',
 			sequence: 1,
 			provider: 'twitch',
 			timestamp: '2026-12-15T12:00:00Z',
@@ -118,7 +118,7 @@ test('overlay Back unwinds direct menu paths, full nested path, focus restoratio
 	await waitFor(`!document.querySelector('[data-account-menu-content][data-state="open"]')`);
 	assert.equal(await evaluate(`document.activeElement?.matches('[data-chat-input]')`), true);
 
-	// 3) Full nested path: Menu -> Notifications (Went live tab) -> empty-state Settings CTA ->
+	// 3) Full nested path: Menu -> Notifications (Live tab) -> empty-state Settings CTA ->
 	//    Translation -> Advanced translation -> unwind step-by-step -> Chat -> Home.
 	await openAccountMenu();
 	await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
@@ -129,7 +129,7 @@ test('overlay Back unwinds direct menu paths, full nested path, focus restoratio
 		await evaluate(`document.querySelector('[data-overlay-back]')?.getAttribute('aria-label')`),
 		'Back to account menu'
 	);
-	await evaluate(`document.querySelector('[data-notifications-filter="went_live"]').click()`);
+	await evaluate(`document.querySelector('[data-notifications-filter="go_live"]').click()`);
 	await waitFor(`!!document.querySelector('[data-notifications-empty-settings]')`);
 	await evaluate(`document.querySelector('[data-notifications-empty-settings]').click()`);
 	await waitFor(
@@ -171,14 +171,14 @@ test('overlay Back unwinds direct menu paths, full nested path, focus restoratio
 		'Back to Notifications'
 	);
 
-	// Step 2 Back (header Back button): Settings -> Notifications (Went live tab preserved + CTA focused).
+	// Step 2 Back (header Back button): Settings -> Notifications (Live tab preserved + CTA focused).
 	await evaluate(`document.querySelector('[data-overlay-back]').click()`);
 	await waitFor(
 		`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
 	);
 	assert.equal(
 		await evaluate(
-			`document.querySelector('[data-notifications-filter="went_live"]')?.getAttribute('aria-selected')`
+			`document.querySelector('[data-notifications-filter="go_live"]')?.getAttribute('aria-selected')`
 		),
 		'true'
 	);

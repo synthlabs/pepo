@@ -219,7 +219,7 @@ describe('ContentOverlayController', () => {
 		expect(controller.canGoBack).toBe(true);
 		expect(controller.backLabel).toBe('Back to account menu');
 
-		controller.updateNotificationsFilter('went_live');
+		controller.updateNotificationsFilter('go_live');
 		controller.open('settings', {
 			preserveTrail: true,
 			settingsCategory: 'notifications',
@@ -247,7 +247,7 @@ describe('ContentOverlayController', () => {
 		expect(controller.stepBack()).toBe(true);
 		expect(controller.panel).toBe('notifications');
 		expect(controller.phase).toBe('opening');
-		expect(controller.notificationsFilter).toBe('went_live');
+		expect(controller.notificationsFilter).toBe('go_live');
 		expect(controller.consumePendingOpenFocusSelector()).toBe(
 			'[data-notifications-empty-settings]'
 		);
@@ -871,8 +871,8 @@ describe('AppContentOverlay', () => {
 		await flushUi();
 		expect(document.querySelector('[data-overlay-back]')).toBeNull();
 
-		// Switch to Went live tab -> click empty-state Settings CTA.
-		document.querySelector<HTMLButtonElement>('[data-notifications-filter="went_live"]')!.click();
+		// Switch to Live tab -> click empty-state Settings CTA.
+		document.querySelector<HTMLButtonElement>('[data-notifications-filter="go_live"]')!.click();
 		await flushUi();
 		document.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
 		await flushUi();
@@ -882,25 +882,23 @@ describe('AppContentOverlay', () => {
 		expect(backBtn).not.toBeNull();
 		expect(backBtn?.getAttribute('aria-label')).toBe('Back to Notifications');
 
-		// Clicking header Back returns to Notifications on Went live tab and focuses the empty-state CTA.
+		// Clicking header Back returns to Notifications on Live tab and focuses the empty-state CTA.
 		backBtn!.click();
 		await flushUi();
 		expect(controller.panel).toBe('notifications');
 		expect(document.querySelector('[data-overlay-back]')).toBeNull();
 		expect(
-			document
-				.querySelector('[data-notifications-filter="went_live"]')
-				?.getAttribute('aria-selected')
+			document.querySelector('[data-notifications-filter="go_live"]')?.getAttribute('aria-selected')
 		).toBe('true');
 		expect(document.activeElement?.hasAttribute('data-notifications-empty-settings')).toBe(true);
 
-		// Open Settings via empty-state CTA again, enable went-live alerts + channel so CTA disappears,
+		// Open Settings via empty-state CTA again, enable live alerts + channel so CTA disappears,
 		// then click Back and verify focus falls back to the overlay heading.
 		document.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
 		await flushUi();
 		const configured = structuredClone(DEFAULT_APP_SETTINGS);
-		configured.notifications.went_live_enabled = true;
-		configured.notifications.went_live_channels = [{ provider: 'twitch', login: 'maya' }];
+		configured.notifications.go_live_enabled = true;
+		configured.notifications.go_live_channels = [{ provider: 'twitch', login: 'maya' }];
 		native.emit(configured);
 		await flushUi();
 

@@ -236,7 +236,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<chat::users::ProviderUserDirectoryState>()
         .typ::<chat::users::UserDirectoryState>()
         .typ::<chat::notifications::SessionMentionNotification>()
-        .typ::<chat::notifications::SessionWentLiveNotification>()
+        .typ::<chat::notifications::SessionGoLiveNotification>()
         .typ::<chat::notifications::SessionNotification>()
         .typ::<chat::notifications::SessionNotificationsState>()
         .commands(collect_commands![
@@ -259,9 +259,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             update_state,
             desktop_notifications::desktop_notification_permission,
             desktop_notifications::open_desktop_notification_settings,
+            desktop_notifications::take_pending_notification_channel,
             mark_session_notifications_read,
             clear_session_notifications,
-            resolve_went_live_channel,
+            resolve_go_live_channel,
             search_emotes,
             chat::runtime::search_mention_users,
             get_network_status,
@@ -298,7 +299,7 @@ fn clear_session_notifications(runtime: State<'_, ChatRuntime>) -> Result<(), St
 
 #[tauri::command]
 #[specta::specta]
-async fn resolve_went_live_channel(
+async fn resolve_go_live_channel(
     provider: String,
     login: String,
     app: AppHandle,
@@ -603,6 +604,9 @@ async fn clear_auth_for_engine(
         }
     } else {
         runtime.stop(app_handle);
+    }
+    if let Some(desktop) = app_handle.try_state::<DesktopNotifications>() {
+        desktop.clear_pending_channel();
     }
     app_handle.state::<NetworkRuntime>().reset(app_handle);
     let state_syncer = app_handle.state::<StateSyncer>();
@@ -943,6 +947,7 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
             );
             let settings = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
             app.manage(DesktopNotifications::new(
+                app.handle(),
                 settings.notifications.desktop_enabled,
                 settings.notifications.sound_enabled,
             ));
@@ -1338,7 +1343,7 @@ mod tests {
 
         assert!(!hydrated.notifications.desktop_enabled);
         assert!(hydrated.notifications.sound_enabled);
-        assert!(snapshotted.notifications.went_live_enabled);
+        assert!(snapshotted.notifications.go_live_enabled);
 
         let _ = std::fs::remove_dir_all(store_path.parent().unwrap());
     }

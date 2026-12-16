@@ -133,6 +133,7 @@ export const commands = {
 	logout: async () => ({ status: 'ok' }),
 	markSessionNotificationsRead: async () => ({ status: 'ok', data: null }),
 	clearSessionNotifications: async () => ({ status: 'ok', data: null }),
+	takePendingNotificationChannel: async () => null,
 	openUserCard: async () => ({ status: 'ok', data: null })
 };
 export async function listen(name: string, callback: (event: any) => void) {

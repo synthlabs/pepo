@@ -1076,40 +1076,40 @@ test('settings persistence, save status, provider order, and sidebar local state
 	await click('[data-settings-category="notifications"]');
 	await click('#setting-notifications-desktop_enabled');
 	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.desktop_enabled === true`);
-	await click('#setting-notifications-went_live_enabled');
-	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.went_live_enabled === false`);
-	await click('#setting-notifications-went_live_enabled');
-	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.went_live_enabled === true`);
+	await click('#setting-notifications-go_live_enabled');
+	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.go_live_enabled === false`);
+	await click('#setting-notifications-go_live_enabled');
+	await waitFor(`window.settingsNative.writes.at(-1)?.notifications.go_live_enabled === true`);
 	await evaluate(`(() => {
-		const input = document.querySelector('[data-went-live-input]');
+		const input = document.querySelector('[data-go-live-input]');
 		input.focus();
 	})()`);
-	await waitFor(`!!document.querySelector('[data-went-live-suggestion="maya"]')`);
-	await click('[data-went-live-suggestion="maya"]');
-	await waitFor(`!!document.querySelector('[data-went-live-channel="maya"]')`);
+	await waitFor(`!!document.querySelector('[data-go-live-suggestion="maya"]')`);
+	await click('[data-go-live-suggestion="maya"]');
+	await waitFor(`!!document.querySelector('[data-go-live-channel="maya"]')`);
 	await evaluate(`(() => {
-		const input = document.querySelector('[data-went-live-input]');
+		const input = document.querySelector('[data-go-live-input]');
 		input.value = 'missing';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
 	})()`);
-	await click('[data-went-live-add]');
+	await click('[data-go-live-add]');
 	await waitFor(
-		`document.querySelector('[data-went-live-error]')?.textContent?.includes('not found')`
+		`document.querySelector('[data-go-live-error]')?.textContent?.includes('not found')`
 	);
 	await evaluate(`(() => {
-		const input = document.querySelector('[data-went-live-input]');
+		const input = document.querySelector('[data-go-live-input]');
 		input.value = 'watcher';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
 	})()`);
-	await click('[data-went-live-add]');
-	await waitFor(`!!document.querySelector('[data-went-live-channel="watcher"]')`);
+	await click('[data-go-live-add]');
+	await waitFor(`!!document.querySelector('[data-go-live-channel="watcher"]')`);
 	assert.equal(
 		await evaluate(`!!document.querySelector('[data-sidebar-following-list] a[href$="/watcher"]')`),
 		false,
 		'unfollowed watched channel stays out of sidebar Following'
 	);
-	await click('[data-went-live-remove="maya"]');
-	await waitFor(`!document.querySelector('[data-went-live-channel="maya"]')`);
+	await click('[data-go-live-remove="maya"]');
+	await waitFor(`!document.querySelector('[data-go-live-channel="maya"]')`);
 	await click('[data-settings-category="emotes"]');
 	await click('[aria-controls="settings-more-emotes"]');
 	await click('[aria-label="Move BTTV up"]');

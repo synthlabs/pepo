@@ -4,7 +4,7 @@
 	import * as Avatar from '$lib/components/ui/avatar/index.ts';
 	import { Button } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
-	import { commands, type WentLiveChannel } from '$lib/bindings';
+	import { commands, type GoLiveChannel } from '$lib/bindings';
 	import {
 		channelStatus,
 		DEFAULT_CHAT_PROVIDER,
@@ -26,7 +26,7 @@
 	let focused = $state(false);
 
 	let settings = $derived(getNormalizedAppSettings());
-	let channels = $derived(settings.notifications.went_live_channels);
+	let channels = $derived(settings.notifications.go_live_channels);
 	let configuredKeys = $derived(new Set(channels.map((item) => `${item.provider}:${item.login}`)));
 	let suggestions = $derived(
 		getFollowedChannels(channelCache.obj, input)
@@ -37,13 +37,13 @@
 
 	async function appendChannel(provider: string, login: string): Promise<boolean> {
 		return updateAppSettings((current) => {
-			const existing = current.notifications.went_live_channels;
+			const existing = current.notifications.go_live_channels;
 			if (existing.some((item) => item.provider === provider && item.login === login)) {
 				return {};
 			}
 			return {
 				notifications: {
-					went_live_channels: [...existing, { provider, login }]
+					go_live_channels: [...existing, { provider, login }]
 				}
 			};
 		});
@@ -61,7 +61,7 @@
 			return;
 		}
 		if (configuredKeys.has(`${provider}:${cleaned}`)) {
-			error = `${cleaned} is already in your went-live list.`;
+			error = `${cleaned} is already in your live alerts list.`;
 			return;
 		}
 
@@ -75,7 +75,7 @@
 
 		adding = true;
 		try {
-			const result = await commands.resolveWentLiveChannel(provider, cleaned);
+			const result = await commands.resolveGoLiveChannel(provider, cleaned);
 			if (result.status === 'error') {
 				error = result.error;
 				return;
@@ -89,12 +89,12 @@
 		}
 	}
 
-	function removeChannel(target: WentLiveChannel) {
+	function removeChannel(target: GoLiveChannel) {
 		if (!settingsState.ready) return;
 		error = '';
 		void updateAppSettings((current) => ({
 			notifications: {
-				went_live_channels: current.notifications.went_live_channels.filter(
+				go_live_channels: current.notifications.go_live_channels.filter(
 					(item) => !(item.provider === target.provider && item.login === target.login)
 				)
 			}
@@ -102,7 +102,7 @@
 	}
 </script>
 
-<div class="flex min-w-0 flex-col gap-3" data-went-live-channels>
+<div class="flex min-w-0 flex-col gap-3" data-go-live-channels>
 	<div class="relative">
 		<form
 			class="flex min-w-0 items-center gap-2"
@@ -124,7 +124,7 @@
 				autocomplete="off"
 				autocapitalize="none"
 				spellcheck="false"
-				data-went-live-input
+				data-go-live-input
 				onfocus={() => {
 					focused = true;
 				}}
@@ -142,7 +142,7 @@
 				size="sm"
 				class="h-8 shrink-0 gap-1.5 px-3 text-xs"
 				disabled={!settingsState.ready || adding}
-				data-went-live-add
+				data-go-live-add
 			>
 				<Plus class="size-3.5" aria-hidden="true" />
 				{adding ? 'Adding…' : 'Add'}
@@ -154,7 +154,7 @@
 				role="listbox"
 				aria-label="Followed channels"
 				class="bg-popover mt-1.5 max-h-48 divide-y overflow-y-auto rounded-md border shadow-md"
-				data-went-live-suggestions
+				data-go-live-suggestions
 			>
 				{#each suggestions as item (`${item.provider}:${item.login}`)}
 					{@const displayName = item.display_name || item.login}
@@ -164,7 +164,7 @@
 							role="option"
 							aria-selected="false"
 							class="hover:bg-accent focus-visible:bg-accent flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors outline-none"
-							data-went-live-suggestion={item.login}
+							data-go-live-suggestion={item.login}
 							onmousedown={(event) => event.preventDefault()}
 							onclick={() => {
 								focused = false;
@@ -194,7 +194,7 @@
 	</div>
 
 	{#if error}
-		<p id={`${id}-error`} class="text-destructive text-xs" role="alert" data-went-live-error>
+		<p id={`${id}-error`} class="text-destructive text-xs" role="alert" data-go-live-error>
 			{error}
 		</p>
 	{/if}
@@ -202,8 +202,8 @@
 	{#if channels.length > 0}
 		<ul
 			class="divide-y overflow-hidden rounded-md border"
-			aria-label="Configured went-live channels"
-			data-went-live-list
+			aria-label="Configured live alert channels"
+			data-go-live-list
 		>
 			{#each channels as channel (`${channel.provider}:${channel.login}`)}
 				{@const status = channelStatus(channelCache.obj, channel)}
@@ -211,7 +211,7 @@
 				{@const showLogin = displayName.toLowerCase() !== channel.login.toLowerCase()}
 				<li
 					class="flex min-w-0 items-center justify-between gap-3 px-3 py-2"
-					data-went-live-channel={channel.login}
+					data-go-live-channel={channel.login}
 				>
 					<div class="flex min-w-0 items-center gap-2.5">
 						<div class="relative shrink-0">
@@ -243,7 +243,7 @@
 							class="size-7"
 							aria-label={`Remove ${displayName}`}
 							disabled={!settingsState.ready}
-							data-went-live-remove={channel.login}
+							data-go-live-remove={channel.login}
 							onclick={() => removeChannel(channel)}
 						>
 							<X class="size-3.5" aria-hidden="true" />
@@ -253,6 +253,6 @@
 			{/each}
 		</ul>
 	{:else}
-		<p class="text-muted-foreground text-xs" data-went-live-empty>No channels added yet.</p>
+		<p class="text-muted-foreground text-xs" data-go-live-empty>No channels added yet.</p>
 	{/if}
 </div>

@@ -3,12 +3,13 @@ import { acquireSyncedState } from 'tauri-svelte-synced-store';
 import {
 	commands,
 	type ChatRoomRef,
+	type NotificationChannelTarget,
 	type SessionNotification,
 	type SessionNotificationsState
 } from '$lib/bindings';
 import { appErrors } from '$lib/errors/controller';
 
-export type NotificationFilter = 'all' | 'mentions' | 'went_live';
+export type NotificationFilter = 'all' | 'mentions' | 'go_live';
 
 export const DEFAULT_SESSION_NOTIFICATIONS: SessionNotificationsState = {
 	latest_sequence: 0,
@@ -42,15 +43,15 @@ export function countUnreadNotifications(state: SessionNotificationsState): numb
 export function countNotificationsByKind(items: readonly SessionNotification[]): {
 	all: number;
 	mentions: number;
-	wentLive: number;
+	goLive: number;
 } {
 	let mentions = 0;
-	let wentLive = 0;
+	let goLive = 0;
 	for (const item of items) {
 		if (item.kind === 'mention') mentions += 1;
-		else wentLive += 1;
+		else goLive += 1;
 	}
-	return { all: items.length, mentions, wentLive };
+	return { all: items.length, mentions, goLive };
 }
 
 export function formatAvatarUnreadBadge(count: number): string | null {
@@ -74,7 +75,7 @@ export function filterSessionNotifications(
 			result.push(item);
 		} else if (filter === 'mentions' && item.kind === 'mention') {
 			result.push(item);
-		} else if (filter === 'went_live' && item.kind === 'went_live') {
+		} else if (filter === 'go_live' && item.kind === 'go_live') {
 			result.push(item);
 		}
 	}
@@ -127,6 +128,83 @@ export async function clearSessionNotifications(): Promise<void> {
 			title: 'Could not clear notifications'
 		});
 	}
+}
+
+export const DESKTOP_NOTIFICATION_ACTION_EVENT = 'desktop_notification_action';
+
+export async function takePendingNotificationChannel(): Promise<NotificationChannelTarget | null> {
+	try {
+		return await commands.takePendingNotificationChannel();
+	} catch (error) {
+		appErrors.capture(error, {
+			source: 'notifications.desktop_click',
+			title: 'Could not open notification channel'
+		});
+		return null;
+	}
+}
+
+export interface DesktopNotificationNavigationOptions {
+	listen: (event: string, handler: () => void) => Promise<() => void>;
+	takePending: () => Promise<NotificationChannelTarget | null>;
+	openChannel: (target: NotificationChannelTarget) => void;
+}
+
+export function bindDesktopNotificationNavigation({
+	listen,
+	takePending,
+	openChannel
+}: DesktopNotificationNavigationOptions): () => void {
+	let disposed = false;
+	let draining = false;
+	let drainAgain = false;
+	let unlisten: (() => void) | null = null;
+
+	async function drain() {
+		if (disposed) return;
+		if (draining) {
+			drainAgain = true;
+			return;
+		}
+		draining = true;
+		try {
+			do {
+				drainAgain = false;
+				const target = await takePending();
+				if (disposed) return;
+				if (target) {
+					openChannel(target);
+				}
+			} while (drainAgain && !disposed);
+		} finally {
+			draining = false;
+		}
+	}
+
+	void listen(DESKTOP_NOTIFICATION_ACTION_EVENT, () => {
+		void drain();
+	})
+		.then((stop) => {
+			if (disposed) {
+				stop();
+				return;
+			}
+			unlisten = stop;
+			void drain();
+		})
+		.catch((error) => {
+			if (disposed) return;
+			appErrors.capture(error, {
+				source: 'notifications.desktop_click',
+				title: 'Could not listen for desktop notification clicks'
+			});
+		});
+
+	return () => {
+		disposed = true;
+		unlisten?.();
+		unlisten = null;
+	};
 }
 
 export async function setLiveChatVisibility(room: ChatRoomRef | null): Promise<void> {

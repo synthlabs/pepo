@@ -28,7 +28,7 @@ describe('settings helpers', () => {
 		expect(normalizeAppSettings(legacy).chat.highlight_mentions).toBe(true);
 	});
 
-	it('defaults notification settings, migrates legacy chat fields, and normalizes went-live channels', () => {
+	it('defaults notification settings, migrates legacy chat fields, and normalizes go-live channels', () => {
 		expect(DEFAULT_APP_SETTINGS.notifications).toEqual({
 			desktop_enabled: false,
 			sound_enabled: true,
@@ -38,8 +38,8 @@ describe('settings helpers', () => {
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
-			went_live_enabled: true,
-			went_live_channels: []
+			go_live_enabled: true,
+			go_live_channels: []
 		});
 		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
 		delete legacy.notifications;
@@ -60,8 +60,8 @@ describe('settings helpers', () => {
 			mention_match_case: true,
 			mention_match_whole_username: false,
 			mention_match_bare_username: false,
-			went_live_enabled: true,
-			went_live_channels: []
+			go_live_enabled: true,
+			go_live_channels: []
 		});
 		expect(migrated.chat).not.toHaveProperty('desktop_mention_notifications');
 		expect(migrated.chat).not.toHaveProperty('desktop_mention_notification_sound');
@@ -78,14 +78,14 @@ describe('settings helpers', () => {
 		expect(normalizeAppSettings(visibleAlerts).notifications.alert_for_visible_mentions).toBe(true);
 
 		const channels = structuredClone(DEFAULT_APP_SETTINGS);
-		channels.notifications.went_live_enabled = true;
-		channels.notifications.went_live_channels = [
+		channels.notifications.go_live_enabled = true;
+		channels.notifications.go_live_channels = [
 			{ provider: ' TWITCH ', login: ' #Maya ' },
 			{ provider: '', login: '@maya' },
 			{ provider: 'twitch', login: '   ' },
 			{ provider: 'twitch', login: 'Luna' }
 		];
-		expect(normalizeAppSettings(channels).notifications.went_live_channels).toEqual([
+		expect(normalizeAppSettings(channels).notifications.go_live_channels).toEqual([
 			{ provider: 'twitch', login: 'maya' },
 			{ provider: 'twitch', login: 'luna' }
 		]);

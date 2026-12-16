@@ -1,5 +1,11 @@
 <script lang="ts">
 	import { onDestroy, onMount, setContext, untrack } from 'svelte';
+	import { listen } from '@tauri-apps/api/event';
+	import isTauri from '$lib/tauri';
+	import {
+		bindDesktopNotificationNavigation,
+		takePendingNotificationChannel
+	} from '$lib/stores/notifications.svelte';
 	import { TranslationSession, TRANSLATION_CONTEXT } from '$lib/translation/session.svelte';
 	import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
@@ -82,6 +88,26 @@
 			contentOverlay.detachHistory(overlayHistory);
 			overlayHistory.dispose();
 		};
+	});
+
+	onMount(() => {
+		if (!isTauri) return;
+		return bindDesktopNotificationNavigation({
+			listen: (event, handler) => listen(event, () => handler()),
+			takePending: takePendingNotificationChannel,
+			openChannel: (target) => {
+				const targetPath = resolve(
+					chatRoomPath({ provider: target.provider, login: target.channel_login })
+				);
+				const sameRoute = page.url.pathname === targetPath;
+				contentOverlay.navigateAfterDismiss(
+					() => {
+						void goto(targetPath);
+					},
+					{ sameRoute }
+				);
+			}
+		});
 	});
 
 	onMount(() => {

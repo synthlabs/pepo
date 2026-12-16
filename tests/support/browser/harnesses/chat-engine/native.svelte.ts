@@ -419,6 +419,9 @@ export const commands = {
 		}
 		return { status: 'ok', data: null };
 	},
+	async takePendingNotificationChannel() {
+		return null;
+	},
 	async acknowledgeChat(request: unknown, cursor: unknown) {
 		native.acknowledgements.push({ request, cursor });
 	},

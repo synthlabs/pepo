@@ -567,12 +567,12 @@ impl Default for ChatSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default)]
-pub struct WentLiveChannel {
+pub struct GoLiveChannel {
     pub provider: String,
     pub login: String,
 }
 
-impl Default for WentLiveChannel {
+impl Default for GoLiveChannel {
     fn default() -> Self {
         Self {
             provider: "twitch".to_owned(),
@@ -592,8 +592,8 @@ pub struct NotificationSettings {
     pub mention_match_case: bool,
     pub mention_match_whole_username: bool,
     pub mention_match_bare_username: bool,
-    pub went_live_enabled: bool,
-    pub went_live_channels: Vec<WentLiveChannel>,
+    pub go_live_enabled: bool,
+    pub go_live_channels: Vec<GoLiveChannel>,
 }
 
 impl Default for NotificationSettings {
@@ -607,8 +607,8 @@ impl Default for NotificationSettings {
             mention_match_case: false,
             mention_match_whole_username: true,
             mention_match_bare_username: true,
-            went_live_enabled: true,
-            went_live_channels: Vec::new(),
+            go_live_enabled: true,
+            go_live_channels: Vec::new(),
         }
     }
 }
@@ -616,8 +616,8 @@ impl Default for NotificationSettings {
 impl NotificationSettings {
     pub fn normalized(mut self) -> Self {
         let mut seen = std::collections::HashSet::new();
-        let mut channels = Vec::with_capacity(self.went_live_channels.len());
-        for channel in self.went_live_channels {
+        let mut channels = Vec::with_capacity(self.go_live_channels.len());
+        for channel in self.go_live_channels {
             let provider = channel.provider.trim().to_lowercase();
             let provider = if provider.is_empty() {
                 "twitch".to_owned()
@@ -634,17 +634,17 @@ impl NotificationSettings {
                 continue;
             }
             if seen.insert((provider.clone(), login.clone())) {
-                channels.push(WentLiveChannel { provider, login });
+                channels.push(GoLiveChannel { provider, login });
             }
         }
-        self.went_live_channels = channels;
+        self.go_live_channels = channels;
         self
     }
 
     pub fn watches_channel(&self, provider: &str, login: &str) -> bool {
         let provider = provider.trim();
         let login = login.trim();
-        self.went_live_channels.iter().any(|channel| {
+        self.go_live_channels.iter().any(|channel| {
             channel.provider.eq_ignore_ascii_case(provider)
                 && channel.login.eq_ignore_ascii_case(login)
         })
@@ -652,7 +652,7 @@ impl NotificationSettings {
 
     pub fn watched_logins_for(&self, provider: &str) -> Vec<String> {
         let provider = provider.trim();
-        self.went_live_channels
+        self.go_live_channels
             .iter()
             .filter(|channel| channel.provider.eq_ignore_ascii_case(provider))
             .map(|channel| channel.login.clone())
@@ -1894,24 +1894,24 @@ mod slow_network_settings_tests {
         assert!(!defaults.mention_match_case);
         assert!(defaults.mention_match_whole_username);
         assert!(defaults.mention_match_bare_username);
-        assert!(defaults.went_live_enabled);
-        assert!(defaults.went_live_channels.is_empty());
+        assert!(defaults.go_live_enabled);
+        assert!(defaults.go_live_channels.is_empty());
 
         let normalized = NotificationSettings {
-            went_live_channels: vec![
-                WentLiveChannel {
+            go_live_channels: vec![
+                GoLiveChannel {
                     provider: " TWITCH ".into(),
                     login: " #Maya ".into(),
                 },
-                WentLiveChannel {
+                GoLiveChannel {
                     provider: "".into(),
                     login: "@maya".into(),
                 },
-                WentLiveChannel {
+                GoLiveChannel {
                     provider: "twitch".into(),
                     login: "   ".into(),
                 },
-                WentLiveChannel {
+                GoLiveChannel {
                     provider: "twitch".into(),
                     login: "Luna".into(),
                 },
@@ -1920,13 +1920,13 @@ mod slow_network_settings_tests {
         }
         .normalized();
         assert_eq!(
-            normalized.went_live_channels,
+            normalized.go_live_channels,
             vec![
-                WentLiveChannel {
+                GoLiveChannel {
                     provider: "twitch".into(),
                     login: "maya".into(),
                 },
-                WentLiveChannel {
+                GoLiveChannel {
                     provider: "twitch".into(),
                     login: "luna".into(),
                 },
@@ -1956,19 +1956,19 @@ mod slow_network_settings_tests {
         assert!(migrated.notifications.mention_match_case);
         assert!(!migrated.notifications.mention_match_whole_username);
         assert!(!migrated.notifications.mention_match_bare_username);
-        assert!(migrated.notifications.went_live_enabled);
+        assert!(migrated.notifications.go_live_enabled);
 
         let (already_new, changed) = migrate_app_settings(serde_json::json!({
             "chat": { "desktop_mention_notifications": true },
             "notifications": {
                 "desktop_enabled": false,
-                "went_live_enabled": true,
-                "went_live_channels": [{ "provider": "twitch", "login": "Maya" }]
+                "go_live_enabled": true,
+                "go_live_channels": [{ "provider": "twitch", "login": "Maya" }]
             }
         }));
         assert!(!changed);
         assert!(!already_new.notifications.desktop_enabled);
-        assert!(already_new.notifications.went_live_enabled);
+        assert!(already_new.notifications.go_live_enabled);
         assert!(!already_new.notifications.alert_for_visible_mentions);
         assert_eq!(
             already_new.notifications.watched_logins_for("twitch"),

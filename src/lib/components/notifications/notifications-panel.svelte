@@ -19,7 +19,7 @@
 	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
 	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
 	import MentionNotificationRow from './mention-notification-row.svelte';
-	import WentLiveNotificationRow from './went-live-notification-row.svelte';
+	import GoLiveNotificationRow from './go-live-notification-row.svelte';
 
 	interface Props {
 		closing?: boolean;
@@ -86,21 +86,20 @@
 
 	let counts = $derived(countNotificationsByKind(activeState.items));
 	let visibleItems = $derived(filterSessionNotifications(activeState.items, filter));
-	let wentLiveUnconfigured = $derived(
-		!settings.notifications.went_live_enabled ||
-			settings.notifications.went_live_channels.length === 0
+	let goLiveUnconfigured = $derived(
+		!settings.notifications.go_live_enabled || settings.notifications.go_live_channels.length === 0
 	);
 
 	const FILTERS: ReadonlyArray<{ id: NotificationFilter; label: string }> = [
 		{ id: 'all', label: 'All' },
 		{ id: 'mentions', label: 'Mentions' },
-		{ id: 'went_live', label: 'Went live' }
+		{ id: 'go_live', label: 'Live' }
 	];
 
 	function countForFilter(id: NotificationFilter): number {
 		if (id === 'all') return counts.all;
 		if (id === 'mentions') return counts.mentions;
-		return counts.wentLive;
+		return counts.goLive;
 	}
 </script>
 
@@ -182,7 +181,7 @@
 											{onactivateuser}
 										/>
 									{:else}
-										<WentLiveNotificationRow {item} {unread} {onopenchannel} />
+										<GoLiveNotificationRow {item} {unread} {onopenchannel} />
 									{/if}
 								</div>
 							{/each}
@@ -198,15 +197,15 @@
 					{#if filter === 'all'}
 						<p class="text-sm font-medium">No notifications yet</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
-							Mentions and go-live alerts from this session.
+							Mentions and live alerts from this session.
 						</p>
 					{:else if filter === 'mentions'}
 						<p class="text-sm font-medium">No mentions yet</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
 							Messages with your username in them.
 						</p>
-					{:else if wentLiveUnconfigured}
-						<p class="text-sm font-medium">Go-live alerts aren't set up</p>
+					{:else if goLiveUnconfigured}
+						<p class="text-sm font-medium">Live alerts aren't set up</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
 							Turn them on and pick which channels to alert on.
 						</p>
@@ -221,7 +220,7 @@
 							Settings
 						</Button>
 					{:else}
-						<p class="text-sm font-medium">No go-live alerts yet</p>
+						<p class="text-sm font-medium">No live alerts yet</p>
 						<p class="text-muted-foreground mt-1 max-w-[26ch] text-xs leading-5">
 							Updates when a configured channel goes live.
 						</p>

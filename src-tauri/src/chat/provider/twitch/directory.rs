@@ -421,7 +421,7 @@ pub(super) async fn resolve_watched_twitch_channel(
         },
     );
     let status = resolved_status.ok_or_else(|| "chat session ended".to_owned())?;
-    engine.seed_went_live_channel(TWITCH, &canonical_login, stream_id.as_deref());
+    engine.seed_go_live_channel(TWITCH, &canonical_login, stream_id.as_deref());
     Ok(status)
 }
 
@@ -782,7 +782,7 @@ async fn poll_channel_cache_with_token(
                 true
             });
             if let Some(channels) = published_channels.as_ref() {
-                let alerts = polling_engine.observe_went_live_poll(TWITCH, channels);
+                let alerts = polling_engine.observe_go_live_poll(TWITCH, channels);
                 for alert in alerts {
                     if polling_engine.active() {
                         alert.show(app_handle, polling_engine);

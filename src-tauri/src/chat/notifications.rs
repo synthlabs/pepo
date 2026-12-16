@@ -58,7 +58,7 @@ impl From<&ChannelMessage> for MentionNotification {
 
 /// A snapshot of a channel going live during the current session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WentLiveNotification {
+pub struct GoLiveNotification {
     pub timestamp: String,
     pub formatted_time: String,
     pub channel_id: String,
@@ -91,7 +91,7 @@ pub struct SessionMentionNotification {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct SessionWentLiveNotification {
+pub struct SessionGoLiveNotification {
     pub sequence: u64,
     pub provider: String,
     pub timestamp: String,
@@ -110,7 +110,7 @@ pub struct SessionWentLiveNotification {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionNotification {
     Mention(SessionMentionNotification),
-    WentLive(SessionWentLiveNotification),
+    GoLive(SessionGoLiveNotification),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -129,10 +129,10 @@ pub(super) struct SessionNotifications {
     items: Vec<SessionNotification>,
     seen_mentions: HashSet<(ProviderId, String, String)>,
     mentions: HashMap<ProviderId, Vec<Arc<MentionNotification>>>,
-    went_live_baselined: HashMap<ProviderId, bool>,
-    went_live_last_stream: HashMap<ProviderId, HashMap<String, Option<String>>>,
-    seen_went_live: HashSet<(ProviderId, String, String)>,
-    went_live: HashMap<ProviderId, Vec<Arc<WentLiveNotification>>>,
+    go_live_baselined: HashMap<ProviderId, bool>,
+    go_live_last_stream: HashMap<ProviderId, HashMap<String, Option<String>>>,
+    seen_go_live: HashSet<(ProviderId, String, String)>,
+    go_live: HashMap<ProviderId, Vec<Arc<GoLiveNotification>>>,
 }
 
 impl SessionNotifications {
@@ -146,7 +146,7 @@ impl SessionNotifications {
         provider: ProviderId,
         mention: MentionNotification,
         seen_at_arrival: bool,
-    ) -> Option<Arc<MentionNotification>> {
+    ) -> Option<(u64, Arc<MentionNotification>)> {
         let key = (
             provider,
             mention.channel_id.clone(),
@@ -182,7 +182,7 @@ impl SessionNotifications {
             .entry(provider)
             .or_default()
             .push(Arc::clone(&mention));
-        Some(mention)
+        Some((sequence, mention))
     }
 
     pub(super) fn seed_channel_live(
@@ -197,10 +197,10 @@ impl SessionNotifications {
         }
         let stream_id = stream_id.filter(|id| !id.is_empty()).map(str::to_owned);
         if let Some(id) = &stream_id {
-            self.seen_went_live
+            self.seen_go_live
                 .insert((provider, login.clone(), id.clone()));
         }
-        self.went_live_last_stream
+        self.go_live_last_stream
             .entry(provider)
             .or_default()
             .insert(login, stream_id);
@@ -209,13 +209,14 @@ impl SessionNotifications {
     pub(super) fn observe_directory_poll(
         &mut self,
         provider: ProviderId,
+        session_id: u64,
         channels: &HashMap<String, ChannelStatus>,
         settings: &NotificationSettings,
         timestamp: &str,
         formatted_time: &str,
-    ) -> (bool, Vec<DesktopWentLive>) {
-        let baselined = self.went_live_baselined.entry(provider).or_insert(false);
-        let last_stream = self.went_live_last_stream.entry(provider).or_default();
+    ) -> (bool, Vec<DesktopGoLive>) {
+        let baselined = self.go_live_baselined.entry(provider).or_insert(false);
+        let last_stream = self.go_live_last_stream.entry(provider).or_default();
 
         if !*baselined {
             last_stream.clear();
@@ -227,7 +228,7 @@ impl SessionNotifications {
                     .flatten()
                     .filter(|id| !id.is_empty());
                 if let Some(id) = &stream_id {
-                    self.seen_went_live
+                    self.seen_go_live
                         .insert((provider, normalized.clone(), id.clone()));
                 }
                 last_stream.insert(normalized, stream_id);
@@ -256,24 +257,21 @@ impl SessionNotifications {
 
             match (previous, stream, now_stream_id) {
                 (None, _, Some(stream_id)) => {
-                    self.seen_went_live
-                        .insert((provider, normalized, stream_id));
+                    self.seen_go_live.insert((provider, normalized, stream_id));
                 }
                 (Some(Some(_)), _, Some(stream_id)) => {
-                    self.seen_went_live
-                        .insert((provider, normalized, stream_id));
+                    self.seen_go_live.insert((provider, normalized, stream_id));
                 }
                 (Some(None), Some(stream), Some(stream_id)) => {
-                    if !settings.went_live_enabled
+                    if !settings.go_live_enabled
                         || !settings.watches_channel(provider.as_str(), &normalized)
                     {
                         continue;
                     }
-                    if !self.seen_went_live.insert((
-                        provider,
-                        normalized.clone(),
-                        stream_id.clone(),
-                    )) {
+                    if !self
+                        .seen_go_live
+                        .insert((provider, normalized.clone(), stream_id.clone()))
+                    {
                         continue;
                     }
                     let display_name = if !status.display_name.trim().is_empty() {
@@ -288,7 +286,7 @@ impl SessionNotifications {
                     } else {
                         stream.user_id.clone()
                     };
-                    let event = Arc::new(WentLiveNotification {
+                    let event = Arc::new(GoLiveNotification {
                         timestamp: timestamp.to_owned(),
                         formatted_time: formatted_time.to_owned(),
                         channel_id,
@@ -312,7 +310,7 @@ impl SessionNotifications {
             recorded = true;
             let sequence = self.next_sequence();
             self.items
-                .push(SessionNotification::WentLive(SessionWentLiveNotification {
+                .push(SessionNotification::GoLive(SessionGoLiveNotification {
                     sequence,
                     provider: provider.as_str().to_owned(),
                     timestamp: event.timestamp.clone(),
@@ -326,16 +324,35 @@ impl SessionNotifications {
                     game_name: event.game_name.clone(),
                     started_at: event.started_at.clone(),
                 }));
-            self.went_live
+            self.go_live
                 .entry(provider)
                 .or_default()
                 .push(Arc::clone(&event));
             if settings.desktop_enabled {
-                alerts.push(DesktopWentLive { event });
+                alerts.push(DesktopGoLive {
+                    provider,
+                    session_id,
+                    sequence,
+                    event,
+                });
             }
         }
 
         (recorded, alerts)
+    }
+
+    pub(super) fn mark_item_seen(&mut self, sequence: u64) -> bool {
+        if sequence <= self.last_read_sequence || sequence > self.next_sequence {
+            return false;
+        }
+        let exists = self.items.iter().any(|item| match item {
+            SessionNotification::Mention(mention) => mention.sequence == sequence,
+            SessionNotification::GoLive(go_live) => go_live.sequence == sequence,
+        });
+        if !exists {
+            return false;
+        }
+        self.seen_sequences.insert(sequence)
     }
 
     pub(super) fn mark_read(&mut self, up_to_sequence: u64) -> bool {
@@ -357,7 +374,7 @@ impl SessionNotifications {
         }
         self.items.clear();
         self.mentions.clear();
-        self.went_live.clear();
+        self.go_live.clear();
         self.seen_sequences.clear();
         self.last_read_sequence = self.next_sequence;
         true
@@ -372,8 +389,8 @@ impl SessionNotifications {
                 SessionNotification::Mention(mention) => {
                     mention.formatted_time = label(&mention.timestamp);
                 }
-                SessionNotification::WentLive(went_live) => {
-                    went_live.formatted_time = label(&went_live.timestamp);
+                SessionNotification::GoLive(go_live) => {
+                    go_live.formatted_time = label(&go_live.timestamp);
                 }
             }
         }
@@ -394,8 +411,8 @@ impl SessionNotifications {
         self.mentions.get(&provider).cloned().unwrap_or_default()
     }
 
-    pub(super) fn went_live(&self, provider: ProviderId) -> Vec<Arc<WentLiveNotification>> {
-        self.went_live.get(&provider).cloned().unwrap_or_default()
+    pub(super) fn go_live(&self, provider: ProviderId) -> Vec<Arc<GoLiveNotification>> {
+        self.go_live.get(&provider).cloned().unwrap_or_default()
     }
 }
 
@@ -405,6 +422,9 @@ pub(crate) struct MentionRecipient {
 }
 
 pub(crate) struct DesktopMention {
+    pub(super) provider: ProviderId,
+    pub(super) session_id: u64,
+    pub(super) sequence: u64,
     pub(super) mention: Arc<MentionNotification>,
     pub(super) only_when_unfocused: bool,
     pub(super) play_sound: bool,
@@ -421,9 +441,12 @@ impl DesktopMention {
         }
         let mention = &self.mention;
         let notification = DesktopNotification::mention(
+            self.provider.as_str(),
             &mention.sender_name,
             &mention.channel_login,
             &mention.text,
+            self.session_id,
+            self.sequence,
         );
         show(notification, self.play_sound)
     }
@@ -450,11 +473,14 @@ impl DesktopMention {
     }
 }
 
-pub(crate) struct DesktopWentLive {
-    pub(super) event: Arc<WentLiveNotification>,
+pub(crate) struct DesktopGoLive {
+    pub(super) provider: ProviderId,
+    pub(super) session_id: u64,
+    pub(super) sequence: u64,
+    pub(super) event: Arc<GoLiveNotification>,
 }
 
-impl DesktopWentLive {
+impl DesktopGoLive {
     fn deliver<E>(&self, show: impl FnOnce(DesktopNotification) -> Result<(), E>) -> Result<(), E> {
         let event = &self.event;
         let display_name = if event.channel_display_name.trim().is_empty() {
@@ -462,8 +488,15 @@ impl DesktopWentLive {
         } else {
             event.channel_display_name.as_str()
         };
-        let notification =
-            DesktopNotification::went_live(display_name, &event.title, &event.game_name);
+        let notification = DesktopNotification::go_live(
+            self.provider.as_str(),
+            &event.channel_login,
+            display_name,
+            &event.title,
+            &event.game_name,
+            self.session_id,
+            self.sequence,
+        );
         show(notification)
     }
 
@@ -590,7 +623,7 @@ mod tests {
     use super::*;
     use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
     use crate::chat::{ChatFeedRequest, FeedScope};
-    use crate::types::{ChatSettings, MentionAlertMode, Stream, WentLiveChannel};
+    use crate::types::{ChatSettings, GoLiveChannel, MentionAlertMode, Stream};
     use serde_json::json;
 
     #[test]
@@ -598,7 +631,7 @@ mod tests {
         let settings: NotificationSettings = serde_json::from_value(json!({})).unwrap();
         assert!(!settings.desktop_enabled);
         assert!(settings.mentions_enabled);
-        assert!(settings.went_live_enabled);
+        assert!(settings.go_live_enabled);
         assert_eq!(
             settings.mention_alert_mode,
             MentionAlertMode::EveryJoinedChat
@@ -886,17 +919,17 @@ mod tests {
     }
 
     #[test]
-    fn went_live_skips_startup_baseline_dedupes_stream_id_and_respects_toggles() {
+    fn go_live_skips_startup_baseline_dedupes_stream_id_and_respects_toggles() {
         let engine = ChatEngine::new(ChatSettings::default());
         let mut settings = NotificationSettings {
             desktop_enabled: true,
-            went_live_enabled: true,
-            went_live_channels: vec![
-                WentLiveChannel {
+            go_live_enabled: true,
+            go_live_channels: vec![
+                GoLiveChannel {
                     provider: "twitch".into(),
                     login: "maya".into(),
                 },
-                WentLiveChannel {
+                GoLiveChannel {
                     provider: "twitch".into(),
                     login: "luna".into(),
                 },
@@ -921,10 +954,10 @@ mod tests {
             ("other".into(), channel_status("3", "other", "Other", None)),
         ]);
         assert!(engine
-            .observe_went_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-13T12:00:00Z")
+            .observe_go_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-13T12:00:00Z")
             .is_empty());
         assert!(engine
-            .went_live_notifications_for(ProviderId::TWITCH)
+            .go_live_notifications_for(ProviderId::TWITCH)
             .is_empty());
 
         // luna and unconfigured other go live; only luna fires.
@@ -958,7 +991,7 @@ mod tests {
             ),
         ]);
         let alerts =
-            engine.observe_went_live_poll_at(ProviderId::TWITCH, &poll_two, "2026-12-13T12:01:00Z");
+            engine.observe_go_live_poll_at(ProviderId::TWITCH, &poll_two, "2026-12-13T12:01:00Z");
         assert_eq!(alerts.len(), 1);
         let mut delivered = None;
         alerts[0]
@@ -972,9 +1005,17 @@ mod tests {
             DesktopNotification {
                 title: "Luna went live".into(),
                 body: "Evening stream".into(),
+                action: Some(
+                    crate::desktop_notifications::DesktopNotificationAction::OpenChannel {
+                        provider: "twitch".into(),
+                        channel_login: "luna".into(),
+                        session_id: engine.session_id(),
+                        sequence: 1,
+                    }
+                ),
             }
         );
-        let records = engine.went_live_notifications_for(ProviderId::TWITCH);
+        let records = engine.go_live_notifications_for(ProviderId::TWITCH);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].channel_login, "luna");
         assert_eq!(records[0].stream_id, "s-luna-1");
@@ -985,7 +1026,7 @@ mod tests {
             ("luna".into(), channel_status("2", "luna", "Luna", None)),
         ]);
         assert!(engine
-            .observe_went_live_poll_at(ProviderId::TWITCH, &poll_drop, "2026-12-13T12:02:00Z")
+            .observe_go_live_poll_at(ProviderId::TWITCH, &poll_drop, "2026-12-13T12:02:00Z")
             .is_empty());
         let poll_flap = HashMap::from([
             ("maya".into(), channel_status("1", "maya", "Maya", None)),
@@ -1000,14 +1041,14 @@ mod tests {
             ),
         ]);
         assert!(engine
-            .observe_went_live_poll_at(ProviderId::TWITCH, &poll_flap, "2026-12-13T12:03:00Z")
+            .observe_go_live_poll_at(ProviderId::TWITCH, &poll_flap, "2026-12-13T12:03:00Z")
             .is_empty());
         assert_eq!(
-            engine.went_live_notifications_for(ProviderId::TWITCH).len(),
+            engine.go_live_notifications_for(ProviderId::TWITCH).len(),
             1
         );
 
-        // Desktop notifications off, went_live_enabled still on: maya starts a NEW stream
+        // Desktop notifications off, go_live_enabled still on: maya starts a NEW stream
         // -> recorded in session list, no desktop alert emitted.
         settings.desktop_enabled = false;
         engine.configure_notifications(settings.clone());
@@ -1027,30 +1068,30 @@ mod tests {
             ),
         ]);
         assert!(engine
-            .observe_went_live_poll_at(
+            .observe_go_live_poll_at(
                 ProviderId::TWITCH,
                 &poll_session_only,
                 "2026-12-13T12:04:00Z"
             )
             .is_empty());
-        let records = engine.went_live_notifications_for(ProviderId::TWITCH);
+        let records = engine.go_live_notifications_for(ProviderId::TWITCH);
         assert_eq!(records.len(), 2);
         assert_eq!(records[1].channel_login, "maya");
         assert_eq!(records[1].stream_id, "s-maya-2");
 
         // Adding a newly watched channel: already-live "guest_live" skips, offline "guest_off" fires when live.
         settings.desktop_enabled = true;
-        settings.went_live_channels.push(WentLiveChannel {
+        settings.go_live_channels.push(GoLiveChannel {
             provider: "twitch".into(),
             login: "guest_live".into(),
         });
-        settings.went_live_channels.push(WentLiveChannel {
+        settings.go_live_channels.push(GoLiveChannel {
             provider: "twitch".into(),
             login: "guest_off".into(),
         });
         engine.configure_notifications(settings);
-        engine.seed_went_live_channel(ProviderId::TWITCH, "guest_live", Some("s-guest-1"));
-        engine.seed_went_live_channel(ProviderId::TWITCH, "guest_off", None);
+        engine.seed_go_live_channel(ProviderId::TWITCH, "guest_live", Some("s-guest-1"));
+        engine.seed_go_live_channel(ProviderId::TWITCH, "guest_off", None);
 
         let poll_guests = HashMap::from([
             (
@@ -1067,7 +1108,7 @@ mod tests {
                 channel_status("5", "guest_off", "GuestOff", Some(("s-guest-2", "", ""))),
             ),
         ]);
-        let alerts = engine.observe_went_live_poll_at(
+        let alerts = engine.observe_go_live_poll_at(
             ProviderId::TWITCH,
             &poll_guests,
             "2026-12-13T12:05:00Z",
@@ -1085,12 +1126,20 @@ mod tests {
             DesktopNotification {
                 title: "GuestOff went live".into(),
                 body: "Now live on Twitch".into(),
+                action: Some(
+                    crate::desktop_notifications::DesktopNotificationAction::OpenChannel {
+                        provider: "twitch".into(),
+                        channel_login: "guest_off".into(),
+                        session_id: engine.session_id(),
+                        sequence: 3,
+                    }
+                ),
             }
         );
 
         engine.shutdown();
         assert!(engine
-            .went_live_notifications_for(ProviderId::TWITCH)
+            .go_live_notifications_for(ProviderId::TWITCH)
             .is_empty());
     }
 
@@ -1109,8 +1158,8 @@ mod tests {
         );
 
         let mut settings = NotificationSettings {
-            went_live_enabled: true,
-            went_live_channels: vec![WentLiveChannel {
+            go_live_enabled: true,
+            go_live_channels: vec![GoLiveChannel {
                 provider: "twitch".into(),
                 login: "luna".into(),
             }],
@@ -1118,9 +1167,9 @@ mod tests {
         };
         engine.configure_notifications(settings.clone());
 
-        // Seed baseline (luna offline) so the next poll records a went-live notification.
+        // Seed baseline (luna offline) so the next poll records a go-live notification.
         let baseline = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
-        engine.observe_went_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-13T12:00:00Z");
+        engine.observe_go_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-13T12:00:00Z");
         assert!(published.lock().unwrap().is_empty());
 
         let mut mention_msg = message("room", "m1", "sender", "hey @maya");
@@ -1136,7 +1185,7 @@ mod tests {
         );
         live_status.profile_image_url = "https://cdn.example/luna.png".into();
         let live_poll = HashMap::from([("luna".into(), live_status)]);
-        engine.observe_went_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-13T12:01:00Z");
+        engine.observe_go_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-13T12:01:00Z");
 
         let snapshot = engine.session_notifications_snapshot();
         assert_eq!(snapshot.latest_sequence, 2);
@@ -1153,12 +1202,12 @@ mod tests {
             other => panic!("expected mention first, got {other:?}"),
         }
         match &snapshot.items[1] {
-            SessionNotification::WentLive(item) => {
+            SessionNotification::GoLive(item) => {
                 assert_eq!(item.sequence, 2);
                 assert_eq!(item.profile_image_url, "https://cdn.example/luna.png");
                 assert!(!item.formatted_time.is_empty());
             }
-            other => panic!("expected went-live second, got {other:?}"),
+            other => panic!("expected go-live second, got {other:?}"),
         }
 
         // Mark read up to sequence 1, then 99 (clamped to latest_sequence = 2).
@@ -1188,11 +1237,11 @@ mod tests {
         assert_eq!(cleared.last_read_sequence, cleared.latest_sequence);
 
         let drop_poll = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
-        engine.observe_went_live_poll_at(ProviderId::TWITCH, &drop_poll, "2026-12-13T12:02:00Z");
-        engine.observe_went_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-13T12:03:00Z");
+        engine.observe_go_live_poll_at(ProviderId::TWITCH, &drop_poll, "2026-12-13T12:02:00Z");
+        engine.observe_go_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-13T12:03:00Z");
         assert!(engine.session_notifications_snapshot().items.is_empty());
 
-        settings.went_live_enabled = true;
+        settings.go_live_enabled = true;
         engine.configure_notifications(settings);
         engine.shutdown();
         let last = published.lock().unwrap().last().cloned().unwrap();
@@ -1209,7 +1258,7 @@ mod tests {
                 .iter()
                 .map(|item| match item {
                     SessionNotification::Mention(m) => m.sequence,
-                    SessionNotification::WentLive(w) => w.sequence,
+                    SessionNotification::GoLive(w) => w.sequence,
                 })
                 .filter(|seq| {
                     *seq > state.last_read_sequence && !state.seen_sequences.contains(seq)
@@ -1251,8 +1300,8 @@ mod tests {
             mentions_enabled: true,
             mention_alert_mode: MentionAlertMode::EveryJoinedChat,
             alert_for_visible_mentions: false,
-            went_live_enabled: true,
-            went_live_channels: vec![WentLiveChannel {
+            go_live_enabled: true,
+            go_live_channels: vec![GoLiveChannel {
                 provider: "twitch".into(),
                 login: "luna".into(),
             }],
@@ -1260,9 +1309,9 @@ mod tests {
         };
         engine.configure_notifications(settings.clone());
 
-        // Seed two unrelated unread items: (1) unread mention in #other, (2) went-live for luna.
+        // Seed two unrelated unread items: (1) unread mention in #other, (2) go-live for luna.
         let baseline = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
-        engine.observe_went_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-15T12:00:00Z");
+        engine.observe_go_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-15T12:00:00Z");
 
         let other_alert = ingest_provider(
             &engine,
@@ -1280,7 +1329,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(fired.unwrap().1, true);
+        assert!(fired.unwrap().1);
 
         let live_poll = HashMap::from([(
             "luna".into(),
@@ -1288,7 +1337,7 @@ mod tests {
         )]);
         assert_eq!(
             engine
-                .observe_went_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-15T12:01:00Z")
+                .observe_go_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-15T12:01:00Z")
                 .len(),
             1
         );
@@ -1515,7 +1564,7 @@ mod tests {
         .is_some());
 
         // Sequences recorded:
-        // 1: m-other-1 (unread), 2: luna went-live (unread),
+        // 1: m-other-1 (unread), 2: luna go-live (unread),
         // 3..=9: m-vis-1..7 (seen),
         // 10: m-kick-1 (unread), 11: m-other-2 (unread),
         // 12: m-unfocused-1 (unread), 13: m-aux-1 (unread), 14: m-paused-1 (unread),
@@ -1545,5 +1594,105 @@ mod tests {
         assert!(cleared.items.is_empty());
         assert!(cleared.seen_sequences.is_empty());
         assert_eq!(cleared.last_read_sequence, 16);
+    }
+
+    #[test]
+    fn desktop_notification_actions_and_single_item_seen_preserve_other_unread() {
+        let engine = ChatEngine::new(ChatSettings::default());
+        let settings = NotificationSettings {
+            desktop_enabled: true,
+            mentions_enabled: true,
+            go_live_enabled: true,
+            go_live_channels: vec![GoLiveChannel {
+                provider: "twitch".into(),
+                login: "luna".into(),
+            }],
+            ..Default::default()
+        };
+        engine.configure_notifications(settings);
+
+        let baseline = HashMap::from([("luna".into(), channel_status("2", "luna", "Luna", None))]);
+        engine.observe_go_live_poll_at(ProviderId::TWITCH, &baseline, "2026-12-15T12:00:00Z");
+
+        // Seq 1: mention in #alpha, Seq 2: go-live for #luna, Seq 3: mention in #beta.
+        let alpha_alert =
+            ingest(&engine, message("alpha", "m1", "sender", "hi @maya"), true).unwrap();
+        let mut alpha_notif = None;
+        alpha_alert
+            .deliver(
+                || false,
+                |n, _| {
+                    alpha_notif = Some(n);
+                    Ok::<_, ()>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            alpha_notif.unwrap().action,
+            Some(
+                crate::desktop_notifications::DesktopNotificationAction::OpenChannel {
+                    provider: "twitch".into(),
+                    channel_login: "alpha".into(),
+                    session_id: engine.session_id(),
+                    sequence: 1,
+                }
+            )
+        );
+
+        let live_poll = HashMap::from([(
+            "luna".into(),
+            channel_status("2", "luna", "Luna", Some(("s-luna-1", "Live", "Chat"))),
+        )]);
+        let live_alerts =
+            engine.observe_go_live_poll_at(ProviderId::TWITCH, &live_poll, "2026-12-15T12:01:00Z");
+        assert_eq!(live_alerts.len(), 1);
+        let mut luna_notif = None;
+        live_alerts[0]
+            .deliver(|n| {
+                luna_notif = Some(n);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(
+            luna_notif.unwrap().action,
+            Some(
+                crate::desktop_notifications::DesktopNotificationAction::OpenChannel {
+                    provider: "twitch".into(),
+                    channel_login: "luna".into(),
+                    session_id: engine.session_id(),
+                    sequence: 2,
+                }
+            )
+        );
+
+        let _ = ingest(&engine, message("beta", "m2", "sender", "ping @maya"), true).unwrap();
+
+        // Clicking notification #3 marks only #3 seen; #1 and #2 stay unread.
+        engine.mark_notification_seen(3);
+        let snap = engine.session_notifications_snapshot();
+        assert_eq!(snap.last_read_sequence, 0);
+        assert_eq!(snap.seen_sequences, vec![3]);
+
+        // Clicking an out-of-range or duplicate sequence is a no-op.
+        engine.mark_notification_seen(0);
+        engine.mark_notification_seen(99);
+        engine.mark_notification_seen(3);
+        assert_eq!(
+            engine.session_notifications_snapshot().seen_sequences,
+            vec![3]
+        );
+
+        // Clicking notification #2 adds #2 while keeping #1 unread.
+        engine.mark_notification_seen(2);
+        assert_eq!(
+            engine.session_notifications_snapshot().seen_sequences,
+            vec![2, 3]
+        );
+
+        // Closing panel (mark_notifications_read) prunes seen_sequences <= watermark.
+        engine.mark_notifications_read(3);
+        let done = engine.session_notifications_snapshot();
+        assert_eq!(done.last_read_sequence, 3);
+        assert!(done.seen_sequences.is_empty());
     }
 }

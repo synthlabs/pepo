@@ -42,7 +42,7 @@ const SAMPLE_NOTIFICATIONS = {
 			]
 		},
 		{
-			kind: 'went_live',
+			kind: 'go_live',
 			sequence: 2,
 			provider: 'twitch',
 			timestamp: '2026-12-13T12:01:00Z',
@@ -247,7 +247,7 @@ for (const scenario of themes) {
 		`);
 		assert.deepEqual(rowState, [
 			{ seq: '3', kind: 'mention', unread: true },
-			{ seq: '2', kind: 'went_live', unread: true },
+			{ seq: '2', kind: 'go_live', unread: true },
 			{ seq: '1', kind: 'mention', unread: false }
 		]);
 
@@ -262,7 +262,7 @@ for (const scenario of themes) {
 		assert.equal(stillOpenAfterUserCard, true);
 
 		// Type filters narrow cleanly.
-		await evaluate(`document.querySelector('[data-notifications-filter="went_live"]').click()`);
+		await evaluate(`document.querySelector('[data-notifications-filter="go_live"]').click()`);
 		await waitFor(`document.querySelectorAll('[data-notification-row]').length === 1`);
 		await evaluate(`document.querySelector('[data-notifications-filter="mentions"]').click()`);
 		await waitFor(`document.querySelectorAll('[data-notification-row]').length === 2`);
@@ -451,7 +451,7 @@ test('visible mentions track live-edge/overlay visibility, preserve chat highlig
 	})()`);
 	await waitFor(`document.querySelectorAll('[data-chat-message-index]').length >= 43`);
 
-	// Start with two unrelated unread items (mention in roomb + went-live for luna) and one seen mention in rooma.
+	// Start with two unrelated unread items (mention in roomb + go-live for luna) and one seen mention in rooma.
 	const withVisibleMention = {
 		latest_sequence: 3,
 		last_read_sequence: 0,
@@ -608,5 +608,72 @@ test('visible mentions track live-edge/overlay visibility, preserve chat highlig
 	);
 	await evaluate(`document.querySelector('[data-notifications-clear]').click()`);
 	await waitFor(`!!document.querySelector('[data-notifications-empty="all"]')`);
+	await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
+});
+
+test('desktop notification click dismisses open overlays, opens the target channel, and marks only the clicked notification read', async ({
+	app
+}) => {
+	const { evaluate, waitFor } = app;
+	await app.viewport(1200, 800);
+	const params = new URLSearchParams({ harness: 'settings', open: 'true', theme: 'dark' });
+	await app.page.goto(`/app?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-sidebar="footer"] [data-account-menu-trigger]')`);
+
+	// Seed 2 unread notifications: seq 2 (go-live for luna) and seq 3 (mention in maya).
+	await evaluate(`window.settingsNative.setNotifications(${JSON.stringify(SAMPLE_NOTIFICATIONS)})`);
+	await waitFor(
+		`document.querySelector('[data-notifications-unread-badge]')?.textContent?.trim() === '2'`
+	);
+
+	// Open Settings overlay while on Home, then simulate clicking desktop mention notification #3 (#maya).
+	await evaluate(`document.querySelector('[data-account-menu-trigger]').click()`);
+	await waitFor(`!!document.querySelector('[data-account-menu-settings]')`);
+	await evaluate(`document.querySelector('[data-account-menu-settings]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+	);
+
+	await evaluate(
+		`window.settingsNative.clickDesktopNotification({ provider: 'twitch', channel_login: 'maya' }, 3)`
+	);
+	await waitFor(`location.pathname === '/app/chat/twitch/maya'`);
+	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+	// Only seq 3 was marked read; seq 2 (luna go-live) remains unread (badge drops 2 -> 1).
+	await waitFor(
+		`document.querySelector('[data-notifications-unread-badge]')?.textContent?.trim() === '1'`
+	);
+
+	// Open Notifications overlay while already on #maya, verify seq 3 renders read and seq 2 unread.
+	await evaluate(`document.querySelector('[data-account-menu-trigger]').click()`);
+	await waitFor(`!!document.querySelector('[data-account-menu-notifications]')`);
+	await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+	);
+	const rowsAfterFirstClick = await evaluate<Array<{ seq: string; unread: boolean }>>(`
+		Array.from(document.querySelectorAll('[data-notification-row]')).map((el) => ({
+			seq: el.dataset.notificationSequence,
+			unread: el.dataset.notificationUnread === 'true'
+		}))
+	`);
+	assert.deepEqual(rowsAfterFirstClick, [
+		{ seq: '3', unread: false },
+		{ seq: '2', unread: true },
+		{ seq: '1', unread: false }
+	]);
+
+	// Clicking a desktop notification for the SAME channel (#maya) dismisses the open overlay cleanly.
+	await evaluate(
+		`window.settingsNative.clickDesktopNotification({ provider: 'twitch', channel_login: 'maya' })`
+	);
+	await waitFor(`!document.querySelector('[data-content-overlay]')`);
+	assert.equal(await evaluate(`location.pathname`), '/app/chat/twitch/maya');
+
+	// Clicking the go-live desktop notification (#luna) navigates from #maya to #luna.
+	await evaluate(
+		`window.settingsNative.clickDesktopNotification({ provider: 'twitch', channel_login: 'luna' }, 2)`
+	);
+	await waitFor(`location.pathname === '/app/chat/twitch/luna'`);
 	await waitFor(`!document.querySelector('[data-notifications-unread-badge]')`);
 });

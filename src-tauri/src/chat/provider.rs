@@ -64,7 +64,7 @@ pub(crate) trait ChatProvider: Send + Sync {
         _login: &'a str,
     ) -> BoxFuture<'a, Result<ChannelStatus, String>> {
         Box::pin(std::future::ready(Err(
-            "Went-live notifications are unavailable for this provider.".into(),
+            "Live notifications are unavailable for this provider.".into(),
         )))
     }
 

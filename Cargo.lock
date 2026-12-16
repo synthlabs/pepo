@@ -3456,6 +3456,7 @@ dependencies = [
  "twitch_api",
  "twitch_oauth2",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

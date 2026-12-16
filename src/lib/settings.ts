@@ -3,8 +3,8 @@ import type {
 	AppSettings,
 	BackgroundChatCollection,
 	EmoteProviderId,
-	ReduceMotionPreference,
-	WentLiveChannel
+	GoLiveChannel,
+	ReduceMotionPreference
 } from '$lib/bindings';
 
 export const BACKGROUND_CHAT_COLLECTION_ORDER: readonly BackgroundChatCollection[] = [
@@ -65,8 +65,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		mention_match_case: false,
 		mention_match_whole_username: true,
 		mention_match_bare_username: true,
-		went_live_enabled: true,
-		went_live_channels: []
+		go_live_enabled: true,
+		go_live_channels: []
 	},
 	translation: {
 		enabled: false,
@@ -298,8 +298,8 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 			mention_match_case: notifications.mention_match_case === true,
 			mention_match_whole_username: notifications.mention_match_whole_username !== false,
 			mention_match_bare_username: notifications.mention_match_bare_username !== false,
-			went_live_enabled: notifications.went_live_enabled !== false,
-			went_live_channels: normalizeWentLiveChannels(notifications.went_live_channels)
+			go_live_enabled: notifications.go_live_enabled !== false,
+			go_live_channels: normalizeGoLiveChannels(notifications.go_live_channels)
 		},
 		translation: {
 			enabled: typeof translation.enabled === 'boolean' ? translation.enabled : false,
@@ -512,10 +512,10 @@ function translationLimit(value: number, fallback: number): number {
 	return Number.isSafeInteger(value) ? Math.min(256, Math.max(1, value)) : fallback;
 }
 
-function normalizeWentLiveChannels(channels: unknown): WentLiveChannel[] {
+function normalizeGoLiveChannels(channels: unknown): GoLiveChannel[] {
 	if (!Array.isArray(channels)) return [];
 	const seen = new Set<string>();
-	const normalized: WentLiveChannel[] = [];
+	const normalized: GoLiveChannel[] = [];
 	for (const entry of channels) {
 		if (!entry || typeof entry !== 'object') continue;
 		const candidate = entry as { provider?: unknown; login?: unknown };

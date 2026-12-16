@@ -39,7 +39,7 @@ export interface SettingControl {
 		| 'locale'
 		| 'provider'
 		| 'provider-order'
-		| 'went-live-channels'
+		| 'go-live-channels'
 		| 'background-collection';
 	more?: boolean;
 	unit?: string;
@@ -396,25 +396,25 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 
 	// Notifications — Live channels
 	{
-		id: 'notifications.went_live_enabled',
-		path: 'notifications.went_live_enabled',
+		id: 'notifications.go_live_enabled',
+		path: 'notifications.go_live_enabled',
 		category: 'notifications',
 		group: 'Live channels',
 		label: 'Notify when channels go live',
 		description: 'Send an alert when a channel on your watch list goes live.',
-		keywords: ['went-live'],
+		keywords: ['live alerts', 'go-live', 'went-live'],
 		kind: 'toggle'
 	},
 	{
-		id: 'notifications.went_live_channels',
-		path: 'notifications.went_live_channels',
+		id: 'notifications.go_live_channels',
+		path: 'notifications.go_live_channels',
 		category: 'notifications',
 		group: 'Live channels',
-		label: 'Watched channels',
+		label: 'Channels',
 		description:
-			"Pick which channels trigger go-live alerts. You can add any Twitch channel, even ones you don't follow.",
-		keywords: ['went-live channels'],
-		kind: 'went-live-channels'
+			"Pick which channels trigger live alerts. You can add any Twitch channel, even ones you don't follow.",
+		keywords: ['live channels', 'go-live channels', 'went-live channels'],
+		kind: 'go-live-channels'
 	},
 
 	// Notifications — More options

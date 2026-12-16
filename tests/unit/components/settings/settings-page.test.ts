@@ -17,7 +17,7 @@ const native = vi.hoisted(() => ({
 	save: undefined as ((value: AppSettings, subscriberId?: string) => Promise<boolean>) | undefined,
 	desktopPermission: vi.fn<(confirm: boolean) => Promise<DesktopNotificationStatus>>(),
 	openNotificationSettings: vi.fn(),
-	resolveWentLiveChannel: vi.fn<(provider: string, login: string) => Promise<ChannelStatus>>(),
+	resolveGoLiveChannel: vi.fn<(provider: string, login: string) => Promise<ChannelStatus>>(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		this.mock!.emitSnapshot('app_settings', value, excludeSubscriberId);
 	},
@@ -57,8 +57,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 			return native.desktopPermission(args.sendConfirmation === true);
 		}
 		if (command === 'open_desktop_notification_settings') return native.openNotificationSettings();
-		if (command === 'resolve_went_live_channel') {
-			return native.resolveWentLiveChannel(args.provider ?? 'twitch', args.login ?? '');
+		if (command === 'resolve_go_live_channel') {
+			return native.resolveGoLiveChannel(args.provider ?? 'twitch', args.login ?? '');
 		}
 		const result = await native.mock.invoke(command, args);
 		if (result === undefined) throw new Error(`Unexpected command ${command}`);
@@ -146,7 +146,7 @@ beforeEach(async () => {
 		sound_disabled: false
 	});
 	native.openNotificationSettings.mockReset();
-	native.resolveWentLiveChannel.mockReset();
+	native.resolveGoLiveChannel.mockReset();
 	native.writes = [];
 	native.save = async (value, subscriberId) => {
 		native.emit(value, subscriberId);
@@ -363,44 +363,44 @@ describe('settings page', () => {
 		expect(native.desktopPermission.mock.calls).toEqual([[true]]);
 	});
 
-	it('manages went-live channels with followed suggestions, Twitch lookup validation, and removal', async () => {
+	it('manages go-live channels with followed suggestions, Twitch lookup validation, and removal', async () => {
 		await click('[data-settings-category="notifications"]');
-		expect(element('#setting-notifications-went_live_enabled').ariaChecked).toBe('true');
-		expect(element('[data-went-live-empty]').textContent?.trim()).toBe('No channels added yet.');
+		expect(element('#setting-notifications-go_live_enabled').ariaChecked).toBe('true');
+		expect(element('[data-go-live-empty]').textContent?.trim()).toBe('No channels added yet.');
 
 		// Picking a followed channel adds it immediately without hitting Twitch lookup.
-		const input = element<HTMLInputElement>('[data-went-live-input]');
+		const input = element<HTMLInputElement>('[data-go-live-input]');
 		input.dispatchEvent(new FocusEvent('focus'));
 		await flushUi();
-		await click('[data-went-live-suggestion="maya"]');
-		expect(native.resolveWentLiveChannel).not.toHaveBeenCalled();
-		expect(getNormalizedAppSettings().notifications.went_live_channels).toEqual([
+		await click('[data-go-live-suggestion="maya"]');
+		expect(native.resolveGoLiveChannel).not.toHaveBeenCalled();
+		expect(getNormalizedAppSettings().notifications.go_live_channels).toEqual([
 			{ provider: 'twitch', login: 'maya' }
 		]);
-		expect(element('[data-went-live-channel="maya"]').textContent).toContain('Maya');
+		expect(element('[data-go-live-channel="maya"]').textContent).toContain('Maya');
 
 		// Duplicate entry shows an inline error.
 		input.value = '@MAYA';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
-		await click('[data-went-live-add]');
-		expect(element('[data-went-live-error]').textContent).toContain(
-			'already in your went-live list'
+		await click('[data-go-live-add]');
+		expect(element('[data-go-live-error]').textContent).toContain(
+			'already in your live alerts list'
 		);
 
 		// Invalid username syntax fails before hitting Twitch.
 		input.value = 'bad name!';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
-		await click('[data-went-live-add]');
-		expect(element('[data-went-live-error]').textContent).toContain('valid Twitch username');
-		expect(native.resolveWentLiveChannel).not.toHaveBeenCalled();
+		await click('[data-go-live-add]');
+		expect(element('[data-go-live-error]').textContent).toContain('valid Twitch username');
+		expect(native.resolveGoLiveChannel).not.toHaveBeenCalled();
 
 		// Nonexistent unfollowed channel surfaces the backend error.
-		native.resolveWentLiveChannel.mockRejectedValueOnce('Channel "ghost" was not found on Twitch.');
+		native.resolveGoLiveChannel.mockRejectedValueOnce('Channel "ghost" was not found on Twitch.');
 		input.value = 'ghost';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
-		await click('[data-went-live-add]');
-		expect(native.resolveWentLiveChannel).toHaveBeenCalledWith('twitch', 'ghost');
-		expect(element('[data-went-live-error]').textContent).toContain('not found on Twitch');
+		await click('[data-go-live-add]');
+		expect(native.resolveGoLiveChannel).toHaveBeenCalledWith('twitch', 'ghost');
+		expect(element('[data-go-live-error]').textContent).toContain('not found on Twitch');
 
 		// Valid unfollowed channel resolves via Twitch and enters the list.
 		const resolved: ChannelStatus = {
@@ -415,7 +415,7 @@ describe('settings page', () => {
 			is_watched: true,
 			stream: null
 		};
-		native.resolveWentLiveChannel.mockImplementationOnce(async () => {
+		native.resolveGoLiveChannel.mockImplementationOnce(async () => {
 			native.emitChannels({
 				providers: {
 					twitch: {
@@ -443,20 +443,20 @@ describe('settings page', () => {
 		});
 		input.value = 'Watcher';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
-		await click('[data-went-live-add]');
-		expect(getNormalizedAppSettings().notifications.went_live_channels).toEqual([
+		await click('[data-go-live-add]');
+		expect(getNormalizedAppSettings().notifications.go_live_channels).toEqual([
 			{ provider: 'twitch', login: 'maya' },
 			{ provider: 'twitch', login: 'watcher' }
 		]);
-		expect(element('[data-went-live-channel="watcher"]').textContent).toContain('Watcher');
+		expect(element('[data-go-live-channel="watcher"]').textContent).toContain('Watcher');
 		expect(input.value).toBe('');
 
 		// Removing a channel updates settings immediately.
-		await click('[data-went-live-remove="maya"]');
-		expect(getNormalizedAppSettings().notifications.went_live_channels).toEqual([
+		await click('[data-go-live-remove="maya"]');
+		expect(getNormalizedAppSettings().notifications.go_live_channels).toEqual([
 			{ provider: 'twitch', login: 'watcher' }
 		]);
-		expect(document.querySelector('[data-went-live-channel="maya"]')).toBeNull();
+		expect(document.querySelector('[data-go-live-channel="maya"]')).toBeNull();
 	});
 
 	it('exposes the notice toggle in advanced Chat settings, saves opt-out, and finds it by search', async () => {

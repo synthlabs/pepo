@@ -204,6 +204,10 @@ impl ChatRuntime {
     }
 
     pub fn stop(&self, app: &AppHandle) {
+        if let Some(desktop) = app.try_state::<crate::desktop_notifications::DesktopNotifications>()
+        {
+            desktop.clear_pending_channel();
+        }
         let stopped = Self::take_session(app, &mut self.session.lock().unwrap());
         if stopped.is_none() {
             let syncer = app.state::<StateSyncer>();
@@ -215,6 +219,14 @@ impl ChatRuntime {
             );
         }
         Self::finish_stop(app, stopped);
+    }
+
+    pub fn mark_session_notification_seen(&self, session_id: u64, sequence: u64) {
+        if let Ok(engine) = self.current() {
+            if engine.session_id() == session_id {
+                engine.mark_notification_seen(sequence);
+            }
+        }
     }
 
     pub fn mark_session_notifications_read(&self, up_to_sequence: u64) {
@@ -247,6 +259,10 @@ impl ChatRuntime {
     fn take_session(app: &AppHandle, session: &mut Option<ChatSession>) -> Option<ChatSession> {
         let session = session.take()?;
         session.engine.shutdown();
+        if let Some(desktop) = app.try_state::<crate::desktop_notifications::DesktopNotifications>()
+        {
+            desktop.clear_pending_channel();
+        }
         app.state::<StateSyncer>()
             .update("channel_cache", ChannelCache::default(), true);
         Some(session)
@@ -357,7 +373,7 @@ impl ChatRuntime {
             (session.engine.clone(), seeds)
         };
         for (provider, login, stream_id) in seeds {
-            engine.seed_went_live_channel(provider, &login, stream_id.as_deref());
+            engine.seed_go_live_channel(provider, &login, stream_id.as_deref());
         }
     }
 }

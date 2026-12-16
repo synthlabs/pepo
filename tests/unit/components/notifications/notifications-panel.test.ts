@@ -122,9 +122,9 @@ function makeMention(
 	};
 }
 
-function makeWentLive(sequence: number): SessionNotification {
+function makeGoLive(sequence: number): SessionNotification {
 	return {
-		kind: 'went_live',
+		kind: 'go_live',
 		sequence,
 		provider: 'twitch',
 		timestamp: '2026-12-13T12:05:00Z',
@@ -158,7 +158,7 @@ afterEach(async () => {
 });
 
 describe('NotificationsPanel', () => {
-	it('renders rich mention and went-live rows newest-first, filters by type, and keeps user clicks separate from channel navigation', async () => {
+	it('renders rich mention and go-live rows newest-first, filters by type, and keeps user clicks separate from channel navigation', async () => {
 		const host = document.createElement('div');
 		document.body.append(host);
 		const openedChannels: Array<[string, string]> = [];
@@ -170,7 +170,7 @@ describe('NotificationsPanel', () => {
 			latest_sequence: 2,
 			last_read_sequence: 1,
 			seen_sequences: [],
-			items: [makeMention(1), makeWentLive(2)]
+			items: [makeMention(1), makeGoLive(2)]
 		};
 
 		mounted = mount(NotificationsPanel, {
@@ -206,7 +206,7 @@ describe('NotificationsPanel', () => {
 		await flushUi();
 		expect(openedChannels).toEqual([['twitch', 'maya']]);
 
-		// Clicking the went-live row opens its channel.
+		// Clicking the go-live row opens its channel.
 		rows[0].click();
 		await flushUi();
 		expect(openedChannels).toEqual([
@@ -220,10 +220,10 @@ describe('NotificationsPanel', () => {
 		expect(host.querySelectorAll('[data-notification-row]').length).toBe(1);
 		expect(host.querySelector('[data-notification-row="mention"]')).not.toBeNull();
 
-		host.querySelector<HTMLButtonElement>('[data-notifications-filter="went_live"]')!.click();
+		host.querySelector<HTMLButtonElement>('[data-notifications-filter="go_live"]')!.click();
 		await flushUi();
 		expect(host.querySelectorAll('[data-notification-row]').length).toBe(1);
-		expect(host.querySelector('[data-notification-row="went_live"]')).not.toBeNull();
+		expect(host.querySelector('[data-notification-row="go_live"]')).not.toBeNull();
 
 		// Read watermark is NOT sent while still open; it flushes once on unmount/close.
 		expect(readMarks).toEqual([]);
@@ -259,7 +259,7 @@ describe('NotificationsPanel', () => {
 		const allEmpty = host.querySelector<HTMLElement>('[data-notifications-empty="all"]')!;
 		expect(allEmpty).not.toBeNull();
 		expect(allEmpty.textContent).toContain('No notifications yet');
-		expect(allEmpty.textContent).toContain('Mentions and go-live alerts from this session.');
+		expect(allEmpty.textContent).toContain('Mentions and live alerts from this session.');
 		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 		const clearBtn = host.querySelector<HTMLButtonElement>('[data-notifications-clear]')!;
 		expect(clearBtn.disabled).toBe(true);
@@ -272,13 +272,13 @@ describe('NotificationsPanel', () => {
 		expect(mentionsEmpty.textContent).toContain('Messages with your username in them.');
 		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 
-		host.querySelector<HTMLButtonElement>('[data-notifications-filter="went_live"]')!.click();
+		host.querySelector<HTMLButtonElement>('[data-notifications-filter="go_live"]')!.click();
 		await flushUi();
 		const unconfiguredEmpty = host.querySelector<HTMLElement>(
-			'[data-notifications-empty="went_live"]'
+			'[data-notifications-empty="go_live"]'
 		)!;
 		expect(unconfiguredEmpty).not.toBeNull();
-		expect(unconfiguredEmpty.textContent).toContain("Go-live alerts aren't set up");
+		expect(unconfiguredEmpty.textContent).toContain("Live alerts aren't set up");
 		expect(unconfiguredEmpty.textContent).toContain(
 			'Turn them on and pick which channels to alert on.'
 		);
@@ -290,14 +290,14 @@ describe('NotificationsPanel', () => {
 		expect(settingsOpened).toBe(1);
 
 		const configuredSettings = structuredClone(DEFAULT_APP_SETTINGS);
-		configuredSettings.notifications.went_live_enabled = true;
-		configuredSettings.notifications.went_live_channels = [{ provider: 'twitch', login: 'luna' }];
+		configuredSettings.notifications.go_live_enabled = true;
+		configuredSettings.notifications.go_live_channels = [{ provider: 'twitch', login: 'luna' }];
 		native.emitSettings(configuredSettings);
 		await flushUi();
 		const configuredEmpty = host.querySelector<HTMLElement>(
-			'[data-notifications-empty="went_live"]'
+			'[data-notifications-empty="go_live"]'
 		)!;
-		expect(configuredEmpty.textContent).toContain('No go-live alerts yet');
+		expect(configuredEmpty.textContent).toContain('No live alerts yet');
 		expect(configuredEmpty.textContent).toContain('Updates when a configured channel goes live.');
 		expect(host.querySelector('[data-notifications-empty-settings]')).toBeNull();
 		expect(cleared).toBe(0);
@@ -313,7 +313,7 @@ describe('NotificationsPanel', () => {
 			latest_sequence: 4,
 			last_read_sequence: 0,
 			seen_sequences: [3],
-			items: [makeMention(1), makeWentLive(2), makeMention(3), makeMention(4)]
+			items: [makeMention(1), makeGoLive(2), makeMention(3), makeMention(4)]
 		};
 
 		mounted = mount(NotificationsPanel, {

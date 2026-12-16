@@ -21,8 +21,8 @@ pub use ingress::ProviderId;
 use ingress::{IngestOutcome, RoomRoute};
 use membership::Membership;
 use notifications::{
-    DesktopMention, DesktopWentLive, MentionNotification, SessionNotifications,
-    SessionNotificationsState, WentLiveNotification,
+    DesktopGoLive, DesktopMention, GoLiveNotification, MentionNotification, SessionNotifications,
+    SessionNotificationsState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -254,7 +254,10 @@ pub type UserDirectoryPublisher = Arc<dyn Fn(users::UserDirectoryState) + Send +
 pub type SessionNotificationsPublisher = Arc<dyn Fn(SessionNotificationsState) + Send + Sync>;
 pub type MainWindowVisibilityProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct ChatEngine {
+    session_id: u64,
     pub state: Mutex<EngineState>,
     changed: watch::Sender<u64>,
     timestamps: TimestampLabels,
@@ -268,6 +271,10 @@ pub struct ChatEngine {
 }
 
 impl ChatEngine {
+    pub fn session_id(&self) -> u64 {
+        self.session_id
+    }
+
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }
@@ -428,6 +435,7 @@ impl ChatEngine {
         let (changed, _) = watch::channel(0);
         let (users_changed, _) = watch::channel(0);
         Arc::new(Self {
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             timestamps: TimestampLabels::new(&settings),
             state: Mutex::new(EngineState {
                 active: true,
@@ -488,6 +496,16 @@ impl ChatEngine {
         self.state.lock().unwrap().notifications.snapshot()
     }
 
+    pub fn mark_notification_seen(&self, sequence: u64) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            state.active && state.notifications.mark_item_seen(sequence)
+        };
+        if changed {
+            self.publish_notifications();
+        }
+    }
+
     pub fn mark_notifications_read(&self, up_to_sequence: u64) {
         let changed = {
             let mut state = self.state.lock().unwrap();
@@ -524,14 +542,11 @@ impl ChatEngine {
         self.state.lock().unwrap().notifications.mentions(provider)
     }
 
-    pub fn went_live_notifications_for(
-        &self,
-        provider: ProviderId,
-    ) -> Vec<Arc<WentLiveNotification>> {
-        self.state.lock().unwrap().notifications.went_live(provider)
+    pub fn go_live_notifications_for(&self, provider: ProviderId) -> Vec<Arc<GoLiveNotification>> {
+        self.state.lock().unwrap().notifications.go_live(provider)
     }
 
-    pub(crate) fn seed_went_live_channel(
+    pub(crate) fn seed_go_live_channel(
         &self,
         provider: ProviderId,
         login: &str,
@@ -546,20 +561,20 @@ impl ChatEngine {
             .seed_channel_live(provider, login, stream_id);
     }
 
-    pub(crate) fn observe_went_live_poll(
+    pub(crate) fn observe_go_live_poll(
         &self,
         provider: ProviderId,
         channels: &HashMap<String, ChannelStatus>,
-    ) -> Vec<DesktopWentLive> {
-        self.observe_went_live_poll_at(provider, channels, &jiff::Timestamp::now().to_string())
+    ) -> Vec<DesktopGoLive> {
+        self.observe_go_live_poll_at(provider, channels, &jiff::Timestamp::now().to_string())
     }
 
-    pub(crate) fn observe_went_live_poll_at(
+    pub(crate) fn observe_go_live_poll_at(
         &self,
         provider: ProviderId,
         channels: &HashMap<String, ChannelStatus>,
         timestamp: &str,
-    ) -> Vec<DesktopWentLive> {
+    ) -> Vec<DesktopGoLive> {
         let formatted_time = self.timestamps.current().label(timestamp);
         let (recorded, alerts) = {
             let mut state = self.state.lock().unwrap();
@@ -569,6 +584,7 @@ impl ChatEngine {
             let settings = state.notification_settings.clone();
             state.notifications.observe_directory_poll(
                 provider,
+                self.session_id,
                 channels,
                 &settings,
                 timestamp,
@@ -606,7 +622,9 @@ impl ChatEngine {
             return IngestOutcome::Rejected;
         }
         let (mention_recorded, desktop_mention) = match mention {
-            Some(mention) => state.record_mention(provider, mention, main_window_active),
+            Some(mention) => {
+                state.record_mention(provider, self.session_id, mention, main_window_active)
+            }
             None => (false, None),
         };
         drop(state);
@@ -1292,6 +1310,7 @@ impl EngineState {
     fn record_mention(
         &mut self,
         provider: ProviderId,
+        session_id: u64,
         mention: MentionNotification,
         main_window_active: bool,
     ) -> (bool, Option<DesktopMention>) {
@@ -1307,9 +1326,9 @@ impl EngineState {
                     && matches!(&lease.kind, LeaseKind::Room(login) if login.eq_ignore_ascii_case(&mention.channel_login))
             });
 
-        let Some(mention) = self
-            .notifications
-            .record_mention(provider, mention, seen_at_arrival)
+        let Some((sequence, mention)) =
+            self.notifications
+                .record_mention(provider, mention, seen_at_arrival)
         else {
             return (false, None);
         };
@@ -1330,6 +1349,9 @@ impl EngineState {
         (
             true,
             Some(DesktopMention {
+                provider,
+                session_id,
+                sequence,
                 mention,
                 only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
                 play_sound: self.notification_settings.sound_enabled,

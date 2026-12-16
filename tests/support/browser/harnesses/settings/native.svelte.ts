@@ -86,12 +86,31 @@ export const native: any = (window.settingsNative = {
 	userCardOpens: [],
 	markReadCalls: [],
 	clearNotificationsCalls: 0,
+	pendingNotificationChannel: null as { provider: string; channel_login: string } | null,
 	setNotifications(next: any) {
 		const store = this.states.session_notifications;
 		if (!store) return;
 		store.obj = structuredClone(next);
 		store.committed = structuredClone(next);
 		store.revision = (store.revision ?? 0) + 1;
+	},
+	clickDesktopNotification(target: { provider: string; channel_login: string }, sequence?: number) {
+		if (typeof sequence === 'number') {
+			const store = this.states.session_notifications;
+			if (store?.obj && sequence > (store.obj.last_read_sequence ?? 0)) {
+				const seen = new Set<number>(store.obj.seen_sequences ?? []);
+				if (!seen.has(sequence)) {
+					seen.add(sequence);
+					store.obj = {
+						...store.obj,
+						seen_sequences: [...seen].sort((a, b) => a - b)
+					};
+					store.revision = (store.revision ?? 0) + 1;
+				}
+			}
+		}
+		this.pendingNotificationChannel = structuredClone(target);
+		window.translationNative?.emitEvent?.('desktop_notification_action', null);
 	}
 });
 export const appErrors = {
@@ -267,7 +286,12 @@ export const commands = {
 		};
 	},
 	openDesktopNotificationSettings: async () => ({ status: 'ok' as const, data: null }),
-	resolveWentLiveChannel: async (provider: string, login: string) => {
+	takePendingNotificationChannel: async () => {
+		const next = native.pendingNotificationChannel;
+		native.pendingNotificationChannel = null;
+		return next;
+	},
+	resolveGoLiveChannel: async (provider: string, login: string) => {
 		const normalized = login.trim().toLowerCase();
 		native.resolvedChannels.push({ provider, login: normalized });
 		if (normalized === 'missing' || normalized === 'ghost') {

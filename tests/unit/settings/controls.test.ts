@@ -25,8 +25,8 @@ describe('settings controls', () => {
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
-			went_live_enabled: true,
-			went_live_channels: []
+			go_live_enabled: true,
+			go_live_channels: []
 		} as const;
 		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
 		delete (legacy.chat as unknown as Record<string, unknown>).highlight_mentions;
@@ -58,7 +58,7 @@ describe('settings controls', () => {
 			desktop_enabled: true,
 			sound_enabled: false,
 			mentions_enabled: false,
-			went_live_enabled: false,
+			go_live_enabled: false,
 			mention_alert_mode: 'only_when_unfocused',
 			alert_for_visible_mentions: true,
 			mention_match_case: true,
@@ -69,7 +69,7 @@ describe('settings controls', () => {
 			'desktop_enabled',
 			'sound_enabled',
 			'mentions_enabled',
-			'went_live_enabled'
+			'go_live_enabled'
 		]);
 		for (const [field, value] of Object.entries(changes)) {
 			const control = SETTINGS_CONTROLS.find((control) => control.id === `notifications.${field}`)!;
@@ -81,12 +81,14 @@ describe('settings controls', () => {
 		expect(saved.notifications).toMatchObject(changes);
 
 		const channelListControl = SETTINGS_CONTROLS.find(
-			(control) => control.id === 'notifications.went_live_channels'
+			(control) => control.id === 'notifications.go_live_channels'
 		)!;
 		expect(channelListControl).toMatchObject({
 			category: 'notifications',
-			kind: 'went-live-channels'
+			kind: 'go-live-channels'
 		});
+		expect(matchingControls('live channels')).toContain(channelListControl);
+		expect(matchingControls('go-live channels')).toContain(channelListControl);
 		expect(matchingControls('went-live channels')).toContain(channelListControl);
 
 		expect(resetSettingsPatch('chat').chat?.highlight_mentions).toBe(true);
