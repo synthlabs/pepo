@@ -26,6 +26,7 @@ unsafe extern "C" {
         callback: Callback,
     );
     fn pepo_macos_open_notification_settings() -> bool;
+    fn pepo_macos_play_notification_sound();
 }
 
 pub(super) fn available() -> bool {
@@ -113,4 +114,8 @@ pub(super) async fn open_settings(app: &tauri::AppHandle) -> Result<(), String> 
         Ok(true) => Ok(()),
         _ => Err("Could not open macOS Notification Settings.".into()),
     }
+}
+
+pub(super) fn play_notification_sound() {
+    unsafe { pepo_macos_play_notification_sound() }
 }

@@ -1487,7 +1487,7 @@ fn offline_to_live_switch_retains_followed_and_unfollowed_rooms_for_mentions() {
         let outcome = e.insert_live_message(ProviderId::TWITCH, msg, Some(mention));
         assert!(matches!(
             outcome,
-            ingress::IngestOutcome::Accepted(Some(ref alert))
+            ingress::IngestOutcome::Accepted(Some(notifications::MentionAlert::Desktop(ref alert)))
                 if alert.mention.channel_login == room && !alert.only_when_unfocused
         ));
         assert_eq!(e.history_for(ProviderId::TWITCH, room).len(), 1);

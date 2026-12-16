@@ -34,7 +34,7 @@ describe('settings helpers', () => {
 			sound_enabled: true,
 			mentions_enabled: true,
 			mention_alert_mode: 'every_joined_chat',
-			alert_for_visible_mentions: false,
+			visible_mention_alert_mode: 'off',
 			mention_match_case: false,
 			mention_match_whole_username: true,
 			mention_match_bare_username: true,
@@ -56,7 +56,7 @@ describe('settings helpers', () => {
 			sound_enabled: false,
 			mentions_enabled: true,
 			mention_alert_mode: 'only_when_unfocused',
-			alert_for_visible_mentions: false,
+			visible_mention_alert_mode: 'off',
 			mention_match_case: true,
 			mention_match_whole_username: false,
 			mention_match_bare_username: false,
@@ -68,14 +68,18 @@ describe('settings helpers', () => {
 
 		const invalidSound = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
 		invalidSound.notifications.sound_enabled = 'no';
-		invalidSound.notifications.alert_for_visible_mentions = 'yes';
+		invalidSound.notifications.visible_mention_alert_mode = 'yes';
 		const normalizedInvalid = normalizeAppSettings(invalidSound);
 		expect(normalizedInvalid.notifications.sound_enabled).toBe(true);
-		expect(normalizedInvalid.notifications.alert_for_visible_mentions).toBe(false);
+		expect(normalizedInvalid.notifications.visible_mention_alert_mode).toBe('off');
 
-		const visibleAlerts = structuredClone(DEFAULT_APP_SETTINGS);
-		visibleAlerts.notifications.alert_for_visible_mentions = true;
-		expect(normalizeAppSettings(visibleAlerts).notifications.alert_for_visible_mentions).toBe(true);
+		for (const mode of ['off', 'sound_only', 'desktop_alert'] as const) {
+			const visibleAlerts = structuredClone(DEFAULT_APP_SETTINGS);
+			visibleAlerts.notifications.visible_mention_alert_mode = mode;
+			expect(normalizeAppSettings(visibleAlerts).notifications.visible_mention_alert_mode).toBe(
+				mode
+			);
+		}
 
 		const channels = structuredClone(DEFAULT_APP_SETTINGS);
 		channels.notifications.go_live_enabled = true;

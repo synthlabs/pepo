@@ -136,6 +136,7 @@ features = [
     "Foundation",
     "UI_Notifications",
     "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Storage_EnhancedStorage",
     "Win32_System_Com",

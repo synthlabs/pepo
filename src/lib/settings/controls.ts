@@ -433,13 +433,25 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...notificationsMore,
-		id: 'notifications.alert_for_visible_mentions',
-		path: 'notifications.alert_for_visible_mentions',
-		label: 'Alert for visible mentions',
+		id: 'notifications.visible_mention_alert_mode',
+		path: 'notifications.visible_mention_alert_mode',
+		label: 'Visible mention alerts',
 		description:
-			'Still send desktop alerts and sounds for mentions in the active live chat, using your existing alert and focus rules. Visible mentions remain marked read.',
-		keywords: ['visible', 'active chat', 'suppress', 'unread', 'sound'],
-		kind: 'toggle'
+			'Choose whether mentions in the active live chat play a sound, send a desktop alert, or stay silent. Visible mentions remain marked read.',
+		keywords: [
+			'visible',
+			'active chat',
+			'suppress',
+			'unread',
+			'sound',
+			'alert for visible mentions'
+		],
+		kind: 'select',
+		options: [
+			{ value: 'off', label: 'Off' },
+			{ value: 'sound_only', label: 'Sound only' },
+			{ value: 'desktop_alert', label: 'Desktop alert' }
+		]
 	},
 	{
 		...notificationsMore,

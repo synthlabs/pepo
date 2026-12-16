@@ -465,6 +465,21 @@ fn build_toast_xml(
     Ok(doc)
 }
 
+pub(super) fn play_notification_sound() {
+    use windows::core::w;
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+
+    // Respects the user's configured Windows Notification sound asynchronously without
+    // falling back to a generic beep if Notification.Default is set to None.
+    unsafe {
+        let _ = PlaySoundW(
+            w!("Notification.Default"),
+            None,
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

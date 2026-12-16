@@ -1,6 +1,6 @@
 use super::moderation::ModerationEvent;
 use super::notices::NoticeEvent;
-use super::notifications::{self, DesktopMention, MentionRecipient};
+use super::notifications::{self, MentionAlert, MentionRecipient};
 use super::ChatEngine;
 use crate::badgemanager::Badge;
 use crate::emote::cache::EmoteCacheTrait;
@@ -91,7 +91,7 @@ pub(crate) trait IngressContext: Send + Sync {
 #[must_use]
 pub(crate) enum IngestOutcome {
     Rejected,
-    Accepted(Option<DesktopMention>),
+    Accepted(Option<MentionAlert>),
 }
 
 #[derive(Clone)]

@@ -174,3 +174,9 @@ bool pepo_macos_open_notification_settings(void) {
     NSString *url = [@"x-apple.systempreferences:" stringByAppendingString:pane];
     return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
 }
+
+void pepo_macos_play_notification_sound(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSBeep();
+    });
+}

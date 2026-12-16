@@ -545,7 +545,7 @@ export type NotificationSettings = {
 	sound_enabled: boolean,
 	mentions_enabled: boolean,
 	mention_alert_mode: MentionAlertMode,
-	alert_for_visible_mentions: boolean,
+	visible_mention_alert_mode: VisibleMentionAlertMode,
 	mention_match_case: boolean,
 	mention_match_whole_username: boolean,
 	mention_match_bare_username: boolean,
@@ -789,6 +789,8 @@ export type UserToken = {
 	expires_in: number,
 	profile_image_url?: string,
 };
+
+export type VisibleMentionAlertMode = "off" | "sound_only" | "desktop_alert";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

@@ -21,8 +21,8 @@ pub use ingress::ProviderId;
 use ingress::{IngestOutcome, RoomRoute};
 use membership::Membership;
 use notifications::{
-    DesktopGoLive, DesktopMention, GoLiveNotification, MentionNotification, SessionNotifications,
-    SessionNotificationsState,
+    DesktopGoLive, DesktopMention, GoLiveNotification, MentionAlert, MentionNotification,
+    SessionNotifications, SessionNotificationsState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -1313,8 +1313,8 @@ impl EngineState {
         session_id: u64,
         mention: MentionNotification,
         main_window_active: bool,
-    ) -> (bool, Option<DesktopMention>) {
-        use crate::types::MentionAlertMode;
+    ) -> (bool, Option<MentionAlert>) {
+        use crate::types::{MentionAlertMode, VisibleMentionAlertMode};
 
         let seen_at_arrival = main_window_active
             && self.visible_live_chat.as_ref().is_some_and(|visible| {
@@ -1332,8 +1332,17 @@ impl EngineState {
         else {
             return (false, None);
         };
-        if seen_at_arrival && !self.notification_settings.alert_for_visible_mentions {
-            return (true, None);
+        if seen_at_arrival {
+            match self.notification_settings.visible_mention_alert_mode {
+                VisibleMentionAlertMode::Off => return (true, None),
+                VisibleMentionAlertMode::SoundOnly => {
+                    let alert = (self.notification_settings.mentions_enabled
+                        && self.notification_settings.sound_enabled)
+                        .then_some(MentionAlert::SoundOnly);
+                    return (true, alert);
+                }
+                VisibleMentionAlertMode::DesktopAlert => {}
+            }
         }
         let mode = self.notification_settings.mention_alert_mode;
         if !self.notification_settings.desktop_enabled
@@ -1348,14 +1357,14 @@ impl EngineState {
         }
         (
             true,
-            Some(DesktopMention {
+            Some(MentionAlert::Desktop(DesktopMention {
                 provider,
                 session_id,
                 sequence,
                 mention,
                 only_when_unfocused: mode == MentionAlertMode::OnlyWhenUnfocused,
                 play_sound: self.notification_settings.sound_enabled,
-            }),
+            })),
         )
     }
 

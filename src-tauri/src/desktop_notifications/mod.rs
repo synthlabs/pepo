@@ -10,6 +10,8 @@ mod plugin;
 mod windows;
 
 pub(crate) const DESKTOP_NOTIFICATION_ACTION_EVENT: &str = "desktop_notification_action";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(crate) const DESKTOP_NOTIFICATION_SOUND_EVENT: &str = "desktop_notification_sound";
 
 const EXAMPLE_SENDER: &str = "Pepo";
 const EXAMPLE_CHANNEL: &str = "chat";
@@ -484,6 +486,42 @@ pub(crate) fn send_desktop_notification(
             tracing::warn!("could not submit desktop notification");
         }
     });
+}
+
+pub(crate) fn play_notification_sound(
+    app: &AppHandle,
+    engine: std::sync::Weak<crate::chat::ChatEngine>,
+) {
+    if !engine.upgrade().is_some_and(|engine| engine.active()) {
+        return;
+    }
+    let sound_enabled = app
+        .try_state::<DesktopNotifications>()
+        .is_some_and(|desktop| desktop.confirmation.lock().unwrap().sound_enabled);
+    if !sound_enabled {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        windows::play_notification_sound();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos::play_notification_sound();
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = app.emit_to(
+            crate::MAIN_WINDOW_LABEL,
+            DESKTOP_NOTIFICATION_SOUND_EVENT,
+            (),
+        );
+    }
 }
 
 #[cfg(test)]

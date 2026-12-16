@@ -6,6 +6,7 @@
 		bindDesktopNotificationNavigation,
 		takePendingNotificationChannel
 	} from '$lib/stores/notifications.svelte';
+	import { bindNotificationSoundFallback } from '$lib/notifications/sound';
 	import { TranslationSession, TRANSLATION_CONTEXT } from '$lib/translation/session.svelte';
 	import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
@@ -92,7 +93,7 @@
 
 	onMount(() => {
 		if (!isTauri) return;
-		return bindDesktopNotificationNavigation({
+		const stopNavigation = bindDesktopNotificationNavigation({
 			listen: (event, handler) => listen(event, () => handler()),
 			takePending: takePendingNotificationChannel,
 			openChannel: (target) => {
@@ -108,6 +109,13 @@
 				);
 			}
 		});
+		const stopSound = bindNotificationSoundFallback({
+			listen: (event, handler) => listen(event, () => handler())
+		});
+		return () => {
+			stopNavigation();
+			stopSound();
+		};
 	});
 
 	onMount(() => {

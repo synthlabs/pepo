@@ -538,25 +538,35 @@ test('visible mentions track live-edge/overlay visibility, preserve chat highlig
 		{ seq: '1', unread: true }
 	]);
 
-	// Morphing to Settings overlay keeps chat covered; toggle Alert for visible mentions under More options.
+	// Morphing to Settings overlay keeps chat covered; switch Visible mention alerts under More options.
 	await evaluate(`document.querySelector('[data-notifications-settings]').click()`);
 	await waitFor(
 		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
 	);
 	await waitFor(`window.chatNative.currentVisibility === null`);
 	await evaluate(`document.querySelector('[aria-controls="settings-more-notifications"]').click()`);
-	await waitFor(`!!document.querySelector('#setting-notifications-alert_for_visible_mentions')`);
+	await waitFor(`!!document.querySelector('#setting-notifications-visible_mention_alert_mode')`);
 	assert.equal(
 		await evaluate<string | null>(
-			`document.querySelector('#setting-notifications-alert_for_visible_mentions')?.getAttribute('aria-checked')`
+			`document.querySelector('#setting-notifications-visible_mention_alert_mode')?.value`
 		),
-		'false'
+		'off'
 	);
-	await evaluate(
-		`document.querySelector('#setting-notifications-alert_for_visible_mentions').click()`
-	);
+	await evaluate(`(() => {
+		const select = document.querySelector('#setting-notifications-visible_mention_alert_mode');
+		select.value = 'sound_only';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+	})()`);
 	await waitFor(
-		`document.querySelector('#setting-notifications-alert_for_visible_mentions')?.getAttribute('aria-checked') === 'true'`
+		`document.querySelector('#setting-notifications-visible_mention_alert_mode')?.value === 'sound_only'`
+	);
+	await evaluate(`(() => {
+		const select = document.querySelector('#setting-notifications-visible_mention_alert_mode');
+		select.value = 'desktop_alert';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+	})()`);
+	await waitFor(
+		`document.querySelector('#setting-notifications-visible_mention_alert_mode')?.value === 'desktop_alert'`
 	);
 
 	// Closing Settings overlay restores live-chat visibility for rooma and badge is cleared after Notifications flushed read.
