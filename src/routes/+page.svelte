@@ -616,6 +616,10 @@
 		transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
+	.login-logo-stage[data-login-phase='waitingForDeviceCode'] .login-logo {
+		transform: scale(0.9) translateX(-2.5%);
+	}
+
 	.login-logo-stage[data-login-phase='deviceCode'] .login-logo {
 		transform: scale(0.65) translateX(-2.5%);
 		transition: transform 520ms cubic-bezier(0.16, 1, 0.3, 1);

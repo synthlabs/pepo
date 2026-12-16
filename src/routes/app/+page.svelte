@@ -83,7 +83,8 @@
 <div class="flex h-full w-full flex-col items-center justify-center">
 	<img
 		bind:this={logoEl}
-		class="size-24 -translate-x-[2.5%] select-none"
+		class="size-20 -translate-x-[2.5%] select-none"
+		data-home-logo
 		alt="The project logo"
 		src="/pepo.png"
 		draggable="false"

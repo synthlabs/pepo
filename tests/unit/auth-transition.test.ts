@@ -60,7 +60,7 @@ describe('login-to-app handoff helper', () => {
 		expect(consumeLoginHandoff('logo')).toBeNull();
 	});
 
-	it('runs the /app logo FLIP and checkmark fade immediately without duplicating translateX', async () => {
+	it('runs the /app logo FLIP (position + scale) and checkmark fade immediately without duplicating translateX', async () => {
 		Object.defineProperty(window, 'matchMedia', {
 			configurable: true,
 			writable: true,
@@ -94,7 +94,7 @@ describe('login-to-app handoff helper', () => {
 
 		const rectSpy = vi
 			.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-			.mockReturnValue(new DOMRect(520, 312, 96, 96));
+			.mockReturnValue(new DOMRect(528, 320, 80, 80));
 
 		try {
 			setLoginHandoff({
@@ -108,13 +108,16 @@ describe('login-to-app handoff helper', () => {
 			flushSync();
 
 			expect(target.querySelector('[data-handoff-check]')).not.toBeNull();
+			const homeLogo = target.querySelector('[data-home-logo]');
+			expect(homeLogo?.classList.contains('size-20')).toBe(true);
+			expect(homeLogo?.classList.contains('size-24')).toBe(false);
 
 			const logoCall = calls.find((call) => call.tagName === 'img');
 			const checkCall = calls.find((call) => call.tagName === 'svg');
 
 			expect(logoCall).toBeDefined();
 			expect(logoCall?.keyframes).toEqual([
-				{ transform: 'translate(-88px, -42px) scale(1, 1)' },
+				{ transform: 'translate(-88px, -42px) scale(1.2, 1.2)' },
 				{ transform: 'translate(0px, 0px) scale(1, 1)' }
 			]);
 			expect(logoCall?.options).toEqual({

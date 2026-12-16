@@ -141,13 +141,14 @@ for (const theme of ['dark', 'light'] as const) {
 		);
 		await page.locator('[data-login-logo-trigger]').click();
 
-		// waitingForDeviceCode: goose stays FULL size (no shrink yet), Twitch icon swaps to compact spinner.
+		// waitingForDeviceCode: goose eases down to 144px anchored at top, Twitch icon swaps to compact spinner.
 		await waitFor(
 			`document.querySelector('[data-login-phase]')?.getAttribute('data-login-phase') === 'waitingForDeviceCode'`
 		);
 		await waitForAnimations('[data-login-logo]');
 		const waitingMetrics = await evaluate<{
 			logoHeight: number;
+			logoTop: number;
 			sameLogo: boolean;
 			sameButton: boolean;
 			expanded: string | null;
@@ -156,9 +157,11 @@ for (const theme of ['dark', 'light'] as const) {
 			hasSpinner: boolean;
 		}>(`(() => {
 			const logo = document.querySelector('[data-login-logo]');
+			const logoRect = logo.getBoundingClientRect();
 			const statusButton = document.querySelector('[data-login-status]');
 			return {
-				logoHeight: Math.round(logo.getBoundingClientRect().height),
+				logoHeight: Math.round(logoRect.height),
+				logoTop: Math.round(logoRect.top),
 				sameLogo: logo === window.__initialLogo,
 				sameButton: statusButton === window.__initialLoginButton,
 				expanded: statusButton?.getAttribute('data-expanded') ?? null,
@@ -167,7 +170,12 @@ for (const theme of ['dark', 'light'] as const) {
 				hasSpinner: !!document.querySelector('[data-login-spinner]')
 			};
 		})()`);
-		assert.equal(waitingMetrics.logoHeight, 160);
+		assert.equal(waitingMetrics.logoHeight, 144);
+		assert.equal(
+			waitingMetrics.logoTop,
+			screen1Metrics.logoTop,
+			'goose should ease down anchored at top during waitingForDeviceCode'
+		);
 		assert.equal(waitingMetrics.sameLogo, true);
 		assert.equal(waitingMetrics.sameButton, true);
 		assert.equal(waitingMetrics.expanded, 'false');
@@ -458,4 +466,111 @@ test('login flow honors prefers-reduced-motion', async ({ app }) => {
 		),
 		'0s'
 	);
+});
+
+test('login-to-app handoff moves and scales the goose from 96px to 80px and fades the checkmark', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor, waitForAnimations } = app;
+	await page.addInitScript(() => {
+		const recorded: Array<{
+			target: 'logo' | 'check';
+			keyframes: Array<Record<string, unknown>>;
+			options: Record<string, unknown> | number | undefined;
+		}> = [];
+		(window as unknown as Record<string, unknown>).__recordedHandoffAnimations = recorded;
+		const originalAnimate = Element.prototype.animate;
+		Element.prototype.animate = function (keyframes, options) {
+			if (this.hasAttribute('data-home-logo') || this.hasAttribute('data-handoff-check')) {
+				recorded.push({
+					target: this.hasAttribute('data-home-logo') ? 'logo' : 'check',
+					keyframes: Array.isArray(keyframes) ? (keyframes as Array<Record<string, unknown>>) : [],
+					options: typeof options === 'object' && options !== null ? { ...options } : options
+				});
+			}
+			return originalAnimate.call(this, keyframes, options);
+		};
+	});
+
+	await app.viewport(960, 720);
+	await page.goto('/?harness=login&quick=authorized&handoff=1', { waitUntil: 'domcontentloaded' });
+	await waitFor(
+		`document.querySelector('[data-post-auth-step]')?.getAttribute('data-post-auth-step') === 'check'`
+	);
+	await waitForAnimations('[data-login-logo]');
+	assert.equal(
+		await evaluate(
+			`Math.round(document.querySelector('[data-login-logo]').getBoundingClientRect().height)`
+		),
+		96
+	);
+
+	await waitFor(`!!document.querySelector('[data-home-logo]')`);
+	const recorded = await evaluate<
+		Array<{
+			target: 'logo' | 'check';
+			keyframes: Array<{ transform?: string }>;
+			options?: { duration?: number };
+		}>
+	>(`window.__recordedHandoffAnimations`);
+
+	const logoAnim = recorded.find((entry) => entry.target === 'logo');
+	const checkAnim = recorded.find((entry) => entry.target === 'check');
+	assert(logoAnim, 'expected /app home logo FLIP animation');
+	assert(checkAnim, 'expected /app handoff checkmark fade animation');
+	assert.equal(logoAnim.options?.duration, 520);
+	assert.equal(logoAnim.keyframes.length, 2);
+	assert.equal(logoAnim.keyframes[1]?.transform, 'translate(0px, 0px) scale(1, 1)');
+
+	const startTransform = logoAnim.keyframes[0]?.transform ?? '';
+	const match = startTransform.match(
+		/^translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)\s+scale\(([\d.]+),\s*([\d.]+)\)$/
+	);
+	assert(match, `unexpected start transform: ${startTransform}`);
+	const dx = Number(match[1]);
+	const dy = Number(match[2]);
+	const sx = Number(match[3]);
+	const sy = Number(match[4]);
+	assert(Math.abs(dx) > 50, `expected horizontal handoff movement, got dx=${dx}`);
+	assert(Math.abs(dy) > 10, `expected vertical handoff movement, got dy=${dy}`);
+	assert(Math.abs(sx - 1.2) < 0.02, `expected sx ~1.2 (96/80), got ${sx}`);
+	assert(Math.abs(sy - 1.2) < 0.02, `expected sy ~1.2 (96/80), got ${sy}`);
+
+	await waitForAnimations('[data-home-logo]');
+	await waitFor(`!document.querySelector('[data-handoff-check]')`);
+	const settled = await evaluate<{ width: number; height: number }>(`(() => {
+		const rect = document.querySelector('[data-home-logo]').getBoundingClientRect();
+		return { width: Math.round(rect.width), height: Math.round(rect.height) };
+	})()`);
+	assert.equal(settled.width, 80);
+	assert.equal(settled.height, 80);
+});
+
+test('login-to-app handoff honors prefers-reduced-motion', async ({ app }) => {
+	const { page, evaluate, waitFor } = app;
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.addInitScript(() => {
+		const recorded: string[] = [];
+		(window as unknown as Record<string, unknown>).__recordedHandoffAnimations = recorded;
+		const originalAnimate = Element.prototype.animate;
+		Element.prototype.animate = function (keyframes, options) {
+			if (this.hasAttribute('data-home-logo') || this.hasAttribute('data-handoff-check')) {
+				recorded.push(this.hasAttribute('data-home-logo') ? 'logo' : 'check');
+			}
+			return originalAnimate.call(this, keyframes, options);
+		};
+	});
+
+	await app.viewport(960, 720);
+	await page.goto('/?harness=login&quick=authorized&handoff=1', { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-home-logo]')`);
+
+	assert.deepEqual(await evaluate<string[]>(`window.__recordedHandoffAnimations`), []);
+	assert.equal(await evaluate(`document.querySelector('[data-handoff-check]')`), null);
+	const settled = await evaluate<{ width: number; height: number }>(`(() => {
+		const rect = document.querySelector('[data-home-logo]').getBoundingClientRect();
+		return { width: Math.round(rect.width), height: Math.round(rect.height) };
+	})()`);
+	assert.equal(settled.width, 80);
+	assert.equal(settled.height, 80);
 });

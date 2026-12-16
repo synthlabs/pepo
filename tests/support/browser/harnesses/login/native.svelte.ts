@@ -1,6 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export const resolve = (value: string) => value;
 
+const HANDOFF_ENABLED =
+	typeof window !== 'undefined' &&
+	new URLSearchParams(window.location.search).get('handoff') === '1';
+
+export const loginRoute = $state({ pathname: '/' });
+
 export const loginNative: any = (window.loginNative = {
 	ready: false,
 	authStore: null as any,
@@ -33,6 +39,9 @@ Object.defineProperty(navigator, 'clipboard', {
 
 export const goto = async (path: string) => {
 	loginNative.navigations.push(path);
+	if (HANDOFF_ENABLED) {
+		loginRoute.pathname = path;
+	}
 };
 
 export const openUrl = async (url: string) => {
