@@ -1287,5 +1287,74 @@ test('bare-word emote Tab completion (picker + inline), mid-sentence :emote reco
 	await pressKey('Tab');
 	await wait(`document.activeElement !== ${INPUT}`);
 	assert.equal(await run<number>('chatNative.searches.length'), searchesBeforeTabDisable);
-	await run('delete chatNative.fixtures');
+
+	// Most-used ranking applies across picker button, colon autocomplete, and Tab completion (picker & inline)
+	await run(
+		`chatNative.updateSettings({ emotes: { tab_completion_enabled: true, tab_completion_mode: 'picker', search_sort_order: 'most_used', track_usage: true } })`
+	);
+	await wait(`chatNative.settings().emotes.tab_completion_enabled === true`);
+	await run(`chatNative.usageCounts = { Kapow: 5, monkaS: 20 }`);
+
+	// Picker button (empty query): pure usage rank across all emotes
+	await app.page.locator('form button[type="button"]').click();
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	assert.deepEqual(
+		await run(
+			`Array.from(document.querySelectorAll('[data-emote-picker] img')).map(img => img.getAttribute('alt'))`
+		),
+		['monkaS', 'Kapow', 'Kappa'],
+		'picker button displays most-used emotes first'
+	);
+	await app.page.locator('form button[type="button"]').click();
+	await wait(`!document.querySelector('[data-emote-picker]')`);
+
+	// Colon autocomplete: prefix tier sorted by usage, substring tier after
+	await type(':ka');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	assert.deepEqual(
+		await run(
+			`Array.from(document.querySelectorAll('[data-emote-picker] img')).map(img => img.getAttribute('alt'))`
+		),
+		['Kapow', 'Kappa', 'monkaS'],
+		'colon autocomplete ranks prefix matches by usage before substring matches'
+	);
+
+	// Tab popup completion
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	assert.deepEqual(
+		await run(
+			`Array.from(document.querySelectorAll('[data-emote-picker] img')).map(img => img.getAttribute('alt'))`
+		),
+		['Kapow', 'Kappa', 'monkaS'],
+		'Tab popup completion ranks prefix matches by usage'
+	);
+	await pressKey('Escape');
+	await wait(`!document.querySelector('[data-emote-picker]')`);
+
+	// Tab inline completion inserts top-ranked match first
+	await run(`chatNative.updateSettings({ emotes: { tab_completion_mode: 'inline' } })`);
+	await wait(`chatNative.settings().emotes.tab_completion_mode === 'inline'`);
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`${INPUT}.value === 'Kapow '`);
+
+	// Switching to default sort order or disabling track_usage reverts to default order
+	await run(
+		`chatNative.updateSettings({ emotes: { tab_completion_mode: 'picker', search_sort_order: 'default' } })`
+	);
+	await wait(`chatNative.settings().emotes.search_sort_order === 'default'`);
+	await type('ka');
+	await pressKey('Tab');
+	await wait(`document.querySelectorAll('[data-emote-picker] button').length === 3`);
+	assert.deepEqual(
+		await run(
+			`Array.from(document.querySelectorAll('[data-emote-picker] img')).map(img => img.getAttribute('alt'))`
+		),
+		['Kappa', 'Kapow', 'monkaS'],
+		'default sort order ignores usage counts'
+	);
+
+	await run('delete chatNative.usageCounts; delete chatNative.fixtures');
 });

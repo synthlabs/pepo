@@ -1,11 +1,12 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::{Arc, RwLock},
 };
 
 use tracing::trace;
 
-use crate::emote::Emote;
+use crate::emote::{usage::ChannelEmoteUsage, Emote};
 
 #[derive(Clone)]
 pub struct EmoteCache {
@@ -83,6 +84,30 @@ impl EmoteCache {
             }
         }
     }
+
+    fn collect_all_matching_emotes(
+        &self,
+        query_lower: &str,
+        cache_index: usize,
+        seen: &mut HashSet<String>,
+        prefix_out: &mut Vec<(usize, String, Emote)>,
+        substring_out: &mut Vec<(usize, String, Emote)>,
+    ) {
+        let store = self.store.read().unwrap();
+        for (name, emote) in store.iter() {
+            let name_lower = name.to_lowercase();
+            let is_prefix = query_lower.is_empty() || name_lower.starts_with(query_lower);
+            let is_substring = !is_prefix && name_lower.contains(query_lower);
+            if (is_prefix || is_substring) && seen.insert(emote.name.clone()) {
+                let target = if is_prefix {
+                    &mut *prefix_out
+                } else {
+                    &mut *substring_out
+                };
+                target.push((cache_index, name_lower, emote.clone()));
+            }
+        }
+    }
 }
 
 impl EmoteCacheTrait for EmoteCache {
@@ -156,6 +181,77 @@ impl MultiCache {
 
     pub fn into_caches(self) -> Vec<EmoteCache> {
         self.caches
+    }
+
+    /// Searches across all caches, keeping prefix matches before non-prefix substring matches,
+    /// and sorts within each tier by hybrid usage `(channel_count, global_count, channel_last,
+    /// global_last)` descending, breaking ties by provider/cache priority and case-insensitive
+    /// emote name. Truncation to `limit` happens after sorting.
+    pub fn search_emotes_ranked(
+        &self,
+        query: &str,
+        limit: usize,
+        usage: &ChannelEmoteUsage,
+    ) -> Vec<Emote> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let query_lower = query.to_lowercase();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut prefix = Vec::new();
+        let mut substring = Vec::new();
+        for (cache_index, cache) in self.caches.iter().enumerate() {
+            cache.collect_all_matching_emotes(
+                &query_lower,
+                cache_index,
+                &mut seen,
+                &mut prefix,
+                &mut substring,
+            );
+        }
+
+        let sort_tier = |items: &mut Vec<(usize, String, Emote)>| {
+            items.sort_by(|(a_cache, a_lower, a_emote), (b_cache, b_lower, b_emote)| {
+                let (a_ch, a_gl, a_ch_last, a_gl_last) = usage.score_for(&a_emote.name);
+                let (b_ch, b_gl, b_ch_last, b_gl_last) = usage.score_for(&b_emote.name);
+                (
+                    Reverse(a_ch),
+                    Reverse(a_gl),
+                    Reverse(a_ch_last),
+                    Reverse(a_gl_last),
+                    *a_cache,
+                    a_lower.as_str(),
+                    a_emote.name.as_str(),
+                )
+                    .cmp(&(
+                        Reverse(b_ch),
+                        Reverse(b_gl),
+                        Reverse(b_ch_last),
+                        Reverse(b_gl_last),
+                        *b_cache,
+                        b_lower.as_str(),
+                        b_emote.name.as_str(),
+                    ))
+            });
+        };
+
+        sort_tier(&mut prefix);
+        let mut out: Vec<Emote> = prefix
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, emote)| emote)
+            .collect();
+        if !query_lower.is_empty() && out.len() < limit {
+            sort_tier(&mut substring);
+            let remaining = limit - out.len();
+            out.extend(
+                substring
+                    .into_iter()
+                    .take(remaining)
+                    .map(|(_, _, emote)| emote),
+            );
+        }
+        out
     }
 }
 
@@ -428,5 +524,168 @@ mod tests {
                 ("BTTV".to_string(), "bttvka".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn ranked_search_prefers_channel_then_global_then_recency_then_provider_and_alpha() {
+        use crate::emote::usage::EmoteUsageEntry;
+
+        let twitch = cache_with("g", "Twitch", &["zeta", "Alpha", "globalHigh", "chanUsed"]);
+        let seventv = cache_with("g", "7TV", &["tiedOlder", "tiedNewer", "Beta"]);
+        let multi = MultiCache::new(vec![twitch, seventv]);
+
+        let mut usage = ChannelEmoteUsage::default();
+        // Used once in this channel -> beats global-only 50x
+        usage.channel.insert(
+            "chanUsed".into(),
+            EmoteUsageEntry {
+                count: 1,
+                last_used_unix_ms: 100,
+            },
+        );
+        usage.global.insert(
+            "chanUsed".into(),
+            EmoteUsageEntry {
+                count: 1,
+                last_used_unix_ms: 100,
+            },
+        );
+        // Heavy global usage (0 in this channel)
+        usage.global.insert(
+            "globalHigh".into(),
+            EmoteUsageEntry {
+                count: 50,
+                last_used_unix_ms: 500,
+            },
+        );
+        // Same global count, different recency
+        usage.global.insert(
+            "tiedOlder".into(),
+            EmoteUsageEntry {
+                count: 5,
+                last_used_unix_ms: 200,
+            },
+        );
+        usage.global.insert(
+            "tiedNewer".into(),
+            EmoteUsageEntry {
+                count: 5,
+                last_used_unix_ms: 300,
+            },
+        );
+
+        let names: Vec<String> = multi
+            .search_emotes_ranked("", 10, &usage)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "chanUsed",
+                "globalHigh",
+                "tiedNewer",
+                "tiedOlder",
+                // Unused: Twitch (cache 0) alphabetically, then 7TV (cache 1) alphabetically
+                "Alpha",
+                "zeta",
+                "Beta",
+            ]
+        );
+    }
+
+    #[test]
+    fn ranked_search_keeps_prefix_before_substring_and_applies_limit_after_sorting() {
+        use crate::emote::usage::EmoteUsageEntry;
+
+        let twitch = cache_with("g", "Twitch", &["Kappa", "Kapow", "monkaS"]);
+        let seventv = cache_with("g", "7TV", &["kawaii"]);
+        let multi = MultiCache::new(vec![twitch, seventv]);
+
+        let mut usage = ChannelEmoteUsage::default();
+        // Substring match has huge usage, yet must still appear after prefix matches.
+        usage.channel.insert(
+            "monkaS".into(),
+            EmoteUsageEntry {
+                count: 99,
+                last_used_unix_ms: 9_000,
+            },
+        );
+        usage.global.insert(
+            "monkaS".into(),
+            EmoteUsageEntry {
+                count: 99,
+                last_used_unix_ms: 9_000,
+            },
+        );
+        // Prefix match in later provider (7TV) has usage -> must beat Twitch prefix matches even with limit=1.
+        usage.channel.insert(
+            "kawaii".into(),
+            EmoteUsageEntry {
+                count: 3,
+                last_used_unix_ms: 1_000,
+            },
+        );
+        usage.global.insert(
+            "kawaii".into(),
+            EmoteUsageEntry {
+                count: 3,
+                last_used_unix_ms: 1_000,
+            },
+        );
+
+        let all: Vec<String> = multi
+            .search_emotes_ranked("ka", 10, &usage)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(all, vec!["kawaii", "Kapow", "Kappa", "monkaS"]);
+
+        let top_one: Vec<String> = multi
+            .search_emotes_ranked("ka", 1, &usage)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(top_one, vec!["kawaii"]);
+    }
+
+    #[test]
+    fn ranked_search_preserves_first_hit_provider_deduplication() {
+        use crate::emote::usage::EmoteUsageEntry;
+
+        let twitch = EmoteCache::new("g".into(), "Twitch".into());
+        twitch.set_emote(
+            "LUL".into(),
+            Emote {
+                id: "twitch-lul".into(),
+                name: "LUL".into(),
+                provider: "Twitch".into(),
+                ..Default::default()
+            },
+        );
+        let bttv = EmoteCache::new("g".into(), "BTTV".into());
+        bttv.set_emote(
+            "LUL".into(),
+            Emote {
+                id: "bttv-lul".into(),
+                name: "LUL".into(),
+                provider: "BTTV".into(),
+                ..Default::default()
+            },
+        );
+        let multi = MultiCache::new(vec![twitch, bttv]);
+        let mut usage = ChannelEmoteUsage::default();
+        usage.global.insert(
+            "LUL".into(),
+            EmoteUsageEntry {
+                count: 5,
+                last_used_unix_ms: 100,
+            },
+        );
+
+        let results = multi.search_emotes_ranked("lu", 10, &usage);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].provider, "Twitch");
+        assert_eq!(results[0].id, "twitch-lul");
     }
 }

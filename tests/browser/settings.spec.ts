@@ -605,6 +605,13 @@ for (const scenario of cases) {
 			true,
 			`${scenario.name} Emotes selects share identical width (spread=${emoteAlignment.selectWidthSpread})`
 		);
+		assert.equal(
+			await evaluate(
+				`Boolean(document.querySelector('#settings-more-emotes #setting-emotes-track_usage')) && Boolean(document.querySelector('#settings-more-emotes [data-reset-emote-usage]'))`
+			),
+			true,
+			`${scenario.name} Emotes more options includes Track emote usage toggle and Reset usage history action`
+		);
 		await click('[aria-controls="settings-more-emotes"]');
 
 		await click('[data-settings-category="chat"]');

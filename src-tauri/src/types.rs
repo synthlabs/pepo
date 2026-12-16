@@ -827,6 +827,14 @@ pub enum EmoteTabNoMatchBehavior {
     StayInInput,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EmoteSearchSortOrder {
+    #[default]
+    MostUsed,
+    Default,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct EmoteSettings {
@@ -835,6 +843,8 @@ pub struct EmoteSettings {
     pub tab_completion_enabled: bool,
     pub tab_completion_mode: EmoteTabCompletionMode,
     pub tab_completion_no_match_behavior: EmoteTabNoMatchBehavior,
+    pub search_sort_order: EmoteSearchSortOrder,
+    pub track_usage: bool,
     pub autocomplete_min_chars: usize,
     pub search_debounce_ms: u64,
     pub autocomplete_result_limit: usize,
@@ -852,6 +862,8 @@ impl Default for EmoteSettings {
             tab_completion_enabled: true,
             tab_completion_mode: EmoteTabCompletionMode::Picker,
             tab_completion_no_match_behavior: EmoteTabNoMatchBehavior::MoveFocus,
+            search_sort_order: EmoteSearchSortOrder::MostUsed,
+            track_usage: true,
             autocomplete_min_chars: 2,
             search_debounce_ms: 75,
             autocomplete_result_limit: 25,
@@ -1887,6 +1899,30 @@ mod slow_network_settings_tests {
             serialized["tab_completion_no_match_behavior"],
             "stay_in_input"
         );
+    }
+
+    #[test]
+    fn emote_usage_sorting_settings_default_and_round_trip() {
+        let legacy = serde_json::from_value::<EmoteSettings>(serde_json::json!({
+            "autocomplete_enabled": true
+        }))
+        .unwrap()
+        .normalized();
+        assert_eq!(legacy.search_sort_order, EmoteSearchSortOrder::MostUsed);
+        assert!(legacy.track_usage);
+
+        let configured = serde_json::from_value::<EmoteSettings>(serde_json::json!({
+            "search_sort_order": "default",
+            "track_usage": false
+        }))
+        .unwrap()
+        .normalized();
+        assert_eq!(configured.search_sort_order, EmoteSearchSortOrder::Default);
+        assert!(!configured.track_usage);
+
+        let serialized = serde_json::to_value(&configured).unwrap();
+        assert_eq!(serialized["search_sort_order"], "default");
+        assert_eq!(serialized["track_usage"], false);
     }
 
     #[test]

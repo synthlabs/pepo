@@ -15,7 +15,7 @@ use tracing::{debug, error, info, warn};
 use twitch_api::HelixClient;
 
 use crate::badgemanager::BadgeManager;
-use crate::emote::cache::EmoteCacheTrait;
+use crate::emote::usage::EmoteUsageTracker;
 use crate::emotemanager::EmoteManager;
 use crate::types::{AppSettings, AuthState, ChannelCache};
 
@@ -107,8 +107,22 @@ fn update_state(
         if let Some(cards) = app_handle.try_state::<UserCardRuntime>() {
             cards.sync_settings(&app_handle, user_card_chrome);
         }
+        sync_emote_usage_tracking(&app_handle, settings.emotes.track_usage);
     }
     Ok(outcome)
+}
+
+fn sync_emote_usage_tracking<R: tauri::Runtime>(app_handle: &AppHandle<R>, track_usage: bool) {
+    if !track_usage {
+        if let Some(usage) = app_handle.try_state::<EmoteUsageTracker>() {
+            if let Err(err) = usage.clear_all() {
+                warn!(
+                    error = %err,
+                    "failed to clear emote usage data after disabling tracking"
+                );
+            }
+        }
+    }
 }
 
 fn app_settings(state_syncer: &StateSyncer) -> AppSettings {
@@ -264,6 +278,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             clear_session_notifications,
             resolve_go_live_channel,
             search_emotes,
+            reset_emote_usage,
             chat::runtime::search_mention_users,
             get_network_status,
             begin_background_request,
@@ -341,11 +356,26 @@ async fn search_emotes(
 ) -> Result<Vec<emote::Emote>, String> {
     let emote_manager = emote_manager_ref.lock().await.clone();
     let settings = app_settings(state_syncer.inner());
-    let cache = emote_manager.get_emote_cache(broadcaster_id, &settings.emotes);
-    Ok(cache.search_emotes(
+    Ok(emote_manager.search_emotes(
         &query,
+        &broadcaster_id,
         limit.unwrap_or(settings.emotes.autocomplete_result_limit),
+        &settings.emotes,
     ))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn reset_emote_usage(
+    state_syncer: State<'_, StateSyncer>,
+    usage_tracker: State<'_, EmoteUsageTracker>,
+) -> Result<(), String> {
+    let auth = state_syncer.snapshot::<AuthState>("auth_state");
+    let Some(token) = auth.token else {
+        return Err("Sign in to reset emote usage history.".to_owned());
+    };
+    let account_key = EmoteUsageTracker::account_key(chat::ProviderId::TWITCH, &token.user_id);
+    usage_tracker.reset_account(&account_key)
 }
 
 fn is_auth_failure_error(error: &str) -> bool {
@@ -1024,6 +1054,16 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
             info!("made client");
 
             app.manage(ChatRuntime::default());
+            let emote_usage = EmoteUsageTracker::for_app(app.handle().clone());
+            if !settings.emotes.track_usage {
+                if let Err(err) = emote_usage.clear_all() {
+                    warn!(
+                        error = %err,
+                        "failed to clear emote usage data on startup while tracking is disabled"
+                    );
+                }
+            }
+            app.manage(emote_usage);
 
             let token_manager = TokenManager::new(client.clone(), app.handle().clone());
             app.manage(token_manager);
@@ -1060,6 +1100,8 @@ mod tests {
         assert!(generated.contains("\"update_state\""));
         assert!(generated.contains("\"cancel_login\""));
         assert!(generated.contains("\"relaunch_after_update\""));
+        assert!(generated.contains("\"reset_emote_usage\""));
+        assert!(generated.contains("EmoteSearchSortOrder"));
         assert!(generated.contains("LoginOutcome"));
         assert!(generated.contains("ChannelCacheLoadState"));
         assert!(generated.contains("UserState"));
@@ -1367,5 +1409,28 @@ mod tests {
             .expect("build mock main window");
 
         assert_eq!(window.label(), "main");
+    }
+
+    #[test]
+    fn disabling_emote_usage_tracking_clears_managed_tracker() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock tauri app");
+        let tracker = EmoteUsageTracker::in_memory();
+        let account = EmoteUsageTracker::account_key(chat::ProviderId::TWITCH, "user-1");
+        tracker.record_message_emotes_at(&account, "chan-1", &["LUL".into()], 1_000);
+        app.manage(tracker.clone());
+
+        sync_emote_usage_tracking(app.handle(), true);
+        assert_eq!(
+            tracker.channel_usage(&account, "chan-1").score_for("LUL"),
+            (1, 1, 1_000, 1_000)
+        );
+
+        sync_emote_usage_tracking(app.handle(), false);
+        assert_eq!(
+            tracker.channel_usage(&account, "chan-1").score_for("LUL"),
+            (0, 0, 0, 0)
+        );
     }
 }

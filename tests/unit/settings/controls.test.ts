@@ -350,6 +350,50 @@ describe('settings controls', () => {
 		}
 	});
 
+	it('defaults, searches, resets, and persists emote usage sorting and tracking controls', async () => {
+		const defaults = {
+			search_sort_order: 'most_used',
+			track_usage: true
+		} as const;
+		const legacy = structuredClone(DEFAULT_APP_SETTINGS);
+		delete (legacy.emotes as unknown as Record<string, unknown>).search_sort_order;
+		delete (legacy.emotes as unknown as Record<string, unknown>).track_usage;
+		expect(normalizeAppSettings(legacy).emotes).toMatchObject(defaults);
+
+		let saved = normalizeAppSettings(legacy);
+		const writer = new SettingsAutosave(
+			async (settings) => {
+				saved = structuredClone(settings);
+				return true;
+			},
+			() => {}
+		);
+		writer.receive(saved);
+
+		const sortControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'emotes.search_sort_order'
+		)!;
+		expect(sortControl.category).toBe('emotes');
+		expect(sortControl.group).toBe('Typing & display');
+		expect(sortControl.more ?? false).toBe(false);
+		expect(matchingControls('most used')).toContain(sortControl);
+		expect(await writer.update(controlUpdate(sortControl, 'default'))).toBe(true);
+
+		const trackControl = SETTINGS_CONTROLS.find((control) => control.id === 'emotes.track_usage')!;
+		expect(trackControl.category).toBe('emotes');
+		expect(trackControl.more).toBe(true);
+		expect(matchingControls('track emote usage')).toContain(trackControl);
+		expect(await writer.update(controlUpdate(trackControl, false))).toBe(true);
+
+		expect(saved.emotes).toMatchObject({
+			search_sort_order: 'default',
+			track_usage: false
+		});
+		for (const category of ['emotes', 'all'] as const) {
+			expect(resetSettingsPatch(category).emotes).toMatchObject(defaults);
+		}
+	});
+
 	it('covers user preferences and the approved advanced network controls', () => {
 		expect(matchingControls('sidebar')).toEqual([]);
 		expect(resetSettingsPatch('app')).not.toHaveProperty('layout');

@@ -13,10 +13,11 @@ use crate::emote::{
         bttv::BttvProvider, ffz::FfzProvider, http::provider_client, seventv::SeventvProvider,
         twitch::TwitchProvider, EmoteProvider, GLOBAL_SCOPE_KEY,
     },
+    usage::EmoteUsageTracker,
     Emote,
 };
 use crate::token::TokenManager;
-use crate::types::{EmoteProviderId, EmoteSettings, ProviderSettings};
+use crate::types::{EmoteProviderId, EmoteSearchSortOrder, EmoteSettings, ProviderSettings};
 
 type ProviderRef = Arc<dyn EmoteProvider<MultiCache>>;
 // TODO: switch to a RWLock instead of Mutex
@@ -30,9 +31,11 @@ pub struct EmoteManager {
     client: twitch_api::HelixClient<'static, reqwest::Client>,
     token_manager: Option<TokenManager>,
     persistence: SharedEmoteMetadataStore,
+    usage: EmoteUsageTracker,
     name_cache: SharedMap<String>,
     ephemeral: Arc<Mutex<EphemeralEmotes>>,
     owner: String,
+    account_key: String,
 }
 
 impl EmoteManager {
@@ -41,15 +44,19 @@ impl EmoteManager {
         token_manager: TokenManager,
         app_handle: tauri::AppHandle,
         owner: String,
+        account_key: String,
+        usage: EmoteUsageTracker,
     ) -> EmoteManager {
         EmoteManager {
             providers: Arc::new(Mutex::new(Vec::new())),
             client,
             token_manager: Some(token_manager),
             persistence: Arc::new(TauriEmoteMetadataStore::new(app_handle)),
+            usage,
             name_cache: Default::default(),
             ephemeral: Default::default(),
             owner,
+            account_key,
         }
     }
 
@@ -60,9 +67,11 @@ impl EmoteManager {
             client: twitch_api::HelixClient::with_client(reqwest::Client::new()),
             token_manager: None,
             persistence,
+            usage: EmoteUsageTracker::in_memory(),
             name_cache: Default::default(),
             ephemeral: Default::default(),
             owner: String::new(),
+            account_key: EmoteUsageTracker::account_key(ProviderId::TWITCH, "test-user"),
         }
     }
 
@@ -235,6 +244,41 @@ impl EmoteManager {
 
         tracing::trace!(scope = scope, name = mc.name(), "get emote cache");
         mc
+    }
+
+    pub fn search_emotes(
+        &self,
+        query: &str,
+        broadcaster_id: &str,
+        limit: usize,
+        emote_settings: &EmoteSettings,
+    ) -> Vec<Emote> {
+        let cache = self.get_emote_cache(broadcaster_id.to_owned(), emote_settings);
+        if emote_settings.track_usage
+            && emote_settings.search_sort_order == EmoteSearchSortOrder::MostUsed
+        {
+            let usage = self.usage.channel_usage(&self.account_key, broadcaster_id);
+            cache.search_emotes_ranked(query, limit, &usage)
+        } else {
+            cache.search_emotes(query, limit)
+        }
+    }
+
+    pub fn record_sent_message_emotes(
+        &self,
+        broadcaster_id: &str,
+        message: &str,
+        emote_settings: &EmoteSettings,
+    ) {
+        if !emote_settings.track_usage {
+            return;
+        }
+        let cache = self.get_emote_cache(broadcaster_id.to_owned(), emote_settings);
+        let emotes = EmoteUsageTracker::extract_message_emotes(message, &cache);
+        if !emotes.is_empty() {
+            self.usage
+                .record_message_emotes(&self.account_key, broadcaster_id, &emotes);
+        }
     }
 
     pub fn insert_twitch_fragment_emote(
@@ -441,5 +485,55 @@ mod tests {
         let cache = manager.get_emote_cache("1234".to_string(), &settings);
         assert!(cache.has_emote("CachedGlobalBTTV".to_string()));
         assert!(cache.has_emote("CachedChannelBTTV".to_string()));
+    }
+
+    #[test]
+    fn record_sent_message_emotes_ranks_search_results_and_respects_settings() {
+        let persistence = MemoryEmoteMetadataStore::new(NOW);
+        persistence.insert(
+            EmoteProviderId::Bttv,
+            GLOBAL_SCOPE_KEY,
+            vec![emote("Alpha"), emote("Beta"), emote("Gamma")],
+            NOW,
+        );
+        let manager = EmoteManager::with_persistence_for_test(persistence);
+        let mut settings = bttv_only_settings();
+        manager.preload("chan-a", &settings, &ProviderSettings::default());
+
+        // Sending Gamma in chan-a promotes Gamma to the top in chan-a and globally in chan-b.
+        manager.record_sent_message_emotes("chan-a", "Gamma Gamma hello", &settings);
+        let chan_a_results: Vec<String> = manager
+            .search_emotes("", "chan-a", 10, &settings)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(chan_a_results, vec!["Gamma", "Alpha", "Beta"]);
+
+        let chan_b_before: Vec<String> = manager
+            .search_emotes("", "chan-b", 10, &settings)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(chan_b_before, vec!["Gamma", "Alpha", "Beta"]);
+
+        // Sending Beta once in chan-b makes Beta outrank global-only Gamma in chan-b.
+        manager.record_sent_message_emotes("chan-b", "Beta", &settings);
+        let chan_b_after: Vec<String> = manager
+            .search_emotes("", "chan-b", 10, &settings)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(chan_b_after, vec!["Beta", "Gamma", "Alpha"]);
+
+        // Turning off tracking ignores new sends and falls back to default order.
+        settings.track_usage = false;
+        manager.record_sent_message_emotes("chan-b", "Alpha", &settings);
+        assert_eq!(
+            manager
+                .usage
+                .channel_usage(&manager.account_key, "chan-b")
+                .score_for("Alpha"),
+            (0, 0, 0, 0)
+        );
     }
 }

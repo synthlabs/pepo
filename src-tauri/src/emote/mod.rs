@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod cache;
 pub mod persist;
 pub mod providers;
+pub mod usage;
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Default, PartialEq)]
 pub struct Emote {

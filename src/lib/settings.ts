@@ -89,6 +89,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		tab_completion_enabled: true,
 		tab_completion_mode: 'picker',
 		tab_completion_no_match_behavior: 'move_focus',
+		search_sort_order: 'most_used',
+		track_usage: true,
 		autocomplete_min_chars: 2,
 		search_debounce_ms: 75,
 		autocomplete_result_limit: 25,
@@ -345,6 +347,14 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				emotes.tab_completion_no_match_behavior === 'stay_in_input'
 					? 'stay_in_input'
 					: DEFAULT_APP_SETTINGS.emotes.tab_completion_no_match_behavior,
+			search_sort_order:
+				emotes.search_sort_order === 'default'
+					? 'default'
+					: DEFAULT_APP_SETTINGS.emotes.search_sort_order,
+			track_usage:
+				typeof emotes.track_usage === 'boolean'
+					? emotes.track_usage
+					: DEFAULT_APP_SETTINGS.emotes.track_usage,
 			autocomplete_min_chars: positive(
 				emotes.autocomplete_min_chars,
 				DEFAULT_APP_SETTINGS.emotes.autocomplete_min_chars

@@ -143,6 +143,17 @@ export const commands = {
 							const lower = emote.name.toLowerCase();
 							return !lower.startsWith(normalized) && lower.includes(normalized);
 						});
+			const emoteSettings = native.settings?.().emotes;
+			const rankByUsage =
+				native.usageCounts &&
+				emoteSettings?.track_usage !== false &&
+				emoteSettings?.search_sort_order !== 'default';
+			if (rankByUsage) {
+				const byUsage = (a: { name: string }, b: { name: string }) =>
+					(native.usageCounts[b.name] ?? 0) - (native.usageCounts[a.name] ?? 0);
+				prefix.sort(byUsage);
+				substring.sort(byUsage);
+			}
 			return {
 				status: 'ok',
 				data: [...prefix, ...substring].slice(0, cap)

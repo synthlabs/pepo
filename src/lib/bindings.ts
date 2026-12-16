@@ -30,6 +30,7 @@ export const commands = {
 	clearSessionNotifications: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("clear_session_notifications", undefined, options)),
 	resolveGoLiveChannel: (provider: string, login: string, options?: InvokeOptions) => typedError<ChannelStatus, string>(__TAURI_INVOKE("resolve_go_live_channel", { provider, login }, options)),
 	searchEmotes: (query: string, broadcasterId: string, limit: number | null, options?: InvokeOptions) => typedError<Emote[], string>(__TAURI_INVOKE("search_emotes", { query, broadcasterId, limit }, options)),
+	resetEmoteUsage: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("reset_emote_usage", undefined, options)),
 	searchMentionUsers: (provider: string, channelId: string, query: string, excludeUserId: string | null, excludeLogin: string | null, limit: number | null, options?: InvokeOptions) => typedError<MentionSuggestion[], string>(__TAURI_INVOKE("search_mention_users", { provider, channelId, query, excludeUserId, excludeLogin, limit }, options)),
 	getNetworkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<NetworkHealthSnapshot>("get_network_status", undefined, options),
 	beginBackgroundRequest: (provider: string, options?: InvokeOptions) => typedError<string, string>(__TAURI_INVOKE("begin_background_request", { provider }, options)),
@@ -400,12 +401,16 @@ export type EmoteProviderPreference = {
 	enabled: boolean,
 };
 
+export type EmoteSearchSortOrder = "most_used" | "default";
+
 export type EmoteSettings = {
 	providers: EmoteProviderPreference[],
 	autocomplete_enabled: boolean,
 	tab_completion_enabled: boolean,
 	tab_completion_mode: EmoteTabCompletionMode,
 	tab_completion_no_match_behavior: EmoteTabNoMatchBehavior,
+	search_sort_order: EmoteSearchSortOrder,
+	track_usage: boolean,
 	autocomplete_min_chars: number,
 	search_debounce_ms: number,
 	autocomplete_result_limit: number,

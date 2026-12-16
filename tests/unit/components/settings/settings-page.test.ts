@@ -18,6 +18,7 @@ const native = vi.hoisted(() => ({
 	desktopPermission: vi.fn<(confirm: boolean) => Promise<DesktopNotificationStatus>>(),
 	openNotificationSettings: vi.fn(),
 	resolveGoLiveChannel: vi.fn<(provider: string, login: string) => Promise<ChannelStatus>>(),
+	resetEmoteUsage: vi.fn<() => Promise<null>>(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		this.mock!.emitSnapshot('app_settings', value, excludeSubscriberId);
 	},
@@ -59,6 +60,9 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'open_desktop_notification_settings') return native.openNotificationSettings();
 		if (command === 'resolve_go_live_channel') {
 			return native.resolveGoLiveChannel(args.provider ?? 'twitch', args.login ?? '');
+		}
+		if (command === 'reset_emote_usage') {
+			return native.resetEmoteUsage();
 		}
 		const result = await native.mock.invoke(command, args);
 		if (result === undefined) throw new Error(`Unexpected command ${command}`);
@@ -147,6 +151,7 @@ beforeEach(async () => {
 	});
 	native.openNotificationSettings.mockReset();
 	native.resolveGoLiveChannel.mockReset();
+	native.resetEmoteUsage.mockReset().mockResolvedValue(null);
 	native.writes = [];
 	native.save = async (value, subscriberId) => {
 		native.emit(value, subscriberId);
@@ -929,6 +934,98 @@ describe('settings page', () => {
 			{ id: 'twitch', enabled: false }
 		]);
 		expect(element<HTMLButtonElement>('[aria-label="Move BTTV up"]').disabled).toBe(true);
+	});
+
+	it('switches emote sort order, gates turning off usage tracking behind confirmation without pre-sync, and resets usage history independently', async () => {
+		await click('[data-settings-category="emotes"]');
+		const sortSelect = element<HTMLSelectElement>('#setting-emotes-search_sort_order');
+		expect(sortSelect.value).toBe('most_used');
+		expect(sortSelect.disabled).toBe(false);
+		sortSelect.value = 'default';
+		sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+		await flushUi();
+		expect(getNormalizedAppSettings().emotes.search_sort_order).toBe('default');
+
+		// Open More options and test Track emote usage confirmation without triggering sync first
+		await click('[aria-controls="settings-more-emotes"]');
+		native.writes = [];
+		const trackToggle = element<HTMLButtonElement>('#setting-emotes-track_usage');
+		expect(trackToggle.getAttribute('aria-checked')).toBe('true');
+		trackToggle.click();
+		await flushUi();
+		expect(element('[data-disable-emote-usage-dialog]').textContent).toContain(
+			'Turn off emote usage tracking?'
+		);
+		expect(native.writes).toHaveLength(0);
+		expect(trackToggle.getAttribute('aria-checked')).toBe('true');
+
+		const cancelDisable = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[data-disable-emote-usage-dialog] button')
+		).find((button) => button.textContent?.trim() === 'Cancel')!;
+		cancelDisable.click();
+		await flushUi();
+		expect(native.writes).toHaveLength(0);
+		expect(getNormalizedAppSettings().emotes.track_usage).toBe(true);
+		expect(trackToggle.getAttribute('aria-checked')).toBe('true');
+
+		// Confirm turning off tracking -> single write, disables sort select and reset button
+		trackToggle.click();
+		await flushUi();
+		const confirmDisable = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[data-disable-emote-usage-dialog] button')
+		).find((button) => button.textContent?.trim() === 'Turn off & delete')!;
+		confirmDisable.click();
+		await flushUi();
+		expect(native.writes).toHaveLength(1);
+		expect(getNormalizedAppSettings().emotes.track_usage).toBe(false);
+		expect(element<HTMLSelectElement>('#setting-emotes-search_sort_order').disabled).toBe(true);
+		expect(element('[data-emote-sort-tracking-note]').textContent).toContain('default order');
+		expect(element<HTMLButtonElement>('[data-reset-emote-usage]').disabled).toBe(true);
+
+		// Turning tracking back on applies immediately with no confirmation dialog
+		trackToggle.click();
+		await flushUi();
+		expect(document.querySelector('[data-disable-emote-usage-dialog]')).toBeNull();
+		expect(getNormalizedAppSettings().emotes.track_usage).toBe(true);
+		expect(element<HTMLSelectElement>('#setting-emotes-search_sort_order').disabled).toBe(false);
+		expect(element<HTMLButtonElement>('[data-reset-emote-usage]').disabled).toBe(false);
+
+		// Reset usage history confirms before invoking reset_emote_usage
+		await click('[data-reset-emote-usage]');
+		expect(element('[data-reset-emote-usage-dialog]').textContent).toContain(
+			'Reset emote usage history?'
+		);
+		const cancelReset = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[data-reset-emote-usage-dialog] button')
+		).find((button) => button.textContent?.trim() === 'Cancel')!;
+		cancelReset.click();
+		await flushUi();
+		expect(native.resetEmoteUsage).not.toHaveBeenCalled();
+
+		await click('[data-reset-emote-usage]');
+		const confirmReset = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[data-reset-emote-usage-dialog] button')
+		).find((button) => button.textContent?.trim() === 'Reset usage history')!;
+		confirmReset.click();
+		await flushUi();
+		expect(native.resetEmoteUsage).toHaveBeenCalledTimes(1);
+		expect(element('[data-reset-emote-usage-status]').textContent).toContain(
+			'Emote usage history cleared.'
+		);
+
+		// Reset Emotes header button resets preferences without invoking reset_emote_usage again
+		await click('[aria-label="Reset settings"] > button');
+		const confirmPrefsReset = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')
+		).find((button) => button.textContent?.trim() === 'Reset to defaults')!;
+		confirmPrefsReset.click();
+		await flushUi();
+		expect(getNormalizedAppSettings().emotes.search_sort_order).toBe('most_used');
+		expect(native.resetEmoteUsage).toHaveBeenCalledTimes(1);
+
+		// Discoverable via Settings search
+		await search('reset usage history');
+		expect(element('[data-setting-action="reset-emote-usage"]')).not.toBeNull();
 	});
 
 	it('confirms and cancels section reset, then resets all visible preferences without touching operational settings', async () => {

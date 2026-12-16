@@ -86,6 +86,7 @@ export const native: any = (window.settingsNative = {
 	userCardOpens: [],
 	markReadCalls: [],
 	clearNotificationsCalls: 0,
+	emoteUsageResets: 0,
 	pendingNotificationChannel: null as { provider: string; channel_login: string } | null,
 	setNotifications(next: any) {
 		const store = this.states.session_notifications;
@@ -317,6 +318,10 @@ export const commands = {
 			cacheStore.obj.providers[provider].channels[normalized] = status;
 		}
 		return { status: 'ok' as const, data: status };
+	},
+	resetEmoteUsage: async () => {
+		native.emoteUsageResets += 1;
+		return { status: 'ok' as const, data: null };
 	}
 };
 export default { debug() {}, info() {}, error() {} };

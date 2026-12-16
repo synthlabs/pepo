@@ -535,6 +535,21 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 	{
+		id: 'emotes.search_sort_order',
+		path: 'emotes.search_sort_order',
+		category: 'emotes',
+		group: 'Typing & display',
+		label: 'Emote suggestion order',
+		description:
+			'Sort emote picker, colon autocomplete, and Tab completion results by your most used emotes or default order.',
+		keywords: ['sort', 'most used', 'frequency', 'usage', 'ranking', 'order'],
+		kind: 'select',
+		options: [
+			{ value: 'most_used', label: 'Most used' },
+			{ value: 'default', label: 'Default order' }
+		]
+	},
+	{
 		id: 'emotes.inline_emote_px',
 		path: 'emotes.inline_emote_px',
 		category: 'emotes',
@@ -642,6 +657,16 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'number',
 		unit: 'px',
 		max: U32_MAX
+	},
+	{
+		...emoteMore,
+		id: 'emotes.track_usage',
+		path: 'emotes.track_usage',
+		label: 'Track emote usage',
+		description:
+			'Remember how often you send each emote so suggestions can sort by most used. Turning this off deletes saved usage counts from disk and uses default order.',
+		keywords: ['usage', 'counts', 'tracking', 'history', 'most used', 'privacy'],
+		kind: 'toggle'
 	},
 
 	// Translation — Main

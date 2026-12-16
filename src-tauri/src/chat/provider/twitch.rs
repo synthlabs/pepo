@@ -6,6 +6,7 @@ use crate::chat::runtime::ChatRuntime;
 use crate::chat::users::UserProfile;
 use crate::chat::{ChatEngine, ProviderId};
 use crate::chat_send::{ChatSendDiagnostics, ChatSendError, SendAttempt};
+use crate::emote::usage::EmoteUsageTracker;
 use crate::eventsub::{self, EventSubManager};
 use crate::network::{self, NetworkRuntime};
 use crate::token::{self, TokenManager};
@@ -133,6 +134,8 @@ async fn start_twitch_session(
         token_manager.clone(),
         app_handle.clone(),
         account.id.clone(),
+        EmoteUsageTracker::account_key(TWITCH, &account.id),
+        app_handle.state::<EmoteUsageTracker>().inner().clone(),
     );
     {
         let badges = badge_manager.clone();
@@ -433,6 +436,15 @@ impl ChatProvider for TwitchChatProvider {
                     snapshot.identity.user_id.as_str(),
                     message,
                 );
+                if let Some(emote_manager_state) = app.try_state::<SharedEmoteManager>() {
+                    let emote_manager = emote_manager_state.lock().await.clone();
+                    let settings = app_settings(app.state::<StateSyncer>().inner());
+                    emote_manager.record_sent_message_emotes(
+                        broadcaster_id,
+                        message,
+                        &settings.emotes,
+                    );
+                }
             }
             result
         })

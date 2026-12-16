@@ -16,6 +16,7 @@
 	import { Button, buttonVariants } from '$lib/components/ui/button';
 	import { Input } from '$lib/components/ui/input';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+	import { commands } from '$lib/bindings';
 	import {
 		SETTINGS_CATEGORIES,
 		SETTINGS_CONTROLS,
@@ -24,7 +25,11 @@
 		type SettingControl,
 		type SettingsCategory
 	} from '$lib/settings/controls';
-	import { settingsState, updateAppSettings } from '$lib/stores/settings.svelte';
+	import {
+		getNormalizedAppSettings,
+		settingsState,
+		updateAppSettings
+	} from '$lib/stores/settings.svelte';
 	import SettingRow from './setting-row.svelte';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
 	import {
@@ -59,6 +64,10 @@
 	let resetOpen = $state(false);
 	let resetTarget = $state<SettingsCategory | 'all'>('chat');
 	let resetVersion = $state(0);
+	let resetEmoteUsageOpen = $state(false);
+	let resetEmoteUsagePending = $state(false);
+	let resetEmoteUsageStatus = $state<{ tone: 'success' | 'error'; message: string } | null>(null);
+	let normalizedSettings = $derived(getNormalizedAppSettings());
 	let category = $derived(SETTINGS_CATEGORIES.find((item) => item.id === selected)!);
 	let searching = $derived(query.trim().length > 0);
 	let basicControls = $derived(
@@ -86,6 +95,15 @@
 				'translation models download install remove repair verify language russian english local'.includes(
 					term
 				)
+			)
+	);
+	let emoteUsageResetMatch = $derived(
+		query
+			.trim()
+			.toLowerCase()
+			.split(/\s+/)
+			.every((term) =>
+				'emotes reset clear emote usage history most used frequency counts'.includes(term)
 			)
 	);
 	$effect(() => {
@@ -144,7 +162,80 @@
 		void updateAppSettings(resetSettingsPatch(resetTarget), { kind: 'reset' });
 		resetVersion += 1;
 	}
+
+	async function resetEmoteUsage() {
+		resetEmoteUsageOpen = false;
+		resetEmoteUsagePending = true;
+		resetEmoteUsageStatus = null;
+		try {
+			const result = await commands.resetEmoteUsage();
+			if (result.status === 'ok') {
+				resetEmoteUsageStatus = {
+					tone: 'success',
+					message: 'Emote usage history cleared.'
+				};
+			} else {
+				resetEmoteUsageStatus = {
+					tone: 'error',
+					message: result.error
+				};
+			}
+		} catch (error) {
+			resetEmoteUsageStatus = {
+				tone: 'error',
+				message: error instanceof Error ? error.message : String(error)
+			};
+		} finally {
+			resetEmoteUsagePending = false;
+		}
+	}
 </script>
+
+{#snippet emoteUsageResetRow(showCategory = false)}
+	<div
+		class="bg-background flex min-w-0 flex-col gap-3 px-4 py-4 @min-[480px]/settings:flex-row @min-[480px]/settings:items-center @min-[480px]/settings:justify-between @min-[480px]/settings:gap-6"
+		data-setting-action="reset-emote-usage"
+	>
+		<div class="min-w-0 flex-1">
+			{#if showCategory}<p class="text-muted-foreground mb-1 text-xs">Emotes</p>{/if}
+			<div class="text-sm font-medium">Emote usage history</div>
+			<p class="text-muted-foreground mt-1 text-[13px] leading-relaxed">
+				Clear saved emote usage counts for this account. Your emote settings and provider
+				preferences will be kept.
+			</p>
+			{#if resetEmoteUsageStatus}
+				<p
+					class={[
+						'mt-2 text-[13px] leading-relaxed',
+						resetEmoteUsageStatus.tone === 'error' ? 'text-destructive' : 'text-muted-foreground'
+					]}
+					role={resetEmoteUsageStatus.tone === 'error' ? 'alert' : 'status'}
+					data-reset-emote-usage-status
+				>
+					{resetEmoteUsageStatus.message}
+				</p>
+			{/if}
+		</div>
+		<div
+			class="shrink-0 @min-[480px]/settings:flex @min-[480px]/settings:max-w-[55%] @min-[480px]/settings:flex-col @min-[480px]/settings:items-end"
+		>
+			<Button
+				variant="outline"
+				size="sm"
+				class="h-8 shrink-0 px-3 text-xs"
+				disabled={!settingsState.ready ||
+					resetEmoteUsagePending ||
+					!normalizedSettings.emotes.track_usage}
+				onclick={() => {
+					resetEmoteUsageOpen = true;
+				}}
+				data-reset-emote-usage
+			>
+				{resetEmoteUsagePending ? 'Clearing…' : 'Reset usage history'}
+			</Button>
+		</div>
+	</div>
+{/snippet}
 
 <div class="settings-shell h-full min-h-0 min-w-0 flex-1" data-settings-page>
 	<div class="settings-layout flex h-full min-h-0 flex-col">
@@ -210,7 +301,7 @@
 						</h2>
 						<p class="text-muted-foreground mt-1 text-sm">
 							{searching
-								? `${results.length + (modelsMatch ? 1 : 0)} matching results`
+								? `${results.length + (modelsMatch ? 1 : 0) + (emoteUsageResetMatch ? 1 : 0)} matching results`
 								: selected === 'translation' && advanced
 									? 'Additional translation settings.'
 									: category.description}
@@ -255,13 +346,14 @@
 					</p>{/if}
 				{#key resetVersion}
 					{#if searching}
-						{#if results.length > 0 || modelsMatch}
+						{#if results.length > 0 || modelsMatch || emoteUsageResetMatch}
 							<div class="divide-y overflow-hidden rounded-lg border">
 								{#each results as control (control.id)}<SettingRow
 										{control}
 										{translationSession}
 										showCategory
 									/>{/each}
+								{#if emoteUsageResetMatch}{@render emoteUsageResetRow(true)}{/if}
 								{#if modelsMatch}<div class="flex items-center justify-between gap-4 px-4 py-4">
 										<div>
 											<p class="text-sm font-medium">Translation models</p>
@@ -365,6 +457,7 @@
 									class="divide-y overflow-hidden rounded-lg border"
 								>
 									{#each extraControls as control (control.id)}<SettingRow {control} />{/each}
+									{#if selected === 'emotes'}{@render emoteUsageResetRow(false)}{/if}
 								</div>{/if}
 						{/if}
 					{/if}
@@ -393,6 +486,32 @@
 				</AlertDialog.Cancel>
 				<AlertDialog.Action class={buttonVariants({ size: 'sm' })} onclick={reset}>
 					Reset to defaults
+				</AlertDialog.Action>
+			</div>
+		</AlertDialog.Content>
+	</AlertDialog.Portal>
+</AlertDialog.Root>
+
+<AlertDialog.Root bind:open={resetEmoteUsageOpen}>
+	<AlertDialog.Portal>
+		<AlertDialog.Overlay class="fixed inset-0 z-50 bg-black/50" />
+		<AlertDialog.Content
+			class="bg-background fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border p-6 shadow-lg"
+			data-reset-emote-usage-dialog
+		>
+			<AlertDialog.Title class="text-lg font-semibold">
+				Reset emote usage history?
+			</AlertDialog.Title>
+			<AlertDialog.Description class="text-muted-foreground mt-2 text-sm leading-relaxed">
+				Clear saved emote usage counts for this account. Your emote settings and provider
+				preferences will be kept.
+			</AlertDialog.Description>
+			<div class="mt-6 flex justify-end gap-2">
+				<AlertDialog.Cancel class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+					Cancel
+				</AlertDialog.Cancel>
+				<AlertDialog.Action class={buttonVariants({ size: 'sm' })} onclick={resetEmoteUsage}>
+					Reset usage history
 				</AlertDialog.Action>
 			</div>
 		</AlertDialog.Content>

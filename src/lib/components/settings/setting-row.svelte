@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { getContext, untrack } from 'svelte';
 	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
-	import { Switch } from 'bits-ui';
+	import { AlertDialog, Switch } from 'bits-ui';
 	import BackgroundCollectionSetting from './background-collection-setting.svelte';
 	import ChatEngineStatus from './chat-engine-status.svelte';
 	import GoLiveChannelsSetting from './go-live-channels-setting.svelte';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import Info from '@lucide/svelte/icons/info';
-	import { Button } from '$lib/components/ui/button';
+	import { Button, buttonVariants } from '$lib/components/ui/button';
 	import * as Popover from '$lib/components/ui/popover';
 	import {
 		controlValue,
@@ -46,6 +46,10 @@
 	let input = $state('');
 	let editing = $state(false);
 	let error = $state('');
+	let disableUsageTrackingOpen = $state(false);
+	const emoteSortDisabledByTracking = $derived(
+		control.id === 'emotes.search_sort_order' && !settings.emotes.track_usage
+	);
 	const desktopNotificationPreference = $derived(control.id === 'notifications.desktop_enabled');
 	const desktopSoundPreference = $derived(control.id === 'notifications.sound_enabled');
 	const notificationStatusActive = $derived(
@@ -100,6 +104,7 @@
 	);
 	const disabled = $derived(
 		!settingsState.ready ||
+			emoteSortDisabledByTracking ||
 			(translationPreference &&
 				(!translationSession ||
 					(translationBusy && !(control.id === 'translation.enabled' && value))))
@@ -107,6 +112,7 @@
 	const topAlign = $derived(
 		control.kind === 'provider-order' ||
 			control.id === 'chat.background_collection' ||
+			emoteSortDisabledByTracking ||
 			notificationStatusActive
 	);
 
@@ -128,6 +134,10 @@
 	}
 
 	async function update(next: string | number | boolean) {
+		if (control.id === 'emotes.track_usage' && next === false && value === true) {
+			disableUsageTrackingOpen = true;
+			return;
+		}
 		if (desktopNotificationPreference) {
 			if (next === value) return;
 			await desktopNotificationController.setEnabled(next === true, () =>
@@ -158,6 +168,11 @@
 			}
 		}
 		await updateAppSettings(controlUpdate(control, next));
+	}
+
+	function confirmDisableUsageTracking() {
+		disableUsageTrackingOpen = false;
+		void updateAppSettings(controlUpdate(control, false));
 	}
 
 	function commit() {
@@ -242,6 +257,14 @@
 			<p id={`${id}-description`} class="text-muted-foreground mt-1 text-[13px] leading-relaxed">
 				{control.description}
 			</p>
+			{#if emoteSortDisabledByTracking}
+				<p
+					class="text-muted-foreground mt-2 text-[13px] leading-relaxed"
+					data-emote-sort-tracking-note
+				>
+					Emote usage tracking is off in More options; results currently use default order.
+				</p>
+			{/if}
 			{#if control.id === 'chat.background_collection'}<ChatEngineStatus />{/if}
 			{#if notificationStatusActive}
 				<div aria-live="polite">
@@ -402,4 +425,35 @@
 			{/if}
 		</div>
 	</div>
+{/if}
+
+{#if control.id === 'emotes.track_usage'}
+	<AlertDialog.Root bind:open={disableUsageTrackingOpen}>
+		<AlertDialog.Portal>
+			<AlertDialog.Overlay class="fixed inset-0 z-50 bg-black/50" />
+			<AlertDialog.Content
+				class="bg-background fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border p-6 shadow-lg"
+				data-disable-emote-usage-dialog
+			>
+				<AlertDialog.Title class="text-lg font-semibold">
+					Turn off emote usage tracking?
+				</AlertDialog.Title>
+				<AlertDialog.Description class="text-muted-foreground mt-2 text-sm leading-relaxed">
+					Pepo will stop counting sent emotes, sort suggestions in default order, and delete saved
+					emote usage counts from disk.
+				</AlertDialog.Description>
+				<div class="mt-6 flex justify-end gap-2">
+					<AlertDialog.Cancel class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+						Cancel
+					</AlertDialog.Cancel>
+					<AlertDialog.Action
+						class={buttonVariants({ size: 'sm' })}
+						onclick={confirmDisableUsageTracking}
+					>
+						Turn off & delete
+					</AlertDialog.Action>
+				</div>
+			</AlertDialog.Content>
+		</AlertDialog.Portal>
+	</AlertDialog.Root>
 {/if}

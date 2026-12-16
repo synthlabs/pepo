@@ -301,6 +301,45 @@ describe('settings helpers', () => {
 		});
 	});
 
+	it('defaults and normalizes emote usage sorting and tracking settings', () => {
+		expect(DEFAULT_APP_SETTINGS.emotes.search_sort_order).toBe('most_used');
+		expect(DEFAULT_APP_SETTINGS.emotes.track_usage).toBe(true);
+
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.emotes.search_sort_order;
+		delete legacy.emotes.track_usage;
+		expect(normalizeAppSettings(legacy).emotes).toMatchObject({
+			search_sort_order: 'most_used',
+			track_usage: true
+		});
+
+		const invalid = {
+			...structuredClone(DEFAULT_APP_SETTINGS),
+			emotes: {
+				...structuredClone(DEFAULT_APP_SETTINGS.emotes),
+				search_sort_order: 'alphabetical',
+				track_usage: 'nope'
+			}
+		} as unknown as AppSettings;
+		expect(normalizeAppSettings(invalid).emotes).toMatchObject({
+			search_sort_order: 'most_used',
+			track_usage: true
+		});
+
+		const configured = normalizeAppSettings({
+			...structuredClone(DEFAULT_APP_SETTINGS),
+			emotes: {
+				...structuredClone(DEFAULT_APP_SETTINGS.emotes),
+				search_sort_order: 'default',
+				track_usage: false
+			}
+		});
+		expect(configured.emotes).toMatchObject({
+			search_sort_order: 'default',
+			track_usage: false
+		});
+	});
+
 	it('dedupes provider preferences and appends missing defaults', () => {
 		const settings: AppSettings = {
 			...DEFAULT_APP_SETTINGS,
