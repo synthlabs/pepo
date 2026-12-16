@@ -33,7 +33,7 @@ async function checkNoticeScroll(page: Page, session: CDPSession, evaluate: Eval
 			page,
 			`document.querySelector('[data-chat-input-error]')?.textContent?.trim() === ${JSON.stringify(message.trim())}`
 		);
-		await waitForSettledAnimations(page, '[data-chat-input-error]');
+		await waitForSettledAnimations(page, '[data-chat-bottom-dock], [data-chat-bottom-dock] *');
 		return state();
 	};
 	const expire = async () => {
@@ -78,11 +78,29 @@ async function checkNoticeScroll(page: Page, session: CDPSession, evaluate: Eval
 			assert(
 				await evaluate<boolean>(`(() => {
 					const button = document.querySelector('button[aria-label^="Jump to"]');
-					const error = document.querySelector('[data-chat-input-error]').getBoundingClientRect();
+					const notice = document.querySelector('[data-chat-input-error]');
+					const input = document.querySelector('[aria-label="Chat message"]');
+					const error = notice.getBoundingClientRect();
 					const rect = button.getBoundingClientRect();
-					return rect.bottom <= error.top && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === button;
+					const inputRect = input.getBoundingClientRect();
+					const overlaps =
+						rect.left < error.right - 0.5 &&
+						rect.right > error.left + 0.5 &&
+						rect.top < error.bottom - 0.5 &&
+						rect.bottom > error.top + 0.5;
+					const orderedCorrectly =
+						error.right <= rect.left + 1 || error.top >= rect.bottom - 1;
+					return (
+						!overlaps &&
+						orderedCorrectly &&
+						Math.abs(rect.height - error.height) < 1 &&
+						rect.bottom <= inputRect.top + 1 &&
+						error.bottom <= inputRect.top + 1 &&
+						document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === button &&
+						document.elementFromPoint(error.x + error.width / 2, error.y + error.height / 2)?.closest('[data-chat-input-error]') === notice
+					);
 				})()`),
-				'Paused control is unobscured and clickable'
+				'Paused control and floating notice are non-overlapping, unobscured, and clickable'
 			);
 		}
 		await expire();

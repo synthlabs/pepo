@@ -560,7 +560,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await run('delete chatNative.fixtures');
 });
 
-test('inline error animations, responsive contrast/wrapping, and picker placement', async ({
+test('floating notice animations, responsive contrast/truncation, hover pause, dismiss, and picker placement', async ({
 	app
 }) => {
 	const { run, wait, send, type } = await openChatSubmit(app, { clock: true });
@@ -572,7 +572,7 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 	});
 	await run("chatNative.roomError('Message cannot be empty')");
 	await wait(
-		`document.querySelector('${INLINE}')?.getAnimations().some(animation => animation.effect.getTiming().duration === 250)`
+		`document.querySelector('[data-chat-dock-item="notice"]')?.getAnimations().some(animation => animation.effect.getTiming().duration === 180)`
 	);
 	await app.page.clock.fastForward(5200);
 	await wait(`!document.querySelector('${INLINE}')`, 8000);
@@ -583,14 +583,27 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 	await wait(`!!document.querySelector('${INLINE}')`);
 	assert.equal(
 		await run(
-			`document.querySelector('${INLINE}').getAnimations().filter(animation => animation.effect.getTiming().duration > 0).length`
+			`[...document.querySelectorAll('[data-chat-bottom-dock], [data-chat-bottom-dock] *')].flatMap(el => el.getAnimations()).filter(animation => animation.effect.getTiming().duration > 0).length`
 		),
 		0
 	);
 
+	// Hovering pauses auto-dismiss; leaving resumes; clicking dismiss clears immediately without stealing composer focus.
+	await type('keep focus');
+	await app.page.locator(INLINE).hover();
+	await app.page.clock.fastForward(6000);
+	assert.equal(await app.page.locator(INLINE).count(), 1, 'hover pauses notice auto-dismiss');
+	await app.page.locator('[data-chat-notice-dismiss]').click();
+	await wait(`!document.querySelector('${INLINE}')`, 4000);
+	assert.equal(
+		await run(`document.activeElement === ${INPUT}`),
+		true,
+		'dismissing a notice preserves composer focus'
+	);
+
 	const inspectNotice = `(() => {
 		const notice = document.querySelector('[data-chat-input-error]');
-		const message = notice.querySelector('span');
+		const message = notice.querySelector('[data-chat-notice-message]');
 		const icon = notice.querySelector('svg');
 		const input = document.querySelector('[aria-label="Chat message"]');
 		const rect = notice.getBoundingClientRect();
@@ -615,18 +628,18 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 			role: notice.getAttribute('role'),
 			iconHidden: icon.getAttribute('aria-hidden'),
 			focused: document.activeElement === input,
+			truncated: notice.getAttribute('data-chat-notice-truncated') === 'true',
 			contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
-			lines: textRect.height / parseFloat(style.lineHeight),
+			singleLine: textRect.height <= parseFloat(style.lineHeight) * 1.4,
+			pillRadius: parseFloat(style.borderTopLeftRadius) >= rect.height / 2 - 1,
 			fits:
-				textRect.right <= rect.right &&
-				textRect.left >= rect.left &&
-				notice.scrollWidth <= notice.clientWidth &&
-				rect.right <= innerWidth &&
-				inputRect.bottom <= innerHeight &&
+				textRect.right <= rect.right + 1 &&
+				textRect.left >= rect.left - 1 &&
+				rect.right <= innerWidth + 1 &&
+				rect.left >= -1 &&
+				inputRect.bottom <= innerHeight + 1 &&
 				inputRect.top >= rect.bottom - 1 &&
-				document.documentElement.scrollWidth <= innerWidth,
-			iconAligned:
-				Math.abs(icon.getBoundingClientRect().top - textRect.top - parseFloat(style.lineHeight) / 10) < 1
+				document.documentElement.scrollWidth <= innerWidth
 		};
 	})()`;
 	const messages = [
@@ -652,31 +665,50 @@ test('inline error animations, responsive contrast/wrapping, and picker placemen
 						role: string;
 						iconHidden: string;
 						focused: boolean;
+						truncated: boolean;
 						contrast: number;
-						lines: number;
+						singleLine: boolean;
+						pillRadius: boolean;
 						fits: boolean;
-						iconAligned: boolean;
 					}>(inspectNotice);
 					const label = `${theme} ${width}px font ${fontSize}px message ${messageIndex}`;
 					assert.equal(state.text, message, label);
 					assert.equal(state.role, 'alert', label);
 					assert.equal(state.iconHidden, 'true', label);
 					assert(
-						state.focused && state.fits && state.iconAligned,
+						state.focused && state.fits && state.singleLine && state.pillRadius,
 						`${label}: ${JSON.stringify(state)}`
 					);
 					assert(state.contrast >= 4.5, `${label}: contrast ${state.contrast}`);
-					if (messageIndex === 1 || (messageIndex === 2 && (width === 320 || fontSize === 32))) {
-						assert(state.lines > 1, `${label}: message did not wrap`);
+					if (messageIndex === 1 || messageIndex === 2) {
+						assert.equal(
+							state.truncated,
+							true,
+							`${label}: long or multiline message should mark truncated`
+						);
 					}
 				}
 			}
 		}
 	}
+
+	// Hovering a truncated notice shows its full message in a tooltip.
 	await app.viewport(1200, 800);
 	await run(
 		"document.documentElement.style.fontSize = ''; document.documentElement.classList.remove('dark')"
 	);
+	const longMessage = 'Connection failed: ' + 'x'.repeat(100);
+	await run(`chatNative.roomError(${JSON.stringify(longMessage)})`);
+	await wait(
+		`document.querySelector('${INLINE}')?.getAttribute('data-chat-notice-truncated') === 'true'`
+	);
+	await app.page.locator(INLINE).hover();
+	await app.page.clock.fastForward(250);
+	await wait(
+		`document.querySelector('[data-chat-notice-tooltip]')?.textContent?.trim() === ${JSON.stringify(longMessage)}`
+	);
+	await app.page.mouse.move(0, 0);
+
 	await send('Emulation.setEmulatedMedia', { features: [] });
 	const keydown = `${INPUT}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`;
 	await type(':ka');

@@ -737,4 +737,89 @@ describe('shared ChatTimeline component', () => {
 		flushSync(() => instance.clear());
 		expect(states.at(-1)).toBe(false);
 	});
+
+	it('renders chat notices inside the shared bottom dock, compacts chat paused when sharing space, and wires dismiss/pause handlers', () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const dismissed: string[] = [];
+		const paused: Array<[string, string]> = [];
+		const resumed: Array<[string, string]> = [];
+
+		const instance = mount(ChatTimeline, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
+				chatSettings: DEFAULT_APP_SETTINGS.chat,
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'connector',
+				notices: [
+					{
+						id: 'n1',
+						key: 'composer',
+						tone: 'error',
+						message: 'Message cannot be empty',
+						countdown: null,
+						dismissible: true
+					},
+					{
+						id: 'n2',
+						key: 'room',
+						tone: 'cooldown',
+						message: 'Slow mode is active — wait 8s before sending again.',
+						countdown: { kind: 'slow_mode', fallback: 'Slow mode', expiresAt: Date.now() + 8000 },
+						dismissible: true
+					}
+				],
+				onDismissNotice: (id) => dismissed.push(id),
+				onPauseNotice: (id, reason) => paused.push([id, reason]),
+				onResumeNotice: (id, reason) => resumed.push([id, reason])
+			}
+		});
+		mounted = instance;
+
+		const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+		let scrollTop = 400;
+		Object.defineProperties(viewport, {
+			clientHeight: { configurable: true, value: 200 },
+			scrollHeight: { configurable: true, value: 600 },
+			scrollTop: {
+				configurable: true,
+				get: () => scrollTop,
+				set: (value: number) => {
+					scrollTop = value;
+				}
+			}
+		});
+
+		flushSync(() => {
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+			viewport.dispatchEvent(new Event('scroll'));
+		});
+
+		const dock = target.querySelector<HTMLElement>('[data-chat-bottom-dock]');
+		expect(dock).not.toBeNull();
+		expect(dock?.getAttribute('data-chat-bottom-dock-compact')).toBe('true');
+
+		const jumpButton = dock?.querySelector<HTMLButtonElement>('button[aria-label^="Jump to"]');
+		expect(jumpButton?.textContent?.trim()).toBe('Jump to bottom');
+
+		const notices = dock?.querySelectorAll<HTMLElement>('[data-chat-input-error]') ?? [];
+		expect(notices).toHaveLength(2);
+		expect(notices[0].getAttribute('role')).toBe('alert');
+		expect(notices[0].getAttribute('data-chat-input-tone')).toBe('error');
+		expect(notices[0].textContent?.trim()).toBe('Message cannot be empty');
+		expect(notices[1].getAttribute('role')).toBe('status');
+		expect(notices[1].getAttribute('data-chat-input-tone')).toBe('cooldown');
+
+		notices[0].dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }));
+		notices[0].dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+		expect(paused).toEqual([['n1', 'hover']]);
+		expect(resumed).toEqual([['n1', 'hover']]);
+
+		const dismissButton = notices[0].querySelector<HTMLButtonElement>('[data-chat-notice-dismiss]');
+		expect(dismissButton).not.toBeNull();
+		dismissButton!.click();
+		expect(dismissed).toEqual(['n1']);
+	});
 });

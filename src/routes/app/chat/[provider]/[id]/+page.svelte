@@ -1,16 +1,11 @@
 <script lang="ts">
-	import { slide } from 'svelte/transition';
-	import { quadInOut } from 'svelte/easing';
 	import { getContext, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import CircleAlert from '@lucide/svelte/icons/circle-alert';
-	import Clock from '@lucide/svelte/icons/clock';
 	import Smile from '@lucide/svelte/icons/smile';
 	import {
 		commands,
 		type ChatRoomInfo,
 		type ChatRoomRef,
-		type ChatSendErrorKind,
 		type Emote as EmoteType,
 		type MentionSuggestion
 	} from '$lib/bindings.ts';
@@ -32,18 +27,14 @@
 		type MentionQueryMatch
 	} from '$lib/chat/mention-macro';
 	import { openRoomFeed } from '$lib/chat/feed';
+	import { ChatNoticeDockController } from '$lib/chat/notices.svelte';
 	import {
 		ComposerDiagnostics,
 		type ComposerCompletionSnapshot,
 		type EmoteCompletionMode
 	} from '$lib/chat/send-diagnostics';
-	import {
-		captureChatSendError,
-		formatCooldownMessage,
-		type ChatSendFeedbackTone
-	} from '$lib/chat/send-errors';
+	import { captureChatSendError } from '$lib/chat/send-errors';
 	import { openUserCard } from '$lib/chat/user-card';
-	import { reducedMotion } from '$lib/motion.svelte';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
@@ -68,26 +59,8 @@
 	const composerDiagnostics = new ComposerDiagnostics();
 	let hasInput = $derived(chatInput.length > 0);
 	let showCounter = $derived(chatInput.length >= COUNTER_THRESHOLD);
-	interface CooldownNotice {
-		kind: ChatSendErrorKind;
-		fallback: string;
-		expiresAt: number;
-	}
-
-	let noticeState = $state<{
-		active: boolean;
-		msg: string;
-		tone: ChatSendFeedbackTone;
-		countdown: CooldownNotice | null;
-	}>({
-		active: false,
-		msg: '',
-		tone: 'error',
-		countdown: null
-	});
+	const notices = new ChatNoticeDockController();
 	let sendPending = $state(false);
-	let messageErrorTimer: ReturnType<typeof setTimeout> | undefined;
-	let cooldownTickTimer: ReturnType<typeof setInterval> | undefined;
 	let channelInfo = $state({} as ChatRoomInfo);
 	let username = $derived(
 		authState.obj.phase === 'authorized' && authState.obj.token ? authState.obj.token.login : null
@@ -159,7 +132,7 @@
 	onMount(async () => {
 		roomFeed = openRoomFeed({ provider, login: channel_name }, (frame) => {
 			if (frame.event.type === 'unavailable') {
-				showMessageError(frame.event.error);
+				notices.push(frame.event.error, { key: 'room', tone: 'error' });
 				return;
 			}
 			timeline?.applyFrame(frame);
@@ -168,15 +141,14 @@
 			const info = await roomFeed.ready;
 			if (!destroyed) channelInfo = info;
 		} catch (error) {
-			if (!destroyed) showMessageError(String(error));
+			if (!destroyed) notices.push(String(error), { key: 'room', tone: 'error' });
 		}
 	});
 
 	onDestroy(() => {
 		destroyed = true;
 		reportLiveVisibility(null);
-		clearTimeout(messageErrorTimer);
-		clearInterval(cooldownTickTimer);
+		notices.dispose();
 		clearTimeout(searchDebounceTimer);
 		roomFeed?.dispose();
 	});
@@ -224,7 +196,8 @@
 						chatInput = message;
 						composerDiagnostics.inputChanged(message);
 					}
-					showMessageNotice(feedback.message, {
+					notices.push(feedback.message, {
+						key: 'composer',
 						tone: feedback.tone,
 						countdown:
 							feedback.retryAfterMs !== null
@@ -234,8 +207,8 @@
 				}
 			} else {
 				attempt.sent();
-				if (!destroyed && noticeState.active && noticeState.tone === 'cooldown') {
-					clearMessageNotice();
+				if (!destroyed) {
+					notices.clearByTone('cooldown');
 				}
 				Logger.debug('message sent');
 			}
@@ -247,63 +220,8 @@
 		}
 	};
 
-	const clearMessageNotice = () => {
-		clearTimeout(messageErrorTimer);
-		clearInterval(cooldownTickTimer);
-		messageErrorTimer = undefined;
-		cooldownTickTimer = undefined;
-		noticeState.active = false;
-		noticeState.msg = '';
-		noticeState.tone = 'error';
-		noticeState.countdown = null;
-	};
-
-	const showMessageNotice = (
-		msg: string,
-		options: {
-			tone?: ChatSendFeedbackTone;
-			timeout?: number;
-			countdown?: { kind: ChatSendErrorKind; retryAfterMs: number } | null;
-		} = {}
-	) => {
-		if (destroyed) return;
-		const { tone = 'error', timeout = 5000, countdown = null } = options;
-		clearTimeout(messageErrorTimer);
-		clearInterval(cooldownTickTimer);
-		cooldownTickTimer = undefined;
-
-		noticeState.tone = tone;
-		noticeState.active = true;
-		if (countdown && countdown.retryAfterMs > 0) {
-			const expiresAt = Date.now() + countdown.retryAfterMs;
-			noticeState.countdown = { kind: countdown.kind, fallback: msg, expiresAt };
-			noticeState.msg = formatCooldownMessage(countdown.kind, countdown.retryAfterMs, msg);
-			cooldownTickTimer = setInterval(() => {
-				if (destroyed || !noticeState.countdown) {
-					clearInterval(cooldownTickTimer);
-					cooldownTickTimer = undefined;
-					return;
-				}
-				const remainingMs = noticeState.countdown.expiresAt - Date.now();
-				if (remainingMs <= 0) {
-					clearMessageNotice();
-					return;
-				}
-				noticeState.msg = formatCooldownMessage(
-					noticeState.countdown.kind,
-					remainingMs,
-					noticeState.countdown.fallback
-				);
-			}, 250);
-		} else {
-			noticeState.countdown = null;
-			noticeState.msg = msg;
-		}
-		messageErrorTimer = setTimeout(clearMessageNotice, timeout);
-	};
-
 	const showMessageError = (msg: string, timeout = 5000) => {
-		showMessageNotice(msg, { tone: 'error', timeout });
+		notices.push(msg, { key: 'composer', tone: 'error', timeoutMs: timeout });
 	};
 
 	const closeEmotePicker = (clearActive = true) => {
@@ -868,36 +786,12 @@
 					onLiveEdgeChange={(atLiveEdge) => {
 						timelineLiveEdge = atLiveEdge;
 					}}
+					notices={notices.items}
+					onDismissNotice={(id) => notices.dismiss(id)}
+					onPauseNotice={(id, reason) => notices.pause(id, reason)}
+					onResumeNotice={(id, reason) => notices.resume(id, reason)}
 				/>
 			</div>
-			{#if noticeState.active}
-				<div
-					transition:slide={{ easing: quadInOut, duration: reducedMotion.active ? 0 : 250 }}
-					role={noticeState.tone === 'cooldown' ? 'status' : 'alert'}
-					data-chat-input-error
-					data-chat-input-tone={noticeState.tone}
-					class={cn(
-						'bg-background flex shrink-0 items-start gap-2 px-3 py-2 text-left text-sm leading-5',
-						noticeState.tone === 'cooldown'
-							? 'text-amber-800 dark:text-amber-400'
-							: 'text-red-700 dark:text-red-400'
-					)}
-				>
-					{#if noticeState.tone === 'cooldown'}
-						<Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-					{:else}
-						<CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-					{/if}
-					<span
-						class={cn(
-							'min-w-0 wrap-anywhere whitespace-pre-wrap',
-							noticeState.countdown && 'tabular-nums'
-						)}
-					>
-						{noticeState.msg}
-					</span>
-				</div>
-			{/if}
 			<div class="relative shrink-0 border-t">
 				<MentionPicker
 					suggestions={mentionResults}

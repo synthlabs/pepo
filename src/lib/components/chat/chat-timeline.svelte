@@ -1,10 +1,9 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { flushSync, onDestroy, onMount, tick, untrack } from 'svelte';
-	import { fade, slide } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import { quadInOut } from 'svelte/easing';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import type {
 		ChannelMessage,
 		ChannelMessageTranslationUpdate,
@@ -14,13 +13,14 @@
 		EmoteSettings,
 		FeedFrame
 	} from '$lib/bindings';
+	import type { ChatNoticeItem, ChatNoticePauseReason } from '$lib/chat/notices.svelte';
 	import Badges from '$lib/components/chat/+badges.svelte';
 	import Translation from '$lib/components/chat/+translation.svelte';
+	import ChatBottomDock from '$lib/components/chat/chat-bottom-dock.svelte';
 	import HistoryDivider from '$lib/components/chat/history-divider.svelte';
 	import MessageFragments from '$lib/components/chat/message-fragments.svelte';
 	import SystemMessageRow from '$lib/components/chat/system-message.svelte';
 	import Username from '$lib/components/chat/username.svelte';
-	import { Button } from '$lib/components/ui/button';
 	import { showDividerAfter, type HistoryBoundary } from '$lib/chat/history-boundary';
 	import {
 		getPrependHistoryOriginSpacer,
@@ -75,7 +75,11 @@
 		ariaLabel = 'Chat messages',
 		empty,
 		onContentChange,
-		onLiveEdgeChange
+		onLiveEdgeChange,
+		notices = [],
+		onDismissNotice,
+		onPauseNotice,
+		onResumeNotice
 	}: {
 		provider: string;
 		users?: UsersStore;
@@ -96,6 +100,10 @@
 		empty?: Snippet;
 		onContentChange?: (count: number) => void;
 		onLiveEdgeChange?: (atLiveEdge: boolean) => void;
+		notices?: readonly ChatNoticeItem[];
+		onDismissNotice?: (id: string) => void;
+		onPauseNotice?: (id: string, reason: ChatNoticePauseReason) => void;
+		onResumeNotice?: (id: string, reason: ChatNoticePauseReason) => void;
 	} = $props();
 
 	let chatDIV = $state<HTMLDivElement>();
@@ -105,20 +113,6 @@
 	let autoScrollPinned = $state(true);
 	let unreadMessageCount = $state(0);
 	let showJumpToBottom = $derived(!autoScrollPinned);
-	let jumpToBottomText = $derived(
-		compactJumpButton
-			? unreadMessageCount > 0
-				? `${unreadMessageCount} new`
-				: 'Jump to bottom'
-			: unreadMessageCount > 0
-				? `chat paused: ${unreadMessageCount} new message${unreadMessageCount === 1 ? '' : 's'}`
-				: 'chat paused'
-	);
-	let jumpToBottomLabel = $derived(
-		unreadMessageCount > 0
-			? `Jump to ${unreadMessageCount} new message${unreadMessageCount === 1 ? '' : 's'} below`
-			: 'Jump to more messages below'
-	);
 	let historyBoundary: HistoryBoundary | null = $state(null);
 	let initialHistoryLoaded = $state(false);
 	let atLiveEdge = $derived(initialHistoryLoaded && autoScrollPinned);
@@ -772,23 +766,13 @@
 		{/if}
 	</div>
 </div>
-{#if showJumpToBottom}
-	<div
-		transition:fade={{ duration: reducedMotion.active ? 0 : 120 }}
-		class="pointer-events-none absolute inset-x-0 bottom-2 z-10 flex justify-center"
-	>
-		<Button
-			variant="outline"
-			size="sm"
-			class={cn(
-				'bg-background/90 text-muted-foreground hover:text-foreground pointer-events-auto h-7 rounded-full pr-4 pl-3 text-xs tabular-nums shadow-sm backdrop-blur-sm',
-				compactJumpButton ? 'max-w-[calc(100%-1rem)]' : 'w-56'
-			)}
-			aria-label={jumpToBottomLabel}
-			onclick={jumpToBottom}
-		>
-			<ArrowDown />
-			{jumpToBottomText}
-		</Button>
-	</div>
-{/if}
+<ChatBottomDock
+	{showJumpToBottom}
+	{unreadMessageCount}
+	{compactJumpButton}
+	onJumpToBottom={jumpToBottom}
+	{notices}
+	{onDismissNotice}
+	{onPauseNotice}
+	{onResumeNotice}
+/>

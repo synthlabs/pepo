@@ -350,8 +350,12 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 	native.push('notices', 'paused-chat');
 	await wait(280);
 	require(Math.abs(anchor.getBoundingClientRect().top - top) < 1, 'Mixed arrivals moved paused anchor');
-	const paused = [...document.querySelectorAll('button')].find((button) => button.textContent.includes('chat paused'));
-	require(paused?.textContent.includes('2 new messages'), 'System notice not counted as unread');
+	const paused = document.querySelector('button[aria-label^="Jump to"]');
+	require(
+		paused?.getAttribute('aria-label')?.includes('2 new messages') &&
+			(paused?.textContent.includes('2 new messages') || paused?.textContent.includes('2 new')),
+		'System notice not counted as unread'
+	);
 	paused.click();
 	await flush();
 	require(gap() < 1, 'Jump did not reach mixed timeline bottom');
