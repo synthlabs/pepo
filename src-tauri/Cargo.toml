@@ -114,7 +114,7 @@ default-run = "pepo"
 description = "A Tauri App"
 edition = "2021"
 name = "pepo"
-version = "0.2.37"
+version = "0.2.38"
 
 [target]
 [target."cfg(target_os = \"macos\")"]
@@ -125,22 +125,7 @@ objc2-app-kit = "0.3.2"
 [target."cfg(target_os = \"windows\")".dependencies]
 windows-core = "0.62"
 [target."cfg(target_os = \"windows\")".dependencies.windows]
-features = [
-    "Data_Xml_Dom",
-    "Foundation",
-    "UI_Notifications",
-    "Win32_Graphics_Dwm",
-    "Win32_Media_Audio",
-    "Win32_Security",
-    "Win32_Storage_EnhancedStorage",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Registry",
-    "Win32_UI_Notifications",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_PropertiesSystem",
-    "Win32_UI_WindowsAndMessaging",
-]
+features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Graphics_Dwm", "Win32_Media_Audio", "Win32_Security", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_UI_Notifications", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"]
 version = "0.62"
 [target."cfg(target_os = \"windows\")".dev-dependencies]
 [target."cfg(target_os = \"windows\")".dev-dependencies.windows]
