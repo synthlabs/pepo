@@ -54,6 +54,7 @@ function harnessAliases(name) {
 				...baseAliases
 			];
 		case 'chat-scroll':
+		case 'pill-dock':
 			return [...baseAliases];
 		case 'chat-scroll-route':
 			return [
@@ -196,6 +197,7 @@ const HARNESSES = new Set([
 	'chat-submit',
 	'login',
 	'network-ui',
+	'pill-dock',
 	'settings',
 	'sidebar-header',
 	'update-toast',
