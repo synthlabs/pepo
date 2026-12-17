@@ -19,6 +19,7 @@ export interface CardMorphOptions {
 	scrimEl?: HTMLElement | null;
 	fromRect: MorphRect | null;
 	targetRect: MorphRect | null;
+	handoff?: boolean;
 	onComplete: () => void;
 }
 
@@ -266,7 +267,7 @@ export function runCardExpandMorph(options: CardMorphOptions): MorphHandle {
 }
 
 export function runCardCollapseMorph(options: CardMorphOptions): MorphHandle {
-	const { cardEl, innerEl, scrimEl, fromRect, targetRect, onComplete } = options;
+	const { cardEl, innerEl, scrimEl, fromRect, targetRect, handoff = false, onComplete } = options;
 	if (prefersReducedMotion() || typeof cardEl.animate !== 'function' || !fromRect) {
 		onComplete();
 		return { cancel() {} };
@@ -296,9 +297,24 @@ export function runCardCollapseMorph(options: CardMorphOptions): MorphHandle {
 				})
 			);
 		}
-		animations.push(
-			cardEl.animate(
-				[
+		const cardKeyframes: Keyframe[] = handoff
+			? [
+					{
+						left: `${fromRect.left}px`,
+						top: `${fromRect.top}px`,
+						width: `${fromRect.width}px`,
+						height: `${fromRect.height}px`,
+						opacity: 1
+					},
+					{
+						left: `${targetRect.left}px`,
+						top: `${targetRect.top}px`,
+						width: `${targetRect.width}px`,
+						height: `${targetRect.height}px`,
+						opacity: 1
+					}
+				]
+			: [
 					{
 						left: `${fromRect.left}px`,
 						top: `${fromRect.top}px`,
@@ -317,13 +333,13 @@ export function runCardCollapseMorph(options: CardMorphOptions): MorphHandle {
 						height: `${targetRect.height}px`,
 						opacity: 0
 					}
-				],
-				{
-					duration: CARD_COLLAPSE_DURATION_MS,
-					fill: 'forwards',
-					easing: CARD_COLLAPSE_EASING
-				}
-			)
+				];
+		animations.push(
+			cardEl.animate(cardKeyframes, {
+				duration: CARD_COLLAPSE_DURATION_MS,
+				fill: 'forwards',
+				easing: CARD_COLLAPSE_EASING
+			})
 		);
 	} else {
 		animations.push(
@@ -343,7 +359,9 @@ export function runCardCollapseMorph(options: CardMorphOptions): MorphHandle {
 
 	void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
 		if (cancelled) return;
-		releaseLock();
+		if (!(handoff && targetRect)) {
+			releaseLock();
+		}
 		onComplete();
 	});
 

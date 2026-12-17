@@ -495,3 +495,307 @@ test('overlay Back respects reduced motion and reopens mobile drawer + account m
 	);
 	assert.equal(await evaluate(`document.activeElement?.matches('[data-chat-input]')`), true);
 });
+
+interface ReturnFrameSample {
+	overlayPresent: boolean;
+	overlayOpacity: number;
+	overlayRect: { left: number; top: number; width: number; height: number } | null;
+	menuOpen: boolean;
+	menuPositioned: boolean;
+	menuOpacity: number;
+	menuScale: number;
+	menuMorphingFromOverlay: string | null;
+	menuAnimationName: string | null;
+	menuRect: { left: number; top: number; width: number; height: number } | null;
+	mobileSheetOpen: boolean;
+}
+
+test('returning to account menu maintains continuous visible surfaces across animation frames on desktop, reduced motion, and mobile', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+
+	const installSampler = async () => {
+		await evaluate(`(() => {
+			const parseScale = (transform) => {
+				if (!transform || transform === 'none') return 1;
+				const match = transform.match(/^matrix\\(([^)]+)\\)$/);
+				if (!match) return 1;
+				const [a, b] = match[1].split(',').map((v) => parseFloat(v.trim()));
+				return Math.hypot(a, b);
+			};
+			const snapshot = () => {
+				const overlay = document.querySelector('[data-content-overlay]');
+				const overlayStyle = overlay ? getComputedStyle(overlay) : null;
+				const overlayRectRaw = overlay ? overlay.getBoundingClientRect() : null;
+				const menu = document.querySelector('[data-account-menu-content][data-state="open"]');
+				const menuStyle = menu ? getComputedStyle(menu) : null;
+				const menuRectRaw = menu ? menu.getBoundingClientRect() : null;
+				const menuPositioned = Boolean(
+					menu &&
+					menuRectRaw &&
+					menuRectRaw.width > 0 &&
+					menuRectRaw.height > 0 &&
+					menuRectRaw.top >= -2 &&
+					menuRectRaw.bottom <= window.innerHeight + 2 &&
+					menuRectRaw.left >= -2
+				);
+				const sheet = document.querySelector('[data-sidebar="sidebar"][data-mobile="true"][data-state="open"]');
+				return {
+					overlayPresent: Boolean(overlay),
+					overlayOpacity: overlayStyle ? parseFloat(overlayStyle.opacity) : 0,
+					overlayRect: overlayRectRaw
+						? {
+								left: overlayRectRaw.left,
+								top: overlayRectRaw.top,
+								width: overlayRectRaw.width,
+								height: overlayRectRaw.height
+							}
+						: null,
+					menuOpen: Boolean(menu),
+					menuPositioned,
+					menuOpacity: menuStyle ? parseFloat(menuStyle.opacity) : 0,
+					menuScale: menuStyle ? parseScale(menuStyle.transform) : 0,
+					menuMorphingFromOverlay: menu ? menu.getAttribute('data-morphing-from-overlay') : null,
+					menuAnimationName: menuStyle ? menuStyle.animationName : null,
+					menuRect: menuRectRaw
+						? {
+								left: menuRectRaw.left,
+								top: menuRectRaw.top,
+								width: menuRectRaw.width,
+								height: menuRectRaw.height
+							}
+						: null,
+					mobileSheetOpen: Boolean(sheet)
+				};
+			};
+			window.__returnFrames = [];
+			window.__returnSampling = true;
+			const tickFrame = () => {
+				if (!window.__returnSampling) return;
+				window.__returnFrames.push(snapshot());
+				requestAnimationFrame(tickFrame);
+			};
+			window.__returnFrames.push(snapshot());
+			requestAnimationFrame(tickFrame);
+		})()`);
+	};
+
+	const stopSampler = async (): Promise<ReturnFrameSample[]> => {
+		await evaluate('new Promise((resolve) => requestAnimationFrame(() => resolve()))');
+		return evaluate<ReturnFrameSample[]>(`(() => {
+			window.__returnSampling = false;
+			return window.__returnFrames;
+		})()`);
+	};
+
+	const openDesktopPanel = async (panel: 'settings' | 'notifications') => {
+		await page.locator('[data-account-menu-trigger]').click();
+		await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+		await app.waitForAnimations('[data-account-menu-content]');
+		const itemSelector =
+			panel === 'settings' ? '[data-account-menu-settings]' : '[data-account-menu-notifications]';
+		await evaluate(`document.querySelector(${JSON.stringify(itemSelector)}).click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="${panel}"][data-overlay-state="open"]')`
+		);
+	};
+
+	const assertDesktopReturnContinuity = async (
+		panel: 'settings' | 'notifications',
+		trigger: 'header-back' | 'history-back',
+		options: { reducedMotion?: boolean; label: string }
+	) => {
+		await installSampler();
+		if (trigger === 'header-back') {
+			await evaluate(`document.querySelector('[data-overlay-back]').click()`);
+		} else {
+			await evaluate('history.back()');
+		}
+		await waitFor(
+			`!document.querySelector('[data-content-overlay]') && !!document.querySelector('[data-account-menu-content][data-state="open"]')`
+		);
+		await app.waitForAnimations('[data-account-menu-content]');
+		const frames = await stopSampler();
+
+		assert.equal(frames.length > 0, true, `${options.label}: captured animation frames`);
+
+		const gapFrames = frames.filter(
+			(frame) =>
+				!(frame.overlayPresent && frame.overlayOpacity >= 0.95) &&
+				!(frame.menuOpen && frame.menuPositioned && frame.menuOpacity >= 0.95)
+		);
+		assert.deepEqual(
+			gapFrames,
+			[],
+			`${options.label}: expected zero blank/faded gap frames during return`
+		);
+
+		const firstMenuFrame = frames.find((frame) => frame.menuOpen && frame.menuPositioned);
+		assert.ok(firstMenuFrame, `${options.label}: observed positioned account menu frame`);
+		assert.equal(
+			firstMenuFrame.menuOpacity >= 0.95,
+			true,
+			`${options.label}: account menu arrives opaque (got opacity=${firstMenuFrame.menuOpacity})`
+		);
+		assert.equal(
+			firstMenuFrame.menuScale >= 0.99,
+			true,
+			`${options.label}: account menu skips scale(0.18) pop-in (got scale=${firstMenuFrame.menuScale})`
+		);
+
+		const finalMenuRect = frames.at(-1)?.menuRect;
+		assert.ok(finalMenuRect, `${options.label}: captured final menu rect`);
+
+		if (!options.reducedMotion) {
+			assert.equal(
+				firstMenuFrame.menuMorphingFromOverlay,
+				'true',
+				`${options.label}: marks menu shell as morphing-from-overlay`
+			);
+			assert.equal(
+				firstMenuFrame.menuAnimationName,
+				'none',
+				`${options.label}: menu shell skips pop-in animation`
+			);
+			const undersizedOverlayFrames = frames.filter(
+				(frame) =>
+					frame.overlayPresent &&
+					frame.overlayRect &&
+					(frame.overlayRect.width < finalMenuRect.width - 2 ||
+						frame.overlayRect.height < finalMenuRect.height - 2)
+			);
+			assert.deepEqual(
+				undersizedOverlayFrames,
+				[],
+				`${options.label}: overlay never collapses past account menu dimensions to corner anchor`
+			);
+		}
+
+		const expectedAttr =
+			panel === 'settings' ? 'data-account-menu-settings' : 'data-account-menu-notifications';
+		assert.equal(
+			await evaluate(`document.activeElement?.hasAttribute(${JSON.stringify(expectedAttr)})`),
+			true,
+			`${options.label}: restores focus to ${expectedAttr}`
+		);
+
+		// Cleanly dismiss menu before next scenario.
+		await evaluate('history.back()');
+		await waitFor(`!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+		await app.waitForAnimations('[data-account-menu-content]');
+	};
+
+	const params = new URLSearchParams({ harness: 'settings', open: 'true', theme: 'dark' });
+
+	// 1) Desktop normal motion: Settings & Notifications via both header Back and browser Back.
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await app.viewport(1200, 800);
+	await page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+	await openDesktopPanel('settings');
+	await assertDesktopReturnContinuity('settings', 'header-back', {
+		label: 'desktop settings header Back'
+	});
+
+	await openDesktopPanel('settings');
+	await assertDesktopReturnContinuity('settings', 'history-back', {
+		label: 'desktop settings history Back'
+	});
+
+	await openDesktopPanel('notifications');
+	await assertDesktopReturnContinuity('notifications', 'header-back', {
+		label: 'desktop notifications header Back'
+	});
+
+	await openDesktopPanel('notifications');
+	await assertDesktopReturnContinuity('notifications', 'history-back', {
+		label: 'desktop notifications history Back'
+	});
+
+	// 2) Desktop sidebar collapsed while Settings is open: live return anchor tracks collapsed sidebar.
+	await openDesktopPanel('settings');
+	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
+	await waitFor(`document.querySelector('[data-state="collapsed"][data-collapsible="icon"]')`);
+	await app.waitForAnimations('[data-sidebar="panel"]');
+	await assertDesktopReturnContinuity('settings', 'header-back', {
+		label: 'desktop settings after sidebar collapse'
+	});
+
+	// Verify normal trigger click after Back still plays morph-popover-enter (not handoff mode).
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+	const normalOpenState = await evaluate<{
+		morphingFromAttr: string | null;
+		animationName: string;
+	}>(`(() => {
+		const menu = document.querySelector('[data-account-menu-content]');
+		return {
+			morphingFromAttr: menu.getAttribute('data-morphing-from-overlay'),
+			animationName: getComputedStyle(menu).animationName
+		};
+	})()`);
+	assert.deepEqual(normalOpenState, {
+		morphingFromAttr: null,
+		animationName: 'morph-popover-enter'
+	});
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+
+	// 3) Desktop reduced motion: zero blank frames and immediate clean handoff for Settings & Notifications.
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+	await openDesktopPanel('settings');
+	await assertDesktopReturnContinuity('settings', 'header-back', {
+		reducedMotion: true,
+		label: 'reduced-motion settings header Back'
+	});
+
+	await openDesktopPanel('notifications');
+	await assertDesktopReturnContinuity('notifications', 'history-back', {
+		reducedMotion: true,
+		label: 'reduced-motion notifications history Back'
+	});
+
+	// 4) Mobile (< 768px) normal motion: overlapping mobile Sheet + overlay close has zero blank frames.
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await app.viewport(480, 800);
+	await page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-sidebar="trigger"]')`);
+
+	await page.locator('[data-sidebar="trigger"]').click();
+	await waitFor(`!!document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]')`);
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-settings]')`);
+	await evaluate(`document.querySelector('[data-account-menu-settings]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+	);
+	await waitFor(`!document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]')`);
+
+	await installSampler();
+	await evaluate(`document.querySelector('[data-overlay-back]').click()`);
+	await waitFor(
+		`!document.querySelector('[data-content-overlay]') && !!document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]') && !!document.querySelector('[data-account-menu-content][data-state="open"]')`
+	);
+	const mobileFrames = await stopSampler();
+	const mobileGapFrames = mobileFrames.filter(
+		(frame) =>
+			!(frame.overlayPresent && frame.overlayOpacity > 0) &&
+			!frame.mobileSheetOpen &&
+			!(frame.menuOpen && frame.menuPositioned && frame.menuOpacity > 0)
+	);
+	assert.deepEqual(
+		mobileGapFrames,
+		[],
+		'mobile Settings header Back maintains a visible surface on every frame'
+	);
+	assert.equal(
+		await evaluate(`document.activeElement?.hasAttribute('data-account-menu-settings')`),
+		true,
+		'mobile Settings header Back focuses Settings menu item'
+	);
+});
