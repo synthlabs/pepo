@@ -137,19 +137,27 @@ export function buildUtilsTypeScriptPaths(
  */
 export function resolveUtilsFromRoot(rootDir) {
 	const utilsJsDir = path.resolve(rootDir, 'utils', 'js');
-	// Vite can pass a canonical importer even when the workspace path includes a symlink.
-	const utilsJsDirs = new Set([utilsJsDir]);
-	if (existsSync(utilsJsDir)) utilsJsDirs.add(realpathSync.native(utilsJsDir));
-	const rootAnchor = path.join(path.resolve(rootDir), 'package.json');
+	const roots = new Map([[utilsJsDir, path.resolve(rootDir)]]);
+	const realRoot = existsSync(rootDir) ? realpathSync.native(rootDir) : null;
+	if (realRoot && existsSync(utilsJsDir)) roots.set(realpathSync.native(utilsJsDir), realRoot);
 
 	return {
 		name: 'pepo-resolve-utils-from-root',
 		enforce: 'pre',
+		config({ root }) {
+			// Keep the importer's path spelling, including Windows short paths, for the package lookup.
+			if (root && realRoot && existsSync(root) && realpathSync.native(root) === realRoot) {
+				roots.set(path.resolve(root, 'utils', 'js'), path.resolve(root));
+			}
+		},
 		async resolveId(source, importer, options) {
 			if (!importer || !isBarePackageSpecifier(source)) return null;
-			for (const dir of utilsJsDirs) {
+			for (const [dir, root] of roots) {
 				if (isInsideUtilsJs(importer, dir)) {
-					return this.resolve(source, rootAnchor, { ...options, skipSelf: true });
+					return this.resolve(source, path.join(root, 'package.json'), {
+						...options,
+						skipSelf: true
+					});
 				}
 			}
 			return null;
