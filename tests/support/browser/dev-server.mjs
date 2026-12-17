@@ -27,10 +27,7 @@ const internalNoop = path.join(supportDir, 'internal-noop.ts');
 const inboundNoop = path.join(supportDir, 'inbound-noop.ts');
 const inboundReportNoop = path.join(supportDir, 'inbound-report-noop.ts');
 const translationNative = path.join(supportDir, 'translation-native.ts');
-const baseAliases = [
-	{ find: '$lib', replacement: path.join(root, 'src/lib') },
-	{ find: '$utils', replacement: path.join(root, 'utils/js') }
-];
+const baseAliases = [{ find: '$utils', replacement: path.join(root, 'utils/js') }];
 
 function harnessAliases(name) {
 	const dir = path.join(harnessesDir, name);
@@ -40,8 +37,8 @@ function harnessAliases(name) {
 			return [
 				{ find: '@tauri-apps/api/core', replacement: native },
 				{ find: '@tauri-apps/api/event', replacement: native },
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
-				{ find: /^\$lib\/tauri(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
+				{ find: '#lib/tauri.ts', replacement: native },
 				...[
 					'$app/state',
 					'$app/navigation',
@@ -58,12 +55,12 @@ function harnessAliases(name) {
 			return [...baseAliases];
 		case 'chat-scroll-route':
 			return [
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
 				...[
 					'$app/state',
 					'$utils/log',
-					'$lib/stores/auth.svelte',
-					'$lib/stores/settings.svelte',
+					'#lib/stores/auth.svelte.ts',
+					'#lib/stores/settings.svelte.ts',
 					'tauri-svelte-synced-store',
 					'@tauri-apps/api/event',
 					'@tauri-apps/api/core'
@@ -72,12 +69,12 @@ function harnessAliases(name) {
 			];
 		case 'chat-submit':
 			return [
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
 				...[
 					'$app/state',
 					'$utils/log',
 					'$utils/updater',
-					'$env/static/public',
+					'$app/env/public',
 					'tauri-svelte-synced-store',
 					'@tauri-apps/api/event',
 					'@tauri-apps/api/core',
@@ -87,8 +84,8 @@ function harnessAliases(name) {
 			];
 		case 'login':
 			return [
-				{ find: '$lib/errors/controller', replacement: native },
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/errors/controller.ts', replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
 				...[
 					'$app/navigation',
 					'$app/paths',
@@ -101,8 +98,8 @@ function harnessAliases(name) {
 			];
 		case 'network-ui':
 			return [
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
-				{ find: /^\$lib\/tauri(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
+				{ find: '#lib/tauri.ts', replacement: native },
 				{ find: '$internal', replacement: internalNoop },
 				...['$app/state', '$app/paths', '$app/navigation', 'tauri-svelte-synced-store'].map(
 					(find) => ({
@@ -110,7 +107,10 @@ function harnessAliases(name) {
 						replacement: native
 					})
 				),
-				{ find: '$lib/stores/settings.svelte', replacement: path.join(dir, 'settings.svelte.ts') },
+				{
+					find: '#lib/stores/settings.svelte.ts',
+					replacement: path.join(dir, 'settings.svelte.ts')
+				},
 				{ find: '$utils/log', replacement: native },
 				...['@tauri-apps/api/event', '@tauri-apps/api/core', '@tauri-apps/plugin-log'].map(
 					(find) => ({
@@ -123,9 +123,9 @@ function harnessAliases(name) {
 		case 'settings':
 			return [
 				{ find: /^@tauri-apps\/api\/(core|event)$/, replacement: translationNative },
-				{ find: '$lib/errors/controller', replacement: native },
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
-				{ find: /^\$lib\/tauri(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/errors/controller.ts', replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
+				{ find: '#lib/tauri.ts', replacement: native },
 				...[
 					'$app/state',
 					'$app/navigation',
@@ -139,8 +139,8 @@ function harnessAliases(name) {
 			];
 		case 'sidebar-header':
 			return [
-				{ find: '$lib/errors/controller', replacement: native },
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/errors/controller.ts', replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
 				...[
 					'$app/state',
 					'$app/navigation',
@@ -153,9 +153,9 @@ function harnessAliases(name) {
 		case 'user-card':
 			return [
 				...[
-					'$lib/bindings',
-					'$lib/stores/settings.svelte',
-					'$lib/errors/controller',
+					'#lib/bindings.ts',
+					'#lib/stores/settings.svelte.ts',
+					'#lib/errors/controller.ts',
 					'$utils/log',
 					'tauri-svelte-synced-store',
 					'@tauri-apps/api/core',
@@ -166,9 +166,9 @@ function harnessAliases(name) {
 			];
 		case 'update-toast':
 			return [
-				{ find: /^\$lib\/bindings(?:\.ts)?$/, replacement: native },
+				{ find: '#lib/bindings.ts', replacement: native },
 				{
-					find: '$env/static/public',
+					find: '$app/env/public',
 					replacement: path.join(root, 'utils/configs/env-static-public-stub.ts')
 				},
 				{ find: '$utils/inbound', replacement: inboundNoop },

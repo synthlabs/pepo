@@ -1,4 +1,4 @@
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { resolveUtilsFromRoot, SHARED_UTILS_DEDUPE } from './scripts/vite-utils-resolve.mjs';
@@ -7,7 +7,7 @@ const rootDir = fileURLToPath(new URL('.', import.meta.url));
 
 export default defineConfig({
 	plugins: [
-		svelte(),
+		svelte({ configFile: false, preprocess: vitePreprocess() }),
 		resolveUtilsFromRoot(rootDir),
 		{
 			name: 'mock-sveltekit-navigation',
@@ -18,9 +18,8 @@ export default defineConfig({
 	],
 	resolve: {
 		alias: {
-			$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
 			$utils: fileURLToPath(new URL('./utils/js', import.meta.url)),
-			'$env/static/public': fileURLToPath(
+			'$app/env/public': fileURLToPath(
 				new URL('./utils/configs/env-static-public-stub.ts', import.meta.url)
 			)
 		},

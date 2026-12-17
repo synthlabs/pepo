@@ -1,8 +1,8 @@
 <script lang="ts">
-	import type { Emote } from '$lib/bindings';
-	import { getChatTooltipHost } from '$lib/chat/tooltip-host.svelte';
-	import { Input } from '$lib/components/ui/input';
-	import { gridTemplateColumns, px } from '$lib/settings';
+	import type { Emote } from '#lib/bindings.ts';
+	import { getChatTooltipHost } from '#lib/chat/tooltip-host.svelte.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { gridTemplateColumns, px } from '#lib/settings.ts';
 
 	interface Props {
 		emotes: Emote[];

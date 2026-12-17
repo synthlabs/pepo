@@ -1,7 +1,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, DesktopNotificationStatus } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import type { AppSettings, DesktopNotificationStatus } from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 import type { DeliveryMode, StateUpdatePayload } from 'tauri-svelte-synced-store';
 import { createSyncedStoreMock, MockChannel } from '../../../support/unit/synced-store-mock';
 
@@ -13,7 +13,9 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/paths', () => ({
+	resolve: (path: string) => (path.startsWith('/') ? path : '/' + path)
+}));
 vi.mock('$app/state', () => ({
 	page: {
 		url: new URL('http://localhost/app'),
@@ -53,8 +55,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 	}
 }));
 
-import AppContentOverlay from '$lib/components/overlay/app-content-overlay.svelte';
-import { applyReduceMotionPreference, reducedMotion } from '$lib/motion.svelte';
+import AppContentOverlay from '#lib/components/overlay/app-content-overlay.svelte';
+import { applyReduceMotionPreference, reducedMotion } from '#lib/motion.svelte.ts';
 import {
 	CARD_COLLAPSE_DURATION_MS,
 	CARD_COLLAPSE_EASING,
@@ -70,12 +72,12 @@ import {
 	runCardCollapseMorph,
 	runCardExpandMorph,
 	type MorphRect
-} from '$lib/overlay/card-morph';
+} from '#lib/overlay/card-morph.ts';
 import {
 	ContentOverlayController,
 	EXTERNAL_RESTORE_READY_TIMEOUT_MS,
 	type AppOverlayPanel
-} from '$lib/overlay/content-overlay.svelte';
+} from '#lib/overlay/content-overlay.svelte.ts';
 
 let mounted: ReturnType<typeof mount> | undefined;
 

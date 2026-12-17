@@ -1,6 +1,6 @@
-import type { ChatSendError, ChatSendErrorKind } from '$lib/bindings';
+import type { ChatSendError, ChatSendErrorKind } from '#lib/bindings.ts';
 import { errorDetails } from '$utils/inbound';
-import { appErrors } from '$lib/errors/controller';
+import { appErrors } from '#lib/errors/controller.ts';
 
 const KINDS: ReadonlySet<string> = new Set<ChatSendErrorKind>([
 	'authentication',

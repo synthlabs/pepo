@@ -8,7 +8,7 @@ import {
 	type FeedFrame,
 	type ChatUserHistoryScope,
 	type UserHistoryTarget
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 
 interface BaseFeedTransport {
 	context(): Promise<ChatFeedContext>;

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { ChannelMessageTranslation, ChatTranslationLayout } from '$lib/bindings';
+	import type { ChannelMessageTranslation, ChatTranslationLayout } from '#lib/bindings.ts';
 
 	interface Props {
 		translation: ChannelMessageTranslation | null;

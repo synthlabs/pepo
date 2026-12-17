@@ -4,7 +4,7 @@ import {
 	DESKTOP_NOTIFICATION_SOUND_EVENT,
 	playFallbackNotificationSound,
 	type NotificationAudioContext
-} from '$lib/notifications/sound';
+} from '#lib/notifications/sound.ts';
 
 describe('notification sound fallback', () => {
 	it('synthesizes a two-note chime when AudioContext is available and resumes suspended contexts', () => {

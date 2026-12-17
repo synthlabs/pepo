@@ -1,8 +1,8 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
-import Username from '$lib/components/chat/username.svelte';
+import Username from '#lib/components/chat/username.svelte';
 import UsernameFixture from '../../../support/unit/fixtures/username.svelte';
-import { createLocalUsersStore } from '$lib/stores/users.svelte';
+import { createLocalUsersStore } from '#lib/stores/users.svelte.ts';
 
 describe('username rendering', () => {
 	it('updates an unknown mention from observed metadata without changing typed text', async () => {

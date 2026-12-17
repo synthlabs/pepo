@@ -1,4 +1,4 @@
-import type { NetworkIssue } from '$lib/bindings';
+import type { NetworkIssue } from '#lib/bindings.ts';
 import { summarizeNetworkIssues } from './summary';
 
 export const NETWORK_STATUS_CONTEXT = Symbol('network-status');

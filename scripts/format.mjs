@@ -15,7 +15,6 @@ export const FORMAT_PATTERNS = [
 	'package.json',
 	'playwright.config.ts',
 	'postcss.config.js',
-	'svelte.config.js',
 	'tailwind.config.ts',
 	'tsconfig.json',
 	'vite.config.js',

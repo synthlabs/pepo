@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import type { SessionGoLiveNotification } from '$lib/bindings';
-	import * as Avatar from '$lib/components/ui/avatar/index.js';
-	import { channelStatus, chatRoomPath } from '$lib/sidebar/channels';
-	import { channelCache } from '$lib/stores/channel-cache.svelte';
-	import { cn } from '$lib/utils';
+	import type { SessionGoLiveNotification } from '#lib/bindings.ts';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import { channelStatus, chatRoomPathname } from '#lib/sidebar/channels.ts';
+	import { channelCache } from '#lib/stores/channel-cache.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	interface Props {
 		item: SessionGoLiveNotification;
@@ -70,7 +70,7 @@
 		<div class="flex min-w-0 items-center justify-between gap-2">
 			<div class="flex min-w-0 items-baseline gap-1.5">
 				<a
-					href={resolve(chatRoomPath({ provider: item.provider, login: item.channel_login }))}
+					href={resolve(chatRoomPathname({ provider: item.provider, login: item.channel_login }))}
 					data-notification-channel-link
 					class="text-foreground hover:text-primary focus-visible:ring-ring truncate rounded-sm text-sm font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-1"
 					onclick={handleChannelLinkClick}

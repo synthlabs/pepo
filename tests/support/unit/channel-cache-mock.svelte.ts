@@ -1,5 +1,5 @@
 /* eslint-disable svelte/prefer-svelte-reactivity */
-import type { ChannelCache } from '$lib/bindings';
+import type { ChannelCache } from '#lib/bindings.ts';
 
 export function createChannelCacheMock() {
 	let ready = $state(true);

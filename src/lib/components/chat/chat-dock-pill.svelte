@@ -8,9 +8,9 @@
 		PILL_DOCK_CONTEXT,
 		type PillDockContext,
 		type PillDockVisibleState
-	} from '$lib/chat/pill-dock';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { cn } from '$lib/utils';
+	} from '#lib/chat/pill-dock.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import { cn } from '#lib/utils.ts';
 
 	export type ChatDockPillTone = 'neutral' | 'error' | 'cooldown' | 'info' | 'accent';
 	export type ChatDockPillShape = 'auto' | 'pill' | 'card';

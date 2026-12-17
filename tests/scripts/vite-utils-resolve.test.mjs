@@ -13,7 +13,7 @@ import {
 	resolveUtilsFromRoot,
 	SHARED_UTILS_DEDUPE
 } from '../../scripts/vite-utils-resolve.mjs';
-import svelteConfig from '../../svelte.config.js';
+import tsconfig from '../../tsconfig.json' with { type: 'json' };
 import viteConfigExport from '../../vite.config.js';
 
 test('isBarePackageSpecifier distinguishes npm packages from relative, virtual, and alias ids', () => {
@@ -25,7 +25,7 @@ test('isBarePackageSpecifier distinguishes npm packages from relative, virtual, 
 	assert.equal(isBarePackageSpecifier('./UpdateToast.svelte'), false);
 	assert.equal(isBarePackageSpecifier('../log'), false);
 	assert.equal(isBarePackageSpecifier('/src/app.css'), false);
-	assert.equal(isBarePackageSpecifier('$lib/bindings'), false);
+	assert.equal(isBarePackageSpecifier('#lib/bindings.ts'), false);
 	assert.equal(isBarePackageSpecifier('$utils/updater'), false);
 	assert.equal(isBarePackageSpecifier('node:path'), false);
 	assert.equal(isBarePackageSpecifier('virtual:test'), false);
@@ -289,35 +289,15 @@ declare module 'fake-svelte/reactivity' {
 	);
 });
 
-test('svelte.config.js wires kit.typescript.config to anchor shared utils packages to root node_modules', () => {
-	const configure = svelteConfig.kit?.typescript?.config;
-	assert.equal(typeof configure, 'function');
-
-	const tsconfig = configure({
-		compilerOptions: {
-			paths: {
-				$lib: ['../src/lib'],
-				'$lib/*': ['../src/lib/*']
-			}
-		}
-	});
-	const paths = tsconfig.compilerOptions.paths;
-	assert.deepEqual(tsconfig.compilerOptions.typeRoots, [
-		'../node_modules/@types',
-		'../node_modules'
-	]);
-	assert.deepEqual(paths.$lib, ['../src/lib']);
-	assert.deepEqual(paths['$lib/*'], ['../src/lib/*']);
-	assert.ok(paths.svelte?.[0]?.startsWith('../node_modules/svelte/'));
-	assert.ok(paths['svelte/reactivity']?.[0]?.startsWith('../node_modules/svelte/'));
-	assert.ok(paths['svelte/elements']?.[0]?.startsWith('../node_modules/svelte/'));
-	assert.ok(paths['svelte-sonner']?.[0]?.startsWith('../node_modules/svelte-sonner/'));
-	assert.ok(paths['@lucide/svelte/icons/*']?.[0]?.startsWith('../node_modules/@lucide/svelte/'));
-	assert.ok(paths['@tauri-apps/api/*']?.[0]?.startsWith('../node_modules/@tauri-apps/api/'));
-	for (const pkg of SHARED_UTILS_DEDUPE) {
-		assert.ok(
-			paths[pkg]?.[0]?.startsWith(`../node_modules/${pkg}/`),
-			`Expected tsconfig paths to anchor ${pkg} to ../node_modules/${pkg}/`
-		);
+test('tsconfig anchors shared utils types to the installed root package exports', () => {
+	const { typeRoots, paths } = tsconfig.compilerOptions;
+	assert.deepEqual(typeRoots, ['./node_modules/@types', './node_modules']);
+	const expected = buildUtilsTypeScriptPaths(path.resolve(import.meta.dirname, '../..'));
+	for (const name of SHARED_UTILS_DEDUPE) {
+		assert.ok(expected[name], 'Missing root type declaration for ' + name);
 	}
+	const shared = Object.fromEntries(
+		Object.entries(paths).filter(([name]) => !name.startsWith('$'))
+	);
+	assert.deepEqual(shared, expected);
 });

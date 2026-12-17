@@ -4,7 +4,7 @@ import {
 	parseBareEmoteQuery,
 	parseColonMacro,
 	parseColonQuery
-} from '$lib/chat/colon-macro';
+} from '#lib/chat/colon-macro.ts';
 
 describe('parseColonMacro', () => {
 	it('returns null for empty input', () => {

@@ -2,10 +2,10 @@
 	/* eslint-disable @typescript-eslint/no-explicit-any */
 	import { onMount, tick } from 'svelte';
 	import Layout from '../../../../../src/routes/app/+layout.svelte';
-	import NetworkStatus from '$lib/components/network-status.svelte';
-	import { applyReduceMotionPreference } from '$lib/motion.svelte';
-	import { applyThemePreference } from '$lib/settings';
-	import { appErrors } from '$lib/errors/controller';
+	import NetworkStatus from '#lib/components/network-status.svelte';
+	import { applyReduceMotionPreference } from '#lib/motion.svelte.ts';
+	import { applyThemePreference } from '#lib/settings.ts';
+	import { appErrors } from '#lib/errors/controller.ts';
 	import { native, params } from './native.svelte';
 	import { settingsState } from './settings.svelte';
 

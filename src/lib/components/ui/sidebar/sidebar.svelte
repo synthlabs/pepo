@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import * as Sheet from '$lib/components/ui/sheet/index.js';
-	import { cn } from '$lib/utils.js';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import { cn } from '#lib/utils.ts';
 	import type { WithElementRef } from 'bits-ui';
 	import type { HTMLAttributes } from 'svelte/elements';
 	import { SIDEBAR_WIDTH_MOBILE } from './constants.js';
@@ -76,6 +76,14 @@
 		<Sheet.Content
 			data-sidebar="sidebar"
 			data-mobile="true"
+			onCloseAutoFocus={(event) => {
+				const dismiss = sidebar.onMobileDismiss;
+				sidebar.onMobileDismiss = null;
+				if (dismiss) {
+					event.preventDefault();
+					dismiss();
+				}
+			}}
 			class="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden"
 			style="--sidebar-width: {SIDEBAR_WIDTH_MOBILE};"
 			{side}

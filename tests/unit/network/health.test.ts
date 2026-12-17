@@ -3,10 +3,10 @@ import {
 	NetworkHealth,
 	TRANSIENT_WARNING_DELAY_MS,
 	type NetworkHealthState
-} from '$lib/network/health';
-import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '$lib/settings';
-import { applySettingsPatch } from '$lib/settings/autosave';
-import type { NetworkIssue } from '$lib/bindings';
+} from '#lib/network/health.ts';
+import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '#lib/settings.ts';
+import { applySettingsPatch } from '#lib/settings/autosave.ts';
+import type { NetworkIssue } from '#lib/bindings.ts';
 
 function issue(patch: Partial<NetworkIssue> = {}): NetworkIssue {
 	return {

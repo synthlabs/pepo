@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { AppSettings } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS, gridTemplateColumns, normalizeAppSettings, px } from '$lib/settings';
+import type { AppSettings } from '#lib/bindings.ts';
+import {
+	DEFAULT_APP_SETTINGS,
+	gridTemplateColumns,
+	normalizeAppSettings,
+	px
+} from '#lib/settings.ts';
 
 describe('settings helpers', () => {
 	it('defaults and bounds the initial history row setting', () => {

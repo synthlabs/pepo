@@ -1,4 +1,4 @@
-import { commands, type ChatRoomInfo, type SystemMessageInput } from '$lib/bindings';
+import { commands, type ChatRoomInfo, type SystemMessageInput } from '#lib/bindings.ts';
 
 export type SystemMessageDraft = Pick<SystemMessageInput, 'segments'> &
 	Partial<Pick<SystemMessageInput, 'message_id' | 'ts' | 'icon'>>;

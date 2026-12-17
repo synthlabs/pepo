@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatScrollController } from '$lib/chat/scroll-controller';
+import { ChatScrollController } from '#lib/chat/scroll-controller.ts';
 
 class TestResizeObserver {
 	static instances: TestResizeObserver[] = [];

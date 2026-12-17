@@ -2,13 +2,13 @@
 	import { onMount } from 'svelte';
 	import { listen } from '@tauri-apps/api/event';
 	import WifiOff from '@lucide/svelte/icons/wifi-off';
-	import type { NetworkHealthSnapshot, NetworkIssue } from '$lib/bindings';
-	import { commands } from '$lib/bindings';
-	import { networkHealth } from '$lib/network/health';
-	import { appErrors } from '$lib/errors/controller';
-	import { Button } from '$lib/components/ui/button';
-	import * as Sheet from '$lib/components/ui/sheet';
-	import { NetworkStatusController } from '$lib/network/status.svelte';
+	import type { NetworkHealthSnapshot, NetworkIssue } from '#lib/bindings.ts';
+	import { commands } from '#lib/bindings.ts';
+	import { networkHealth } from '#lib/network/health.ts';
+	import { appErrors } from '#lib/errors/controller.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import { NetworkStatusController } from '#lib/network/status.svelte.ts';
 
 	let {
 		controller = new NetworkStatusController(),

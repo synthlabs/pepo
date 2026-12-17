@@ -5,8 +5,8 @@
 		type AppOverlayPanel,
 		type ContentOverlayController,
 		type ContentOverlayOpenOptions
-	} from '$lib/overlay/content-overlay.svelte';
-	import { resolveAppDismissFocusTarget } from '$lib/overlay/dismiss-focus';
+	} from '#lib/overlay/content-overlay.svelte.ts';
+	import { resolveAppDismissFocusTarget } from '#lib/overlay/dismiss-focus.ts';
 	import { native } from './native.svelte';
 
 	const controller = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(

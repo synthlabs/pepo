@@ -5,16 +5,16 @@
 	import { resolve } from '$app/paths';
 	import { mergeProps } from 'bits-ui';
 	import House from '@lucide/svelte/icons/house';
-	import { Button } from '$lib/components/ui/button';
-	import * as Sidebar from '$lib/components/ui/sidebar';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import SearchForm from '$lib/components/search-form.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import SearchForm from '#lib/components/search-form.svelte';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
-	import { cn } from '$lib/utils';
+	} from '#lib/overlay/content-overlay.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		value = $bindable(''),

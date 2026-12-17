@@ -1,4 +1,4 @@
-import type { BadgeRef } from '$lib/bindings';
+import type { BadgeRef } from '#lib/bindings.ts';
 
 export type BadgeTooltipContent = {
 	name: string;

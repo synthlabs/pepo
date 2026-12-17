@@ -6,10 +6,10 @@
 		logHandledError,
 		type ErrorSnapshot
 	} from '$utils/inbound';
-	import { appErrors } from '$lib/errors/controller';
-	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Sheet from '$lib/components/ui/sheet';
+	import { appErrors } from '#lib/errors/controller.ts';
+	import { getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
 
 	let { captureNative }: { captureNative: boolean } = $props();
 	let snapshot = $state.raw<ErrorSnapshot>({ notifications: [], report: null });

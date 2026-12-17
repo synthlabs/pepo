@@ -1,5 +1,5 @@
-import type { AppSettings, EmoteProviderId } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS, MAX_INITIAL_HISTORY_ROWS } from '$lib/settings';
+import type { AppSettings, EmoteProviderId } from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS, MAX_INITIAL_HISTORY_ROWS } from '#lib/settings.ts';
 import type { EditableSettingsSection, SettingsPatch, SettingsUpdate } from './autosave';
 
 export const SETTINGS_CATEGORIES = [

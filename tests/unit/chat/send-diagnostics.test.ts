@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Emote } from '$lib/bindings';
-import { ComposerDiagnostics, messageMetrics, unusualCodepoints } from '$lib/chat/send-diagnostics';
+import type { Emote } from '#lib/bindings.ts';
+import {
+	ComposerDiagnostics,
+	messageMetrics,
+	unusualCodepoints
+} from '#lib/chat/send-diagnostics.ts';
 
 const emote = {
 	id: '25',

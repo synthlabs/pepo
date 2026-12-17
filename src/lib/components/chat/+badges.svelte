@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { BadgeRef } from '$lib/bindings';
-	import Badge from '$lib/components/chat/+badge.svelte';
+	import type { BadgeRef } from '#lib/bindings.ts';
+	import Badge from '#lib/components/chat/+badge.svelte';
 
 	interface Props {
 		badges: BadgeRef[];

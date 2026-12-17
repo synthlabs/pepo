@@ -1,7 +1,7 @@
 import { flushSync, tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, AuthState, ChannelCache } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import type { AppSettings, AuthState, ChannelCache } from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 import { createSyncedStoreMock, MockChannel } from '../../support/unit/synced-store-mock';
 
 const harness = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 	}
 }));
 
-vi.mock('$lib/errors/controller', () => ({
+vi.mock('#lib/errors/controller.ts', () => ({
 	appErrors: {
 		capture(error: unknown, options?: { source?: string; title?: string }) {
 			harness.capturedErrors.push({ error, options });
@@ -44,9 +44,9 @@ describe('shared synced stores', () => {
 	});
 
 	it('subscribes authState and channelCache once in delta mode and unsubscribes on release', async () => {
-		const { authState, DEFAULT_AUTH_STATE } = await import('$lib/stores/auth.svelte');
+		const { authState, DEFAULT_AUTH_STATE } = await import('#lib/stores/auth.svelte.ts');
 		const { channelCache, DEFAULT_CHANNEL_CACHE } =
-			await import('$lib/stores/channel-cache.svelte');
+			await import('#lib/stores/channel-cache.svelte.ts');
 
 		expect(harness.mock!.subscribeCalls.map((call) => [call.name, call.mode])).toEqual([
 			['auth_state', 'delta'],
@@ -121,9 +121,9 @@ describe('shared synced stores', () => {
 		const syncError = { code: 'unknownKey', message: 'missing store key' };
 		harness.mock!.subscribeError = syncError;
 
-		const { authState } = await import('$lib/stores/auth.svelte');
-		const { channelCache } = await import('$lib/stores/channel-cache.svelte');
-		const { appSettings } = await import('$lib/stores/settings.svelte');
+		const { authState } = await import('#lib/stores/auth.svelte.ts');
+		const { channelCache } = await import('#lib/stores/channel-cache.svelte.ts');
+		const { appSettings } = await import('#lib/stores/settings.svelte.ts');
 
 		await expect(authState.initialized).rejects.toEqual(syncError);
 		await expect(channelCache.initialized).rejects.toEqual(syncError);
@@ -142,7 +142,7 @@ describe('shared synced stores', () => {
 
 	it('saves settings via delta, retries once on non-overlapping stale, adopts backend on conflict, and rolls back race-safely on error', async () => {
 		const { appSettings, settingsState, updateAppSettings } =
-			await import('$lib/stores/settings.svelte');
+			await import('#lib/stores/settings.svelte.ts');
 
 		const initial = structuredClone(DEFAULT_APP_SETTINGS);
 		harness.mock!.emitSnapshot('app_settings', initial);

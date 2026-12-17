@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import type { BadgeRef, Emote } from '$lib/bindings';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import ChatTooltipHost from '$lib/components/chat/chat-tooltip-host.svelte';
-	import Badge from '$lib/components/chat/+badge.svelte';
-	import EmoteView from '$lib/components/chat/+emote.svelte';
-	import EmotePicker from '$lib/components/chat/+emote-picker.svelte';
+	import type { BadgeRef, Emote } from '#lib/bindings.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import ChatTooltipHost from '#lib/components/chat/chat-tooltip-host.svelte';
+	import Badge from '#lib/components/chat/+badge.svelte';
+	import EmoteView from '#lib/components/chat/+emote.svelte';
+	import EmotePicker from '#lib/components/chat/+emote-picker.svelte';
 
 	interface Props {
 		badges?: BadgeRef[];

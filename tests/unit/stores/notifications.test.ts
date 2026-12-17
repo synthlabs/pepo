@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SessionNotification, SessionNotificationsState } from '$lib/bindings';
+import type { SessionNotification, SessionNotificationsState } from '#lib/bindings.ts';
 import { createSyncedStoreMock, MockChannel } from '../../support/unit/synced-store-mock';
 
 const native = vi.hoisted(() => ({
@@ -54,7 +54,7 @@ import {
 	markSessionNotificationsRead,
 	setLiveChatVisibility,
 	takePendingNotificationChannel
-} from '$lib/stores/notifications.svelte';
+} from '#lib/stores/notifications.svelte.ts';
 
 function makeMention(sequence: number): SessionNotification {
 	return {

@@ -5,10 +5,10 @@
 		PillDockDensityOverride,
 		PillDockItem,
 		PillDockRenderContext
-	} from '$lib/chat/pill-dock';
-	import ChatDockPill, { type ChatDockPillTone } from '$lib/components/chat/chat-dock-pill.svelte';
-	import ChatPillDock from '$lib/components/chat/chat-pill-dock.svelte';
-	import { applyReduceMotionPreference } from '$lib/motion.svelte';
+	} from '#lib/chat/pill-dock.ts';
+	import ChatDockPill, { type ChatDockPillTone } from '#lib/components/chat/chat-dock-pill.svelte';
+	import ChatPillDock from '#lib/components/chat/chat-pill-dock.svelte';
+	import { applyReduceMotionPreference } from '#lib/motion.svelte.ts';
 
 	interface HarnessPillSpec {
 		id: string;

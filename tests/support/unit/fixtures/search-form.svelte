@@ -1,6 +1,6 @@
 <script lang="ts">
-	import * as Sidebar from '$lib/components/ui/sidebar/index';
-	import SidebarControls from '$lib/components/sidebar-controls.svelte';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import SidebarControls from '#lib/components/sidebar-controls.svelte';
 
 	let {
 		open = $bindable(true),

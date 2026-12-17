@@ -13,7 +13,7 @@ import {
 	restoreScrollAfterRender,
 	scrollToBottom,
 	shouldOwnManualScroll
-} from '$lib/chat/autoscroll';
+} from '#lib/chat/autoscroll.ts';
 
 const MESSAGE_SELECTOR = '[data-chat-message-index]';
 

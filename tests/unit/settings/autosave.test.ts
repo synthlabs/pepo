@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AppSettings } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import type { AppSettings } from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 import {
 	SettingsAutosave,
 	type SettingsSnapshot,
 	type SettingsSyncResult
-} from '$lib/settings/autosave';
+} from '#lib/settings/autosave.ts';
 
 function fixture() {
 	const requests: {

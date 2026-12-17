@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatNoticeDockController } from '$lib/chat/notices.svelte';
+import { ChatNoticeDockController } from '#lib/chat/notices.svelte.ts';
 
 describe('ChatNoticeDockController', () => {
 	beforeEach(() => {

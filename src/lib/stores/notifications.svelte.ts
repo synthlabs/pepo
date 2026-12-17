@@ -6,8 +6,8 @@ import {
 	type NotificationChannelTarget,
 	type SessionNotification,
 	type SessionNotificationsState
-} from '$lib/bindings';
-import { appErrors } from '$lib/errors/controller';
+} from '#lib/bindings.ts';
+import { appErrors } from '#lib/errors/controller.ts';
 
 export type NotificationFilter = 'all' | 'mentions' | 'go_live';
 

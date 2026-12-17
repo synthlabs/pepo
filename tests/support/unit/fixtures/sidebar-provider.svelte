@@ -1,5 +1,5 @@
 <script lang="ts">
-	import * as Sidebar from '$lib/components/ui/sidebar/index';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
 
 	let { open, onOpenChange }: { open?: boolean; onOpenChange?: (open: boolean) => void } = $props();
 </script>

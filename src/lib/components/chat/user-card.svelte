@@ -7,14 +7,14 @@
 		EmoteSettings,
 		FeedFrame,
 		UserCardState
-	} from '$lib/bindings';
-	import { usernameColor, type UsernameActivation } from '$lib/chat/username';
-	import { usersStore, type UserRef, type UsersStore } from '$lib/stores/users.svelte';
-	import * as Avatar from '$lib/components/ui/avatar';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { Button } from '$lib/components/ui/button';
-	import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-	import { cn } from '$lib/utils';
+	} from '#lib/bindings.ts';
+	import { usernameColor, type UsernameActivation } from '#lib/chat/username.ts';
+	import { usersStore, type UserRef, type UsersStore } from '#lib/stores/users.svelte.ts';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+	import { cn } from '#lib/utils.ts';
 	import Badge from './+badge.svelte';
 	import ChatTimeline from './chat-timeline.svelte';
 	import ChatTooltipHost from './chat-tooltip-host.svelte';

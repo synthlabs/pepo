@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import Bell from '@lucide/svelte/icons/bell';
-	import type { SessionNotificationsState } from '$lib/bindings';
-	import { openUserCard } from '$lib/chat/user-card';
-	import type { UsernameActivation } from '$lib/chat/username';
-	import ChatTooltipHost from '$lib/components/chat/chat-tooltip-host.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import type { SessionNotificationsState } from '#lib/bindings.ts';
+	import { openUserCard } from '#lib/chat/user-card.ts';
+	import type { UsernameActivation } from '#lib/chat/username.ts';
+	import ChatTooltipHost from '#lib/components/chat/chat-tooltip-host.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import {
 		clearSessionNotifications,
 		countNotificationsByKind,
@@ -15,9 +15,9 @@
 		markSessionNotificationsRead,
 		sessionNotifications,
 		type NotificationFilter
-	} from '$lib/stores/notifications.svelte';
-	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
-	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
+	} from '#lib/stores/notifications.svelte.ts';
+	import { getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
+	import { usersStore, type UsersStore } from '#lib/stores/users.svelte.ts';
 	import MentionNotificationRow from './mention-notification-row.svelte';
 	import GoLiveNotificationRow from './go-live-notification-row.svelte';
 

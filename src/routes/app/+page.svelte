@@ -6,9 +6,9 @@
 		GOOSE_MOVE_EASING,
 		HANDOFF_CHECK_FADE_MS,
 		type LoginHandoffRect
-	} from '$lib/auth-transition';
+	} from '#lib/auth-transition.ts';
 
-	import { prefersReducedMotion } from '$lib/motion.svelte';
+	import { prefersReducedMotion } from '#lib/motion.svelte.ts';
 
 	const initialHandoff =
 		typeof window !== 'undefined' && !prefersReducedMotion() ? consumeLoginHandoff('logo') : null;

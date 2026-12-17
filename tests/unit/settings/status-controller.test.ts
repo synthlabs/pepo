@@ -5,7 +5,7 @@ import {
 	DEFAULT_WORKING_BEAT_MS,
 	SettingsStatusController,
 	type SettingsStatusInput
-} from '$lib/settings/status-controller.svelte';
+} from '#lib/settings/status-controller.svelte.ts';
 
 function snapshot(overrides: Partial<SettingsStatusInput> = {}): SettingsStatusInput {
 	return {

@@ -3,18 +3,18 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Settings from '@lucide/svelte/icons/settings';
-	import NetworkStatusIcon from '$lib/components/network-status-icon.svelte';
-	import NotificationsPanel from '$lib/components/notifications/notifications-panel.svelte';
-	import ContentOverlay from '$lib/components/overlay/content-overlay.svelte';
-	import SettingsPage from '$lib/components/settings/settings-page.svelte';
-	import SettingsStatus from '$lib/components/settings/settings-status.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import NetworkStatusIcon from '#lib/components/network-status-icon.svelte';
+	import NotificationsPanel from '#lib/components/notifications/notifications-panel.svelte';
+	import ContentOverlay from '#lib/components/overlay/content-overlay.svelte';
+	import SettingsPage from '#lib/components/settings/settings-page.svelte';
+	import SettingsStatus from '#lib/components/settings/settings-status.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import type {
 		AppOverlayPanel,
 		ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
-	import { chatRoomPath } from '$lib/sidebar/channels';
+	} from '#lib/overlay/content-overlay.svelte.ts';
+	import { chatRoomPathname } from '#lib/sidebar/channels.ts';
 
 	let { controller }: { controller: ContentOverlayController<AppOverlayPanel> } = $props();
 
@@ -41,7 +41,7 @@
 	}
 
 	function openChannel(provider: string, channelLogin: string) {
-		const targetPath = resolve(chatRoomPath({ provider, login: channelLogin }));
+		const targetPath = resolve(chatRoomPathname({ provider, login: channelLogin }));
 		const sameRoute = page.url.pathname === targetPath;
 		controller.navigateAfterDismiss(
 			() => {

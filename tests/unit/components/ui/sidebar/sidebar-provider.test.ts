@@ -1,7 +1,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SidebarFixture from '../../../../support/unit/fixtures/sidebar-provider.svelte';
-import { SIDEBAR_STORAGE_KEY } from '$lib/components/ui/sidebar/constants';
+import { SIDEBAR_STORAGE_KEY } from '#lib/components/ui/sidebar/constants.ts';
 
 let component: ReturnType<typeof mount> | undefined;
 let mobile: boolean;

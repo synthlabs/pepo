@@ -1,8 +1,8 @@
 <script lang="ts">
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
-	import type { PillDockVisibleState } from '$lib/chat/pill-dock';
-	import ChatDockPill from '$lib/components/chat/chat-dock-pill.svelte';
-	import { cn } from '$lib/utils';
+	import type { PillDockVisibleState } from '#lib/chat/pill-dock.ts';
+	import ChatDockPill from '#lib/components/chat/chat-dock-pill.svelte';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		state: pillState,

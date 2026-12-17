@@ -1,43 +1,48 @@
 <script lang="ts">
 	import { onDestroy, onMount, setContext, untrack } from 'svelte';
 	import { listen } from '@tauri-apps/api/event';
-	import isTauri from '$lib/tauri';
+	import isTauri from '#lib/tauri.ts';
 	import {
 		bindDesktopNotificationNavigation,
 		takePendingNotificationChannel
-	} from '$lib/stores/notifications.svelte';
-	import { bindNotificationSoundFallback } from '$lib/notifications/sound';
-	import { TranslationSession, TRANSLATION_CONTEXT } from '$lib/translation/session.svelte';
-	import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
-	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
-	import AppSidebar from '$lib/components/app-sidebar.svelte';
+	} from '#lib/stores/notifications.svelte.ts';
+	import { bindNotificationSoundFallback } from '#lib/notifications/sound.ts';
+	import { TranslationSession, TRANSLATION_CONTEXT } from '#lib/translation/session.svelte.ts';
+	import TranslationConfirmation from '#lib/components/settings/translation-confirmation.svelte';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import AppSidebar from '#lib/components/app-sidebar.svelte';
 	import { page } from '$app/state';
-	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
-	import { goto, pushState } from '$app/navigation';
+	import ChannelHeader from '#lib/components/chat/channel-header.svelte';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { hasUsableAuth } from '$lib/auth';
-	import { prefersReducedMotion } from '$lib/motion.svelte';
+	import { hasUsableAuth } from '#lib/auth.ts';
+	import { prefersReducedMotion } from '#lib/motion.svelte.ts';
 	import {
 		CANVAS_FADE_DURATION_MS,
 		consumeLoginHandoff,
 		SIDEBAR_ENTER_DURATION_MS,
 		SIDEBAR_ENTER_EASING
-	} from '$lib/auth-transition';
-	import { authState } from '$lib/stores/auth.svelte';
-	import { channelCache } from '$lib/stores/channel-cache.svelte';
-	import { getNormalizedAppSettings, settingsState } from '$lib/stores/settings.svelte';
-	import AppContentOverlay from '$lib/components/overlay/app-content-overlay.svelte';
+	} from '#lib/auth-transition.ts';
+	import { authState } from '#lib/stores/auth.svelte.ts';
+	import { channelCache } from '#lib/stores/channel-cache.svelte.ts';
+	import { getNormalizedAppSettings, settingsState } from '#lib/stores/settings.svelte.ts';
+	import AppContentOverlay from '#lib/components/overlay/app-content-overlay.svelte';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		ContentOverlayController,
 		type AppOverlayPanel
-	} from '$lib/overlay/content-overlay.svelte';
-	import { createOverlayHistoryBridge } from '$lib/overlay/history';
-	import NetworkStatus from '$lib/components/network-status.svelte';
-	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
+	} from '#lib/overlay/content-overlay.svelte.ts';
+	import { bindOverlayHistory } from '#lib/overlay/bind-history.svelte.ts';
+	import NetworkStatus from '#lib/components/network-status.svelte';
+	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '#lib/network/status.svelte.ts';
 	import { InternalRoot } from '$internal';
-	import { channelHeader } from '$lib/chat/channel-header';
-	import { channelStatus, chatRoomPath, routeChannel } from '$lib/sidebar/channels';
+	import { channelHeader } from '#lib/chat/channel-header.ts';
+	import {
+		channelStatus,
+		chatRoomPath,
+		chatRoomPathname,
+		routeChannel
+	} from '#lib/sidebar/channels.ts';
 
 	let { children } = $props();
 	let normalizedAppSettings = $derived(getNormalizedAppSettings());
@@ -69,27 +74,7 @@
 	let showHeader = $derived(header !== null);
 	let shellEl = $state<HTMLDivElement | null>(null);
 	let headerEl = $state<HTMLElement | null>(null);
-	let previousPathname = untrack(() => page.url.pathname);
-
-	$effect(() => {
-		const pathname = page.url.pathname;
-		if (pathname !== previousPathname) {
-			previousPathname = pathname;
-			untrack(() => contentOverlay.handleRouteChange());
-		}
-	});
-
-	onMount(() => {
-		const overlayHistory = createOverlayHistoryBridge({
-			pushState,
-			onBack: () => contentOverlay.stepBack()
-		});
-		contentOverlay.attachHistory(overlayHistory);
-		return () => {
-			contentOverlay.detachHistory(overlayHistory);
-			overlayHistory.dispose();
-		};
-	});
+	bindOverlayHistory(contentOverlay);
 
 	onMount(() => {
 		if (!isTauri) return;
@@ -98,7 +83,7 @@
 			takePending: takePendingNotificationChannel,
 			openChannel: (target) => {
 				const targetPath = resolve(
-					chatRoomPath({ provider: target.provider, login: target.channel_login })
+					chatRoomPathname({ provider: target.provider, login: target.channel_login })
 				);
 				const sameRoute = page.url.pathname === targetPath;
 				contentOverlay.navigateAfterDismiss(

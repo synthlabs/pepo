@@ -2,16 +2,16 @@
 	import { onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import X from '@lucide/svelte/icons/x';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import {
 		captureElementRect,
 		runCardCollapseMorph,
 		runCardExpandMorph,
 		type MorphHandle,
 		type MorphRect
-	} from '$lib/overlay/card-morph';
-	import type { ContentOverlayController } from '$lib/overlay/content-overlay.svelte';
+	} from '#lib/overlay/card-morph.ts';
+	import type { ContentOverlayController } from '#lib/overlay/content-overlay.svelte.ts';
 
 	interface Props {
 		controller: ContentOverlayController<T>;

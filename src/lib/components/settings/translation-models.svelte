@@ -5,10 +5,10 @@
 		modelInstallationProgress
 	} from '$utils/translate/ui';
 	import type { InstallationDto } from '$utils/translate';
-	import { Button } from '$lib/components/ui/button';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
-	import type { TranslationSession } from '$lib/translation/session.svelte';
+	import type { TranslationSession } from '#lib/translation/session.svelte.ts';
 	let { session, target }: { session: TranslationSession; target: string } = $props();
 
 	function installationLabel(operation: InstallationDto): string {

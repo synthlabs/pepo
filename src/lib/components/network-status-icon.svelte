@@ -2,8 +2,11 @@
 	import { getContext } from 'svelte';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import {
+		NETWORK_STATUS_CONTEXT,
+		type NetworkStatusController
+	} from '#lib/network/status.svelte.ts';
 	import NetworkTooltip from './network-tooltip.svelte';
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
 </script>

@@ -1,4 +1,4 @@
-import { commands, type ChatTimestampFormat, type TimestampStyle } from '$lib/bindings';
+import { commands, type ChatTimestampFormat, type TimestampStyle } from '#lib/bindings.ts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 type TimestampPreference = Pick<ChatTimestampFormat, 'locale' | 'style'>;

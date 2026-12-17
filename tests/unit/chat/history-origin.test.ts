@@ -4,7 +4,7 @@ import {
 	getPrependHistoryOriginSpacer,
 	measureHistoryOriginSpacer,
 	measurePrefixHistoryOriginSpacer
-} from '$lib/chat/history-origin';
+} from '#lib/chat/history-origin.ts';
 
 describe('history origin spacer', () => {
 	it('preserves the fractional origin after removing a natural inline row', () => {

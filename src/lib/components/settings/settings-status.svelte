@@ -2,12 +2,12 @@
 	import { onDestroy, untrack } from 'svelte';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import {
 		SettingsStatusController,
 		type SettingsStatusPhase
-	} from '$lib/settings/status-controller.svelte';
-	import { settingsState } from '$lib/stores/settings.svelte';
+	} from '#lib/settings/status-controller.svelte.ts';
+	import { settingsState } from '#lib/stores/settings.svelte.ts';
 	import { CheckTrace, IconMorph, IconMorphLayer, MorphSlot } from '$utils/motion';
 
 	const controller = new SettingsStatusController();

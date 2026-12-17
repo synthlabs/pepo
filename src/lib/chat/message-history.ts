@@ -1,4 +1,4 @@
-import type { ChatSettings } from '$lib/bindings';
+import type { ChatSettings } from '#lib/bindings.ts';
 
 export type MessageHistoryState = Pick<
 	ChatSettings,

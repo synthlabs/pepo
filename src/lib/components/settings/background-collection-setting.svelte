@@ -1,13 +1,16 @@
 <script lang="ts">
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import type { BackgroundChatCollection } from '$lib/bindings';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { BACKGROUND_CHAT_COLLECTION_ORDER, normalizeBackgroundCollection } from '$lib/settings';
+	import type { BackgroundChatCollection } from '#lib/bindings.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import {
+		BACKGROUND_CHAT_COLLECTION_ORDER,
+		normalizeBackgroundCollection
+	} from '#lib/settings.ts';
 	import {
 		getNormalizedAppSettings,
 		settingsState,
 		updateAppSettings
-	} from '$lib/stores/settings.svelte';
+	} from '#lib/stores/settings.svelte.ts';
 
 	const CATEGORY_OPTIONS: readonly { value: BackgroundChatCollection; label: string }[] = [
 		{ value: 'recent', label: 'Recent' },

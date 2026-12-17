@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { reducedMotion } from '$lib/motion.svelte';
+import { reducedMotion } from '#lib/motion.svelte.ts';
 import ChatPillDockFixture, {
 	type FixturePillSpec
 } from '../../../support/unit/fixtures/chat-pill-dock.svelte';

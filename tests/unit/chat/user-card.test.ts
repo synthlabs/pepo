@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 const native = vi.hoisted(() => ({ open: vi.fn(), capture: vi.fn() }));
-vi.mock('$lib/bindings', () => ({ commands: { openUserCard: native.open } }));
-vi.mock('$lib/errors/controller', () => ({ appErrors: { capture: native.capture } }));
-import { openUserCard } from '$lib/chat/user-card';
+vi.mock('#lib/bindings.ts', () => ({ commands: { openUserCard: native.open } }));
+vi.mock('#lib/errors/controller.ts', () => ({ appErrors: { capture: native.capture } }));
+import { openUserCard } from '#lib/chat/user-card.ts';
 
 describe('user card activation', () => {
 	it('serializes identity, channel, and logical anchor bounds for known and unseen users', async () => {

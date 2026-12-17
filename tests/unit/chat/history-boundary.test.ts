@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { showDividerAfter } from '$lib/chat/history-boundary';
+import { showDividerAfter } from '#lib/chat/history-boundary.ts';
 const rows = [1, 2, 3, 4].map((index) => ({ index }));
 describe('opening history boundary', () => {
 	it('appears immediately after an opening snapshot', () => {

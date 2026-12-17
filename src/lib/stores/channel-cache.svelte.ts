@@ -1,6 +1,6 @@
 import { acquireSyncedState } from 'tauri-svelte-synced-store';
-import type { ChannelCache } from '$lib/bindings';
-import { appErrors } from '$lib/errors/controller';
+import type { ChannelCache } from '#lib/bindings.ts';
+import { appErrors } from '#lib/errors/controller.ts';
 
 export const DEFAULT_CHANNEL_CACHE: ChannelCache = {
 	providers: {}

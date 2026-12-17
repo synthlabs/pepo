@@ -1,5 +1,5 @@
-import type { AppSettings } from '$lib/bindings';
-import { normalizeAppSettings } from '$lib/settings';
+import type { AppSettings } from '#lib/bindings.ts';
+import { normalizeAppSettings } from '#lib/settings.ts';
 
 export type EditableSettingsSection =
 	| 'appearance'

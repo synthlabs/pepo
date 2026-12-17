@@ -3,8 +3,8 @@ const commands = vi.hoisted(() => ({
 	beginBackgroundRequest: vi.fn(),
 	endBackgroundRequest: vi.fn()
 }));
-vi.mock('$lib/bindings', () => ({ commands }));
-import { withBackgroundRequest } from '$lib/network/request';
+vi.mock('#lib/bindings.ts', () => ({ commands }));
+import { withBackgroundRequest } from '#lib/network/request.ts';
 
 it('releases the shared request budget when an update request fails', async () => {
 	commands.beginBackgroundRequest.mockResolvedValue({ status: 'ok', data: 'lease' });

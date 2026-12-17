@@ -3,7 +3,7 @@ import type {
 	ChannelCacheLoadState,
 	ChannelStatus,
 	ChatRoomRef
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 
 export type FollowingSectionState = 'channels' | 'no-matches' | 'loading' | 'error' | 'empty';
 
@@ -15,8 +15,12 @@ export const DEFAULT_CHAT_PROVIDER = 'twitch';
 
 export type QualifiedChannel = ChannelStatus & Pick<ChatRoomRef, 'provider'>;
 
-export function chatRoomPath({ provider, login }: ChatRoomRef): `/app/chat/${string}/${string}` {
-	return `/app/chat/${encodeURIComponent(provider)}/${encodeURIComponent(login)}`;
+export function chatRoomPathname({ provider, login }: ChatRoomRef): `app/chat/${string}/${string}` {
+	return `app/chat/${encodeURIComponent(provider)}/${encodeURIComponent(login)}`;
+}
+
+export function chatRoomPath(room: ChatRoomRef): `/app/chat/${string}/${string}` {
+	return `/${chatRoomPathname(room)}`;
 }
 
 export function routeChannel(pathname: string): ChatRoomRef | null {

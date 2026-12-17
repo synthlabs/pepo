@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { setContext } from 'svelte';
-	import * as Sidebar from '$lib/components/ui/sidebar';
-	import AppSidebar from '$lib/components/app-sidebar.svelte';
-	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
-	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '$lib/network/status.svelte';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import AppSidebar from '#lib/components/app-sidebar.svelte';
+	import ChannelHeader from '#lib/components/chat/channel-header.svelte';
+	import { NETWORK_STATUS_CONTEXT, NetworkStatusController } from '#lib/network/status.svelte.ts';
 	import { sidebarNative } from './native.svelte';
 
 	const network = new NetworkStatusController();

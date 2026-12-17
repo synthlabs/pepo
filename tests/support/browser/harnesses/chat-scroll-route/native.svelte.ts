@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 
 const initialSettings = structuredClone(DEFAULT_APP_SETTINGS);
 initialSettings.chat.batch_live_messages = false;

@@ -1,9 +1,9 @@
 <script lang="ts">
-	import type { ChatNoticeItem, ChatNoticePauseReason } from '$lib/chat/notices.svelte';
-	import type { PillDockItem } from '$lib/chat/pill-dock';
-	import ChatJumpPill from '$lib/components/chat/chat-jump-pill.svelte';
-	import ChatNoticePill from '$lib/components/chat/chat-notice-pill.svelte';
-	import ChatPillDock from '$lib/components/chat/chat-pill-dock.svelte';
+	import type { ChatNoticeItem, ChatNoticePauseReason } from '#lib/chat/notices.svelte.ts';
+	import type { PillDockItem } from '#lib/chat/pill-dock.ts';
+	import ChatJumpPill from '#lib/components/chat/chat-jump-pill.svelte';
+	import ChatNoticePill from '#lib/components/chat/chat-notice-pill.svelte';
+	import ChatPillDock from '#lib/components/chat/chat-pill-dock.svelte';
 
 	const NOTICE_PRIORITY = 100;
 	const JUMP_PRIORITY = 50;

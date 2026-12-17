@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getContext, untrack } from 'svelte';
-	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
+	import { TRANSLATION_CONTEXT, type TranslationSession } from '#lib/translation/session.svelte.ts';
 	import { AlertDialog, Switch } from 'bits-ui';
 	import BackgroundCollectionSetting from './background-collection-setting.svelte';
 	import ChatEngineStatus from './chat-engine-status.svelte';
@@ -8,8 +8,8 @@
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import Info from '@lucide/svelte/icons/info';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import * as Popover from '$lib/components/ui/popover';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
 	import {
 		controlValue,
 		controlUpdate,
@@ -17,13 +17,13 @@
 		PROVIDER_LABELS,
 		SETTINGS_CATEGORIES,
 		type SettingControl
-	} from '$lib/settings/controls';
-	import { desktopNotificationController } from '$lib/settings/desktop-notifications.svelte';
+	} from '#lib/settings/controls.ts';
+	import { desktopNotificationController } from '#lib/settings/desktop-notifications.svelte.ts';
 	import {
 		getNormalizedAppSettings,
 		settingsState,
 		updateAppSettings
-	} from '$lib/stores/settings.svelte';
+	} from '#lib/stores/settings.svelte.ts';
 
 	let {
 		control,

@@ -12,44 +12,44 @@
 		ChatTranslationLayout,
 		EmoteSettings,
 		FeedFrame
-	} from '$lib/bindings';
-	import type { ChatNoticeItem, ChatNoticePauseReason } from '$lib/chat/notices.svelte';
-	import Badges from '$lib/components/chat/+badges.svelte';
-	import Translation from '$lib/components/chat/+translation.svelte';
-	import ChatBottomDock from '$lib/components/chat/chat-bottom-dock.svelte';
-	import HistoryDivider from '$lib/components/chat/history-divider.svelte';
-	import MessageFragments from '$lib/components/chat/message-fragments.svelte';
-	import SystemMessageRow from '$lib/components/chat/system-message.svelte';
-	import Username from '$lib/components/chat/username.svelte';
-	import { showDividerAfter, type HistoryBoundary } from '$lib/chat/history-boundary';
+	} from '#lib/bindings.ts';
+	import type { ChatNoticeItem, ChatNoticePauseReason } from '#lib/chat/notices.svelte.ts';
+	import Badges from '#lib/components/chat/+badges.svelte';
+	import Translation from '#lib/components/chat/+translation.svelte';
+	import ChatBottomDock from '#lib/components/chat/chat-bottom-dock.svelte';
+	import HistoryDivider from '#lib/components/chat/history-divider.svelte';
+	import MessageFragments from '#lib/components/chat/message-fragments.svelte';
+	import SystemMessageRow from '#lib/components/chat/system-message.svelte';
+	import Username from '#lib/components/chat/username.svelte';
+	import { showDividerAfter, type HistoryBoundary } from '#lib/chat/history-boundary.ts';
 	import {
 		getPrependHistoryOriginSpacer,
 		measurePrefixHistoryOriginSpacer
-	} from '$lib/chat/history-origin';
-	import { MessageHistoryScheduler } from '$lib/chat/message-history';
+	} from '#lib/chat/history-origin.ts';
+	import { MessageHistoryScheduler } from '#lib/chat/message-history.ts';
 	import {
 		chatBadgePlaceholderWidth,
 		translationHasBadgePlaceholder,
 		translationHasTimestampPlaceholder
-	} from '$lib/chat/message-layout';
-	import { ChatScrollController } from '$lib/chat/scroll-controller';
-	import { reducedMotion } from '$lib/motion.svelte';
-	import { TimelineTimestamps } from '$lib/chat/timestamps.svelte';
+	} from '#lib/chat/message-layout.ts';
+	import { ChatScrollController } from '#lib/chat/scroll-controller.ts';
+	import { reducedMotion } from '#lib/motion.svelte.ts';
+	import { TimelineTimestamps } from '#lib/chat/timestamps.svelte.ts';
 	import {
 		applyTranslationUpdate,
 		attachPendingTranslation,
 		HistoryTranslationBuffer,
 		isRowOutsideViewport,
 		type PendingTranslations
-	} from '$lib/chat/translation';
-	import { formatUsername, type UsernameActivation } from '$lib/chat/username';
+	} from '#lib/chat/translation.ts';
+	import { formatUsername, type UsernameActivation } from '#lib/chat/username.ts';
 	import {
 		activeRoomUsernameLayout,
 		hasUsernameLayoutChange,
 		type UsernameLayoutSnapshot
-	} from '$lib/chat/username-layout';
-	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
-	import { cn } from '$lib/utils';
+	} from '#lib/chat/username-layout.ts';
+	import { usersStore, type UsersStore } from '#lib/stores/users.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	const CHAT_MESSAGE_SELECTOR = '[data-chat-message-index]';
 	const MIN_HISTORY_ROW_HEIGHT_PX = 16;

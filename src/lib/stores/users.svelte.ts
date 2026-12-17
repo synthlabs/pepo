@@ -1,6 +1,6 @@
 import { acquireSyncedState, type SyncedStateHandle } from 'tauri-svelte-synced-store';
-import type { BadgeRef, UserDirectoryState, UserState } from '$lib/bindings';
-import { appErrors } from '$lib/errors/controller';
+import type { BadgeRef, UserDirectoryState, UserState } from '#lib/bindings.ts';
+import { appErrors } from '#lib/errors/controller.ts';
 
 export const DEFAULT_USER_DIRECTORY: UserDirectoryState = { providers: {} };
 

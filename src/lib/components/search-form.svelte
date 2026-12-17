@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { Label } from '$lib/components/ui/label/index.ts';
-	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
-	import * as Popover from '$lib/components/ui/popover/index.ts';
-	import { Input } from '$lib/components/ui/input/index.ts';
-	import { useSidebar } from '$lib/components/ui/sidebar/context.svelte.ts';
-	import { sidebarMenuButtonVariants } from '$lib/components/ui/sidebar/sidebar-menu-button.svelte';
-	import { cn } from '$lib/utils';
+	import { Label } from '#lib/components/ui/label/index.ts';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import * as Popover from '#lib/components/ui/popover/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { useSidebar } from '#lib/components/ui/sidebar/context.svelte.ts';
+	import { sidebarMenuButtonVariants } from '#lib/components/ui/sidebar/sidebar-menu-button.svelte';
+	import { cn } from '#lib/utils.ts';
 	import SearchIcon from '@lucide/svelte/icons/search';
 	import XIcon from '@lucide/svelte/icons/x';
 

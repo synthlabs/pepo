@@ -3,43 +3,34 @@ import {
 	OverlayHistoryBridge,
 	readOverlayHistoryToken,
 	type OverlayHistoryAdapter
-} from '$lib/overlay/history';
+} from '#lib/overlay/history.ts';
 
 function createFakeHistory() {
-	const entries: Array<{ url: string; state: unknown }> = [
+	const entries: Array<{ url: string; state: App.PageState }> = [
 		{ url: '/app/chat/twitch/maya', state: {} }
 	];
 	let index = 0;
-	const listeners = new Set<(event: PopStateEvent) => void>();
-
-	const emitPopstate = (state: unknown) => {
-		const event = new PopStateEvent('popstate', { state });
-		for (const listener of listeners) {
-			listener(event);
-		}
-	};
-
+	let observe: (state: App.PageState) => void;
 	const adapter: OverlayHistoryAdapter = {
-		pushState(url, state) {
+		async push(state) {
 			entries.splice(index + 1);
-			const nextUrl = url || entries[index].url;
-			entries.push({ url: nextUrl, state: { 'sveltekit:states': state } });
+			entries.push({ url: entries[index].url, state });
 			index = entries.length - 1;
+			return true;
 		},
 		back() {
 			if (index <= 0) return;
 			index -= 1;
 			const targetState = entries[index].state;
-			queueMicrotask(() => emitPopstate(targetState));
-		},
-		addPopstateListener(listener) {
-			listeners.add(listener);
-			return () => listeners.delete(listener);
+			queueMicrotask(() => observe(targetState));
 		}
 	};
 
 	return {
 		adapter,
+		bind(bridge: OverlayHistoryBridge) {
+			observe = (state) => bridge.observe(state);
+		},
 		get entries() {
 			return entries;
 		},
@@ -57,32 +48,30 @@ function createFakeHistory() {
 		userBack() {
 			if (index <= 0) return false;
 			index -= 1;
-			emitPopstate(entries[index].state);
+			observe(entries[index].state);
 			return true;
 		},
 		userForward() {
 			if (index >= entries.length - 1) return false;
 			index += 1;
-			emitPopstate(entries[index].state);
+			observe(entries[index].state);
 			return true;
 		}
 	};
 }
 
-async function flushMicrotasks(count = 4) {
+async function flushMicrotasks(count = 8) {
 	for (let i = 0; i < count; i++) {
 		await Promise.resolve();
 	}
 }
 
 describe('OverlayHistoryBridge', () => {
-	it('reads overlay history tokens from both SvelteKit-wrapped and plain states', () => {
+	it('reads only valid public page state markers', () => {
 		expect(readOverlayHistoryToken(null)).toBeNull();
 		expect(readOverlayHistoryToken({})).toBeNull();
 		expect(readOverlayHistoryToken({ pepoOverlayHistory: { token: 3 } })).toBe(3);
-		expect(
-			readOverlayHistoryToken({ 'sveltekit:states': { pepoOverlayHistory: { token: 7 } } })
-		).toBe(7);
+		expect(readOverlayHistoryToken({ pepoOverlayHistory: { token: 'invalid' } })).toBeNull();
 	});
 
 	it('maintains a single sentinel across multi-step Back and truncates forward history', async () => {
@@ -97,6 +86,7 @@ describe('OverlayHistoryBridge', () => {
 		});
 
 		const bridge = new OverlayHistoryBridge({ adapter: fake.adapter, onBack });
+		fake.bind(bridge);
 		expect(bridge.arm()).toBe(true);
 		expect(bridge.armed).toBe(true);
 		expect(fake.entries).toHaveLength(3);
@@ -107,6 +97,7 @@ describe('OverlayHistoryBridge', () => {
 		expect(fake.entries).toHaveLength(3);
 
 		// First Back unwinds 3 -> 2 and re-arms sentinel in place (no forward entry).
+		await flushMicrotasks();
 		fake.userBack();
 		expect(onBack).toHaveBeenCalledTimes(1);
 		expect(depth).toBe(2);
@@ -124,6 +115,7 @@ describe('OverlayHistoryBridge', () => {
 		expect(fake.index).toBe(2);
 
 		// Final Back unwinds 1 -> 0 and settles cleanly on underlying route (index 1).
+		await flushMicrotasks();
 		fake.userBack();
 		expect(onBack).toHaveBeenCalledTimes(3);
 		expect(depth).toBe(0);
@@ -132,6 +124,7 @@ describe('OverlayHistoryBridge', () => {
 		expect(fake.current.url).toBe('/app/chat/twitch/luna');
 
 		// Next Back navigates away from underlying route cleanly.
+		await flushMicrotasks();
 		fake.userBack();
 		expect(onBack).toHaveBeenCalledTimes(3);
 		expect(fake.index).toBe(0);
@@ -144,6 +137,7 @@ describe('OverlayHistoryBridge', () => {
 		const fake = createFakeHistory();
 		const onBack = vi.fn(() => false);
 		const bridge = new OverlayHistoryBridge({ adapter: fake.adapter, onBack });
+		fake.bind(bridge);
 
 		bridge.arm();
 		expect(fake.index).toBe(1);
@@ -167,6 +161,7 @@ describe('OverlayHistoryBridge', () => {
 		const fake = createFakeHistory();
 		const onBack = vi.fn(() => false);
 		const bridge = new OverlayHistoryBridge({ adapter: fake.adapter, onBack });
+		fake.bind(bridge);
 
 		bridge.arm();
 		expect(fake.index).toBe(1);
@@ -186,6 +181,7 @@ describe('OverlayHistoryBridge', () => {
 		expect(fake.index).toBe(1);
 
 		// One Back press returns straight to /maya with zero stale sentinel entries.
+		await flushMicrotasks();
 		fake.userBack();
 		expect(onBack).not.toHaveBeenCalled();
 		expect(fake.index).toBe(0);
@@ -198,12 +194,14 @@ describe('OverlayHistoryBridge', () => {
 		const fake = createFakeHistory();
 		const onBack = vi.fn(() => false);
 		const bridge = new OverlayHistoryBridge({ adapter: fake.adapter, onBack });
+		fake.bind(bridge);
 
 		bridge.arm();
 		fake.pushRoute('/app/chat/twitch/luna');
 		bridge.invalidate();
 
 		// Back from /luna hits stale sentinel at index 1 and bounces cleanly to index 0 (/maya).
+		await flushMicrotasks();
 		fake.userBack();
 		await flushMicrotasks();
 		expect(onBack).not.toHaveBeenCalled();
@@ -211,5 +209,58 @@ describe('OverlayHistoryBridge', () => {
 		expect(fake.current.url).toBe('/app/chat/twitch/maya');
 
 		bridge.dispose();
+	});
+
+	it('defers dismissal until the shallow push has succeeded', async () => {
+		const push = Promise.withResolvers<boolean>();
+		const back = vi.fn();
+		const bridge = new OverlayHistoryBridge({
+			adapter: { push: () => push.promise, back },
+			onBack: () => false
+		});
+		bridge.arm();
+		const done = bridge.disarm();
+		expect(back).not.toHaveBeenCalled();
+		push.resolve(true);
+		await flushMicrotasks();
+		expect(back).toHaveBeenCalledOnce();
+		bridge.observe({});
+		await done;
+		expect(bridge.armed).toBe(false);
+	});
+
+	it('does not back out of the channel when a pending push fails or is invalidated', async () => {
+		for (const invalidate of [true, false]) {
+			const push = Promise.withResolvers<boolean>();
+			const back = vi.fn();
+			const bridge = new OverlayHistoryBridge({
+				adapter: { push: () => push.promise, back },
+				onBack: () => false
+			});
+			bridge.arm();
+			const done = bridge.disarm();
+			if (invalidate) {
+				bridge.invalidate();
+				push.resolve(true);
+			} else push.reject(new Error('cancelled'));
+			await done;
+			expect(back).not.toHaveBeenCalled();
+			expect(bridge.armed).toBe(false);
+		}
+	});
+
+	it('serializes rapid Back requests through a single shallow entry', async () => {
+		const fake = createFakeHistory();
+		fake.pushRoute('/app/chat/twitch/luna');
+		const onBack = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+		const bridge = new OverlayHistoryBridge({ adapter: fake.adapter, onBack });
+		fake.bind(bridge);
+		bridge.arm();
+		bridge.requestBack();
+		bridge.requestBack();
+		await flushMicrotasks();
+		expect(onBack).toHaveBeenCalledTimes(2);
+		expect(fake.index).toBe(1);
+		expect(fake.entries).toHaveLength(3);
 	});
 });

@@ -3,7 +3,7 @@ import {
 	DEFAULT_DOCK_GAP_PX,
 	type PillDockEdge,
 	type PillDockVisibleState
-} from '$lib/chat/pill-dock';
+} from '#lib/chat/pill-dock.ts';
 
 export const DOCK_ENTER_DURATION_MS = 180;
 export const DOCK_EXIT_DURATION_MS = 140;

@@ -1,5 +1,5 @@
-import type { ChatTimelineEntry } from '$lib/bindings';
-import type { UsersStore } from '$lib/stores/users.svelte';
+import type { ChatTimelineEntry } from '#lib/bindings.ts';
+import type { UsersStore } from '#lib/stores/users.svelte.ts';
 import { formatUsername } from './username';
 
 export interface UsernameLayoutOptions {

@@ -2,15 +2,15 @@
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { openUrl } from '@tauri-apps/plugin-opener';
-	import { commands, type BadgeRef, type UserCardState } from '$lib/bindings';
-	import { openUserHistoryFeed } from '$lib/chat/feed';
-	import { openUserCard } from '$lib/chat/user-card';
-	import { UserCardSession } from '$lib/chat/user-card-session';
-	import UserCard from '$lib/components/chat/user-card.svelte';
-	import { Button } from '$lib/components/ui/button';
-	import { getNormalizedAppSettings, appSettings } from '$lib/stores/settings.svelte';
-	import { createLocalUsersStore, type UserRef } from '$lib/stores/users.svelte';
-	import { appErrors } from '$lib/errors/controller';
+	import { commands, type BadgeRef, type UserCardState } from '#lib/bindings.ts';
+	import { openUserHistoryFeed } from '#lib/chat/feed.ts';
+	import { openUserCard } from '#lib/chat/user-card.ts';
+	import { UserCardSession } from '#lib/chat/user-card-session.ts';
+	import UserCard from '#lib/components/chat/user-card.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { getNormalizedAppSettings, appSettings } from '#lib/stores/settings.svelte.ts';
+	import { createLocalUsersStore, type UserRef } from '#lib/stores/users.svelte.ts';
+	import { appErrors } from '#lib/errors/controller.ts';
 
 	type CommandResult<T, E> = { status: 'ok'; data: T } | { status: 'error'; error: E };
 

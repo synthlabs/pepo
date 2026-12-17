@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { ChatSettings, EmoteSettings, Fragment } from '$lib/bindings';
-	import type { UsernameActivation } from '$lib/chat/username';
-	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
+	import type { ChatSettings, EmoteSettings, Fragment } from '#lib/bindings.ts';
+	import type { UsernameActivation } from '#lib/chat/username.ts';
+	import { usersStore, type UsersStore } from '#lib/stores/users.svelte.ts';
 	import Emote from './+emote.svelte';
 	import Username from './username.svelte';
 

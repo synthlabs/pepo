@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ChannelStatus, Stream } from '$lib/bindings';
-import { channelHeader, fitHeaderMetadata, streamUptime } from '$lib/chat/channel-header';
+import type { ChannelStatus, Stream } from '#lib/bindings.ts';
+import { channelHeader, fitHeaderMetadata, streamUptime } from '#lib/chat/channel-header.ts';
 
 function stream(overrides: Partial<Stream> = {}): Stream {
 	return {

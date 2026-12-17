@@ -1,12 +1,12 @@
 import { createRawSnippet, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatRoomInfo, SystemMessage, SystemMessageIcon } from '$lib/bindings';
-import SystemMessageRow from '$lib/components/chat/system-message.svelte';
-import { postSystemMessage, systemMessageLink } from '$lib/chat/system-messages';
-import { createLocalUsersStore } from '$lib/stores/users.svelte';
+import type { ChatRoomInfo, SystemMessage, SystemMessageIcon } from '#lib/bindings.ts';
+import SystemMessageRow from '#lib/components/chat/system-message.svelte';
+import { postSystemMessage, systemMessageLink } from '#lib/chat/system-messages.ts';
+import { createLocalUsersStore } from '#lib/stores/users.svelte.ts';
 
 const native = vi.hoisted(() => ({ post: vi.fn(), open: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('$lib/bindings', () => ({ commands: { postSystemMessage: native.post } }));
+vi.mock('#lib/bindings.ts', () => ({ commands: { postSystemMessage: native.post } }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: native.open }));
 vi.mock('$utils/log', () => ({ default: { error: vi.fn() } }));
 

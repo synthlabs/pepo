@@ -4,14 +4,14 @@ import type {
 	ChatTimelineEntry,
 	ChannelMessageTranslation,
 	ChannelMessageTranslationUpdate
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 import {
 	applyTranslationUpdate,
 	attachPendingTranslation,
 	HistoryTranslationBuffer,
 	type PendingTranslations,
 	isRowOutsideViewport
-} from '$lib/chat/translation';
+} from '#lib/chat/translation.ts';
 
 describe('chat translation helpers', () => {
 	it('applies a translation by message id', () => {

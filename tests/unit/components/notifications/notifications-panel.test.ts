@@ -1,7 +1,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, SessionNotification, SessionNotificationsState } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import type { AppSettings, SessionNotification, SessionNotificationsState } from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 import type { DeliveryMode, StateUpdatePayload } from 'tauri-svelte-synced-store';
 import { createSyncedStoreMock, MockChannel } from '../../../support/unit/synced-store-mock';
 
@@ -12,7 +12,9 @@ const native = vi.hoisted(() => ({
 	}
 }));
 
-vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/paths', () => ({
+	resolve: (path: string) => (path.startsWith('/') ? path : '/' + path)
+}));
 vi.mock('@tauri-apps/api/core', () => ({
 	Channel: MockChannel,
 	invoke: async (
@@ -40,8 +42,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 	}
 }));
 
-import NotificationsPanel from '$lib/components/notifications/notifications-panel.svelte';
-import { createLocalUsersStore } from '$lib/stores/users.svelte';
+import NotificationsPanel from '#lib/components/notifications/notifications-panel.svelte';
+import { createLocalUsersStore } from '#lib/stores/users.svelte.ts';
 
 let mounted: ReturnType<typeof mount> | undefined;
 

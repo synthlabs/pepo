@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { NetworkIssue } from '$lib/bindings';
-import { summarizeNetworkIssues } from '$lib/network/summary';
+import type { NetworkIssue } from '#lib/bindings.ts';
+import { summarizeNetworkIssues } from '#lib/network/summary.ts';
 
 function issue(feature: string, patch: Partial<NetworkIssue> = {}): NetworkIssue {
 	return {

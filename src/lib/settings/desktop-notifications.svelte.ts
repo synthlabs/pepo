@@ -1,4 +1,4 @@
-import { commands, type DesktopNotificationStatus } from '$lib/bindings';
+import { commands, type DesktopNotificationStatus } from '#lib/bindings.ts';
 
 class DesktopNotificationController {
 	status = $state<DesktopNotificationStatus | undefined>(undefined);

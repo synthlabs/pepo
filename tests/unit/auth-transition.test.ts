@@ -8,7 +8,7 @@ import {
 	HANDOFF_CHECK_FADE_MS,
 	setLoginHandoff,
 	type LoginHandoffPayload
-} from '$lib/auth-transition';
+} from '#lib/auth-transition.ts';
 import AppHomePage from '../../src/routes/app/+page.svelte';
 
 describe('login-to-app handoff helper', () => {

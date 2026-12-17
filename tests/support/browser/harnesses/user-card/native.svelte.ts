@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 
 const params = new URL(location.href).searchParams;
 const callbacks = new Set<(event: { payload: any }) => void>();

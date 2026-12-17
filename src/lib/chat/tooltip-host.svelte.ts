@@ -1,5 +1,5 @@
 import { getContext, setContext } from 'svelte';
-import type { BadgeRef, Emote } from '$lib/bindings';
+import type { BadgeRef, Emote } from '#lib/bindings.ts';
 import { isInsideRect, isPointInSafeTransit, type Point } from './tooltip-safe-polygon';
 
 export const CHAT_TOOLTIP_TRIGGER_ATTR = 'data-chat-tooltip-trigger';

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { MentionSuggestion } from '$lib/bindings';
-	import { formatUsername, usernameColor } from '$lib/chat/username';
-	import { cn } from '$lib/utils';
+	import type { MentionSuggestion } from '#lib/bindings.ts';
+	import { formatUsername, usernameColor } from '#lib/chat/username.ts';
+	import { cn } from '#lib/utils.ts';
 
 	interface Props {
 		suggestions: MentionSuggestion[];

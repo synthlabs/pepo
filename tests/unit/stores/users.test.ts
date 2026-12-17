@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatTimelineEntry, UserDirectoryState } from '$lib/bindings';
-import { activeRoomUsernameLayout, hasUsernameLayoutChange } from '$lib/chat/username-layout';
+import type { ChatTimelineEntry, UserDirectoryState } from '#lib/bindings.ts';
+import { activeRoomUsernameLayout, hasUsernameLayoutChange } from '#lib/chat/username-layout.ts';
 import { createSyncedStoreMock, MockChannel } from '../../support/unit/synced-store-mock';
 
 const harness = vi.hoisted(() => ({
@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 	}
 }));
 
-vi.mock('$lib/errors/controller', () => ({
+vi.mock('#lib/errors/controller.ts', () => ({
 	appErrors: {
 		capture(error: unknown, options?: { source?: string; title?: string }) {
 			harness.capturedErrors.push({ error, options });
@@ -79,7 +79,7 @@ describe('shared reactive usersStore', () => {
 	it('isolates providers, handles explicit color removal vs null fallback, and isolates fine-grained $effect readers on deltas', async () => {
 		const { flushSync } = await import('svelte');
 		const { observeValues } = await import('../../support/unit/effect-observer.svelte');
-		const { usersStore, getUserDirectoryHandle } = await import('$lib/stores/users.svelte');
+		const { usersStore, getUserDirectoryHandle } = await import('#lib/stores/users.svelte.ts');
 		const handle = getUserDirectoryHandle();
 
 		const initial: UserDirectoryState = {
@@ -212,7 +212,7 @@ describe('shared reactive usersStore', () => {
 
 	it('gates username layout changes strictly to active-room text and settings', async () => {
 		const { tick } = await import('svelte');
-		const { createLocalUsersStore } = await import('$lib/stores/users.svelte');
+		const { createLocalUsersStore } = await import('#lib/stores/users.svelte.ts');
 		const { store, state } = createLocalUsersStore({
 			providers: {
 				twitch: {

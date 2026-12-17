@@ -1,4 +1,4 @@
-import type { SettingsSaveKind, SettingsSnapshot } from '$lib/settings/autosave';
+import type { SettingsSaveKind, SettingsSnapshot } from '#lib/settings/autosave.ts';
 import {
 	DEFAULT_CHECK_DRAW_MS,
 	DEFAULT_SAVED_DWELL_MS,

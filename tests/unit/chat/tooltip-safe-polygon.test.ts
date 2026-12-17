@@ -5,7 +5,7 @@ import {
 	isPointInPolygon,
 	isPointInSafeTransit,
 	type RectLike
-} from '$lib/chat/tooltip-safe-polygon';
+} from '#lib/chat/tooltip-safe-polygon.ts';
 
 function rect(left: number, top: number, width: number, height: number): RectLike {
 	return { left, top, right: left + width, bottom: top + height, width, height };

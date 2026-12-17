@@ -1,22 +1,22 @@
 <script lang="ts">
 	import Plus from '@lucide/svelte/icons/plus';
 	import X from '@lucide/svelte/icons/x';
-	import * as Avatar from '$lib/components/ui/avatar/index.ts';
-	import { Button } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import { commands, type GoLiveChannel } from '$lib/bindings';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import { commands, type GoLiveChannel } from '#lib/bindings.ts';
 	import {
 		channelStatus,
 		DEFAULT_CHAT_PROVIDER,
 		getFollowedChannels,
 		normalizeChannelLogin
-	} from '$lib/sidebar/channels';
-	import { channelCache } from '$lib/stores/channel-cache.svelte';
+	} from '#lib/sidebar/channels.ts';
+	import { channelCache } from '#lib/stores/channel-cache.svelte.ts';
 	import {
 		getNormalizedAppSettings,
 		settingsState,
 		updateAppSettings
-	} from '$lib/stores/settings.svelte';
+	} from '#lib/stores/settings.svelte.ts';
 
 	let { id }: { id: string } = $props();
 

@@ -1,7 +1,7 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChannelCache, ChannelStatus } from '$lib/bindings';
-import { NetworkStatusController } from '$lib/network/status.svelte';
+import type { ChannelCache, ChannelStatus } from '#lib/bindings.ts';
+import { NetworkStatusController } from '#lib/network/status.svelte.ts';
 
 const mocks = vi.hoisted(() => ({
 	goto: vi.fn(),
@@ -37,27 +37,29 @@ vi.mock('$app/state', async () => {
 	return { page: pageState };
 });
 vi.mock('$app/navigation', () => ({ goto: mocks.goto }));
-vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/paths', () => ({
+	resolve: (path: string) => (path.startsWith('/') ? path : '/' + path)
+}));
 vi.mock('$utils/log', () => ({ default: { debug: vi.fn(), error: vi.fn() } }));
 vi.mock('$utils/inbound', () => ({
 	ReportWizard: () => ({})
 }));
-vi.mock('$lib/bindings.ts', () => ({
+vi.mock('#lib/bindings.ts', () => ({
 	commands: { logout: mocks.logout }
 }));
-vi.mock('$lib/bindings', () => ({
+vi.mock('#lib/bindings.ts', () => ({
 	commands: { logout: mocks.logout }
 }));
-vi.mock('$lib/stores/auth.svelte', () => ({
+vi.mock('#lib/stores/auth.svelte.ts', () => ({
 	authState: mocks.authState
 }));
-vi.mock('$lib/stores/channel-cache.svelte', async () => {
+vi.mock('#lib/stores/channel-cache.svelte.ts', async () => {
 	const { createChannelCacheMock } = await import('../../support/unit/channel-cache-mock.svelte');
 	const cache = createChannelCacheMock();
 	storeHarness.cache = cache;
 	return { channelCache: cache };
 });
-vi.mock('$lib/stores/notifications.svelte', () => ({
+vi.mock('#lib/stores/notifications.svelte.ts', () => ({
 	sessionNotifications: {
 		ready: true,
 		obj: { latest_sequence: 0, last_read_sequence: 0, seen_sequences: [], items: [] }

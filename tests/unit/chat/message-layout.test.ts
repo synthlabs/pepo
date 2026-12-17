@@ -4,7 +4,7 @@ import {
 	chatBadgePlaceholderWidth,
 	translationHasBadgePlaceholder,
 	translationHasTimestampPlaceholder
-} from '$lib/chat/message-layout';
+} from '#lib/chat/message-layout.ts';
 
 describe('chat message layout helpers', () => {
 	it('returns zero width when there are no badges', () => {

@@ -5,7 +5,7 @@ import type {
 	EmoteProviderId,
 	GoLiveChannel,
 	ReduceMotionPreference
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 
 export const BACKGROUND_CHAT_COLLECTION_ORDER: readonly BackgroundChatCollection[] = [
 	'recent',

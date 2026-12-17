@@ -4,22 +4,26 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import * as Sidebar from '$lib/components/ui/sidebar/index.ts';
-	import * as Avatar from '$lib/components/ui/avatar/index.ts';
-	import { Button } from '$lib/components/ui/button/index.ts';
-	import NavUser from '$lib/components/nav-user.svelte';
-	import SidebarControls from '$lib/components/sidebar-controls.svelte';
-	import { Separator } from '$lib/components/ui/separator/index.ts';
-	import { commands, type AuthPhase } from '$lib/bindings.ts';
-	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import NavUser from '#lib/components/nav-user.svelte';
+	import SidebarControls from '#lib/components/sidebar-controls.svelte';
+	import { Separator } from '#lib/components/ui/separator/index.ts';
+	import { commands, type AuthPhase } from '#lib/bindings.ts';
+	import {
+		NETWORK_STATUS_CONTEXT,
+		type NetworkStatusController
+	} from '#lib/network/status.svelte.ts';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
+	} from '#lib/overlay/content-overlay.svelte.ts';
 	import { ActiveChannelIndicator } from '$utils/motion';
 	import {
 		chatRoomPath,
+		chatRoomPathname,
 		directoryLoadState,
 		DEFAULT_CHAT_PROVIDER,
 		getActiveExtraChannel,
@@ -28,10 +32,10 @@
 		normalizeChannelLogin,
 		routeChannel,
 		type QualifiedChannel
-	} from '$lib/sidebar/channels';
-	import { authState } from '$lib/stores/auth.svelte';
-	import { channelCache } from '$lib/stores/channel-cache.svelte';
-	import { cn } from '$lib/utils';
+	} from '#lib/sidebar/channels.ts';
+	import { authState } from '#lib/stores/auth.svelte.ts';
+	import { channelCache } from '#lib/stores/channel-cache.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 	import Logger from '$utils/log';
 	import Users from '@lucide/svelte/icons/users';
 
@@ -74,7 +78,7 @@
 		const normalized = normalizeChannelLogin(login);
 		if (!normalized) return;
 		const targetPath = resolve(
-			chatRoomPath({ provider: DEFAULT_CHAT_PROVIDER, login: normalized })
+			chatRoomPathname({ provider: DEFAULT_CHAT_PROVIDER, login: normalized })
 		);
 		const sameRoute = page.url.pathname === targetPath;
 		if (contentOverlay?.hasActiveHistory) {
@@ -197,14 +201,14 @@
 		<Sidebar.MenuButton size="lg" class="p-2">
 			{#snippet child({ props })}
 				<a
-					href={resolve(chatRoomPath(channel))}
+					href={resolve(chatRoomPathname(channel))}
 					aria-current={isActive ? 'page' : undefined}
 					{...mergeProps(props, {
 						onclick: (event: MouseEvent) => {
 							if (!isUnmodifiedPrimaryClick(event)) return;
 							if (contentOverlay?.hasActiveHistory) {
 								event.preventDefault();
-								const targetPath = resolve(chatRoomPath(channel));
+								const targetPath = resolve(chatRoomPathname(channel));
 								contentOverlay.navigateAfterDismiss(
 									() => {
 										void goto(targetPath);

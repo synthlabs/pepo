@@ -1,8 +1,8 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
-import type { ChatTranslationLayout } from '$lib/bindings';
+import type { ChatTranslationLayout } from '#lib/bindings.ts';
 
-import Translation from '$lib/components/chat/+translation.svelte';
+import Translation from '#lib/components/chat/+translation.svelte';
 
 const translation = {
 	source_language: 'ru',

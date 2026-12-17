@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { BadgeRef } from '$lib/bindings';
-	import { getChatTooltipHost } from '$lib/chat/tooltip-host.svelte';
+	import type { BadgeRef } from '#lib/bindings.ts';
+	import { getChatTooltipHost } from '#lib/chat/tooltip-host.svelte.ts';
 	import BadgeImage from './badge-image.svelte';
 
 	interface Props {

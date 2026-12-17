@@ -1,10 +1,10 @@
 <script lang="ts">
-	import subBadge from '$lib/resources/sub.svelte';
-	import moderatorBadge from '$lib/resources/moderator.svelte';
-	import partnerBadge from '$lib/resources/partner.svelte';
-	import broadcasterBadge from '$lib/resources/broadcaster.svelte';
-	import vipBadge from '$lib/resources/vip.svelte';
-	import type { BadgeRef } from '$lib/bindings';
+	import subBadge from '#lib/resources/sub.svelte';
+	import moderatorBadge from '#lib/resources/moderator.svelte';
+	import partnerBadge from '#lib/resources/partner.svelte';
+	import broadcasterBadge from '#lib/resources/broadcaster.svelte';
+	import vipBadge from '#lib/resources/vip.svelte';
+	import type { BadgeRef } from '#lib/bindings.ts';
 	import type { Component } from 'svelte';
 
 	interface Props {

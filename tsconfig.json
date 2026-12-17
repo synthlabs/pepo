@@ -1,5 +1,5 @@
 {
-	"extends": "./.svelte-kit/tsconfig.json",
+	"extends": "$app/tsconfig",
 	"compilerOptions": {
 		"allowJs": true,
 		"checkJs": true,
@@ -10,11 +10,50 @@
 		"sourceMap": true,
 		"strict": true,
 		"moduleResolution": "bundler",
-		"allowImportingTsExtensions": true
-	}
-	// Path aliases are handled by https://svelte.dev/docs/kit/configuration#alias
-	// except $lib which is handled by https://svelte.dev/docs/kit/configuration#files
-	//
-	// If you want to overwrite includes/excludes, make sure to copy over the relevant includes/excludes
-	// from the referenced tsconfig.json - TypeScript does not merge them in
+		"allowImportingTsExtensions": true,
+		"paths": {
+			"$utils/*": ["./utils/js/*"],
+			"$internal": ["./src/lib/internal/index.ts"],
+			"$internal/*": ["./src/lib/internal/*"],
+			"svelte": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/action": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/animate": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/attachments": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/compiler": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/easing": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/elements": ["./node_modules/svelte/elements.d.ts"],
+			"svelte/legacy": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/motion": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/reactivity": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/reactivity/window": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/renderer": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/server": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/store": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/transition": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte/events": ["./node_modules/svelte/types/index.d.ts"],
+			"svelte-sonner": ["./node_modules/svelte-sonner/dist/index.d.ts"],
+			"clsx": ["./node_modules/clsx/clsx.d.ts"],
+			"clsx/lite": ["./node_modules/clsx/clsx.d.ts"],
+			"tailwind-merge": ["./node_modules/tailwind-merge/dist/types.d.ts"],
+			"tailwind-merge/es5": ["./node_modules/tailwind-merge/dist/types.d.ts"],
+			"tailwind-merge/unstable-do-not-import": [
+				"./node_modules/tailwind-merge/dist/unstable-types.d.ts"
+			],
+			"@lucide/svelte": ["./node_modules/@lucide/svelte/dist/lucide-svelte.d.ts"],
+			"@lucide/svelte/context": ["./node_modules/@lucide/svelte/dist/context.d.ts"],
+			"@lucide/svelte/icons": ["./node_modules/@lucide/svelte/dist/lucide-svelte.d.ts"],
+			"@lucide/svelte/icons/*": ["./node_modules/@lucide/svelte/dist/icons/*.svelte.d.ts"],
+			"@tauri-apps/api": ["./node_modules/@tauri-apps/api/index.d.ts"],
+			"@tauri-apps/api/*": ["./node_modules/@tauri-apps/api/*.d.ts"],
+			"@tauri-apps/plugin-log": ["./node_modules/@tauri-apps/plugin-log/dist-js/index.d.ts"],
+			"@tauri-apps/plugin-opener": ["./node_modules/@tauri-apps/plugin-opener/dist-js/index.d.ts"],
+			"@tauri-apps/plugin-process": [
+				"./node_modules/@tauri-apps/plugin-process/dist-js/index.d.ts"
+			],
+			"@tauri-apps/plugin-updater": ["./node_modules/@tauri-apps/plugin-updater/dist-js/index.d.ts"]
+		},
+		"typeRoots": ["./node_modules/@types", "./node_modules"]
+	},
+	"include": ["src", "tests/**/*.ts", "tests/**/*.svelte", "vite.config.js", "internal/frontend"],
+	"exclude": ["node_modules", "src/service-worker"]
 }

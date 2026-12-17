@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import type { ChatTimelineEntry, FeedFrame } from '$lib/bindings';
-import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
+import type { ChatTimelineEntry, FeedFrame } from '#lib/bindings.ts';
+import ChatTimeline from '#lib/components/chat/chat-timeline.svelte';
 import ChatTimelineFixture from '../../support/unit/fixtures/chat-timeline.svelte';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-import { createLocalUsersStore } from '$lib/stores/users.svelte';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+import { createLocalUsersStore } from '#lib/stores/users.svelte.ts';
 
 function chatEntry(
 	index: number,

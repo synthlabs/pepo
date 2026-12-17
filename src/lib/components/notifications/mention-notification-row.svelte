@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import type { ChatSettings, EmoteSettings, SessionMentionNotification } from '$lib/bindings';
-	import type { UsernameActivation } from '$lib/chat/username';
-	import Badges from '$lib/components/chat/+badges.svelte';
-	import MessageFragments from '$lib/components/chat/message-fragments.svelte';
-	import Username from '$lib/components/chat/username.svelte';
-	import { chatRoomPath } from '$lib/sidebar/channels';
-	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
-	import { cn } from '$lib/utils';
+	import type { ChatSettings, EmoteSettings, SessionMentionNotification } from '#lib/bindings.ts';
+	import type { UsernameActivation } from '#lib/chat/username.ts';
+	import Badges from '#lib/components/chat/+badges.svelte';
+	import MessageFragments from '#lib/components/chat/message-fragments.svelte';
+	import Username from '#lib/components/chat/username.svelte';
+	import { chatRoomPathname } from '#lib/sidebar/channels.ts';
+	import { usersStore, type UsersStore } from '#lib/stores/users.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	interface Props {
 		item: SessionMentionNotification;
@@ -80,7 +80,7 @@
 >
 	<div class="mb-1 flex min-w-0 items-center justify-between gap-2">
 		<a
-			href={resolve(chatRoomPath({ provider: item.provider, login: item.channel_login }))}
+			href={resolve(chatRoomPathname({ provider: item.provider, login: item.channel_login }))}
 			data-notification-channel-link
 			class={cn(
 				'hover:text-foreground focus-visible:ring-ring min-w-0 truncate rounded-sm text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-offset-1',

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Toaster } from '$lib/components/ui/sonner/index.ts';
-	import { commands } from '$lib/bindings';
+	import { Toaster } from '#lib/components/ui/sonner/index.ts';
+	import { commands } from '#lib/bindings.ts';
 	import { checkForAppUpdates } from '$utils/updater';
 	import RootLayout from '../../../../../src/routes/+layout.svelte';
 	import { startupMode, startupRoute, updateNative } from './native.svelte';

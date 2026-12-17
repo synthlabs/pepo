@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const capture = vi.hoisted(() => vi.fn());
-vi.mock('$lib/errors/controller', () => ({ appErrors: { capture } }));
+vi.mock('#lib/errors/controller.ts', () => ({ appErrors: { capture } }));
 vi.mock('$utils/inbound', () => ({ errorDetails: (error: unknown) => String(error) }));
-import { captureChatSendError, formatCooldownMessage } from '$lib/chat/send-errors';
+import { captureChatSendError, formatCooldownMessage } from '#lib/chat/send-errors.ts';
 
 describe('correlated chat send feedback', () => {
 	beforeEach(() => {

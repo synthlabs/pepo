@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { ComponentProps } from 'svelte';
-	import type { ChatSettings, FeedFrame } from '$lib/bindings';
-	import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-	import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
+	import type { ChatSettings, FeedFrame } from '#lib/bindings.ts';
+	import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+	import ChatTimeline from '#lib/components/chat/chat-timeline.svelte';
 
 	let props: Omit<ComponentProps<typeof ChatTimeline>, 'chatSettings'> & {
 		chatSettings?: ChatSettings;

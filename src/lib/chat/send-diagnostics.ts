@@ -3,7 +3,7 @@ import type {
 	ChatSendKeyEvent,
 	Emote,
 	EmoteCompletionDiagnostics
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 import { isSoftCooldownKind } from './send-errors';
 
 interface DiagnosticLogger {

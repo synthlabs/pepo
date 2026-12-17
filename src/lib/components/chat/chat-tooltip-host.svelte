@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, type Snippet } from 'svelte';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { ChatTooltipController, setChatTooltipHost } from '$lib/chat/tooltip-host.svelte';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import { ChatTooltipController, setChatTooltipHost } from '#lib/chat/tooltip-host.svelte.ts';
 	import BadgeTooltip from './badge-tooltip.svelte';
 	import EmoteTooltip from './+emote-tooltip.svelte';
 

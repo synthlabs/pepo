@@ -73,7 +73,7 @@ pnpm exec vitest --config vitest.config.ts
 ## Adding a test
 
 1. **Choose the runtime folder**:
-   - TypeScript/Svelte unit or component test → `tests/unit/<path-mirroring-src-lib>/<name>.test.ts` (import app modules via `$lib/...`; put test-only fixtures in `tests/support/unit/`).
+   - TypeScript/Svelte unit or component test → `tests/unit/<path-mirroring-src-lib>/<name>.test.ts` (import app modules via `#lib/...`; put test-only fixtures in `tests/support/unit/`).
    - Tooling/CI/Makefile test → `tests/scripts/<name>.test.mjs`.
    - Browser/layout/interaction spec → `tests/browser/<name>.spec.ts` (reusing `tests/support/browser/fixtures.ts` and a harness under `tests/support/browser/harnesses/`).
    - Rust unit test → inline `#[cfg(test)] mod tests` or sibling `tests.rs` in `src-tauri/src/`.

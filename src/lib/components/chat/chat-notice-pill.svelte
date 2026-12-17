@@ -2,9 +2,9 @@
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Info from '@lucide/svelte/icons/info';
-	import type { ChatNoticeItem, ChatNoticePauseReason } from '$lib/chat/notices.svelte';
-	import ChatDockPill from '$lib/components/chat/chat-dock-pill.svelte';
-	import { cn } from '$lib/utils';
+	import type { ChatNoticeItem, ChatNoticePauseReason } from '#lib/chat/notices.svelte.ts';
+	import ChatDockPill from '#lib/components/chat/chat-dock-pill.svelte';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		notice,

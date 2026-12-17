@@ -1,4 +1,4 @@
-import type { NetworkHealthSnapshot, NetworkIssue } from '$lib/bindings';
+import type { NetworkHealthSnapshot, NetworkIssue } from '#lib/bindings.ts';
 
 export const TRANSIENT_WARNING_DELAY_MS = 60_000;
 

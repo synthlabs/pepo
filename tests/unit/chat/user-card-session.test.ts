@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { UserCardState } from '$lib/bindings';
-import { UserCardSession } from '$lib/chat/user-card-session';
+import type { UserCardState } from '#lib/bindings.ts';
+import { UserCardSession } from '#lib/chat/user-card-session.ts';
 
 function state(revision: number): UserCardState {
 	return {

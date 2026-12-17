@@ -1,6 +1,6 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-import type { ChatSendErrorKind } from '$lib/bindings';
-import { formatCooldownMessage, type ChatSendFeedbackTone } from '$lib/chat/send-errors';
+import type { ChatSendErrorKind } from '#lib/bindings.ts';
+import { formatCooldownMessage, type ChatSendFeedbackTone } from '#lib/chat/send-errors.ts';
 
 export type ChatNoticeTone = ChatSendFeedbackTone | 'info';
 export type ChatNoticePauseReason = 'hover' | 'focus';

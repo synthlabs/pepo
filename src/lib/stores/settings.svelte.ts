@@ -1,14 +1,14 @@
 import { acquireSyncedState } from 'tauri-svelte-synced-store';
 import { untrack } from 'svelte';
-import type { AppSettings } from '$lib/bindings';
-import { appErrors } from '$lib/errors/controller';
-import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '$lib/settings';
+import type { AppSettings } from '#lib/bindings.ts';
+import { appErrors } from '#lib/errors/controller.ts';
+import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '#lib/settings.ts';
 import {
 	SettingsAutosave,
 	type SettingsUpdate,
 	type SettingsUpdateOptions,
 	type SettingsSnapshot
-} from '$lib/settings/autosave';
+} from '#lib/settings/autosave.ts';
 
 export const appSettings = acquireSyncedState<AppSettings>(
 	'app_settings',

@@ -1,6 +1,6 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChannelHeader } from '$lib/chat/channel-header';
+import type { ChannelHeader } from '#lib/chat/channel-header.ts';
 import HeaderFixture from '../../../support/unit/fixtures/channel-header.svelte';
 
 let component: ReturnType<typeof mount> | undefined;

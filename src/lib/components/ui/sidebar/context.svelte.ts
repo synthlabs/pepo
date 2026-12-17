@@ -1,4 +1,4 @@
-import { IsMobile } from '$lib/hooks/is-mobile.svelte.js';
+import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
 import { getContext, setContext } from 'svelte';
 import { SIDEBAR_KEYBOARD_SHORTCUT } from './constants.js';
 
@@ -25,6 +25,7 @@ class SidebarState {
 	readonly props: SidebarStateProps;
 	open = $derived.by(() => this.props.open());
 	openMobile = $state(false);
+	onMobileDismiss: (() => void) | null = null;
 	setOpen: SidebarStateProps['setOpen'];
 	#isMobile: IsMobile;
 	#settledOpen = $state(true);
@@ -68,6 +69,7 @@ class SidebarState {
 	};
 
 	setOpenMobile = (value: boolean) => {
+		if (value) this.onMobileDismiss = null;
 		this.openMobile = value;
 	};
 

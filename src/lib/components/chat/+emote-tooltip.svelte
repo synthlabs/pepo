@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Emote } from '$lib/bindings';
+	import type { Emote } from '#lib/bindings.ts';
 
 	interface Props {
 		emote: Emote;

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-export const resolve = (value: string) => value;
+export const resolve = (value: string) => (value.startsWith('/') ? value : '/' + value);
 
 const HANDOFF_ENABLED =
 	typeof window !== 'undefined' &&

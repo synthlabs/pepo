@@ -1,5 +1,5 @@
-import type { SettingsCategory } from '$lib/settings/controls';
-import type { NotificationFilter } from '$lib/stores/notifications.svelte';
+import type { SettingsCategory } from '#lib/settings/controls.ts';
+import type { NotificationFilter } from '#lib/stores/notifications.svelte.ts';
 import type { MorphRect } from './card-morph';
 import type { OverlayHistoryBridge } from './history';
 

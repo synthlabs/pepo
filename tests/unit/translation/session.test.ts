@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TranslationSession } from '$lib/translation/session.svelte';
+import { TranslationSession } from '#lib/translation/session.svelte.ts';
 import { EN_RU, fixture, local, RU_EN, settle } from '../../support/unit/translation';
-import { targetModelStatus } from '$lib/translation/status';
+import { targetModelStatus } from '#lib/translation/status.ts';
 
 const capture = vi.hoisted(() => vi.fn());
-vi.mock('$lib/errors/controller', () => ({ appErrors: { capture } }));
+vi.mock('#lib/errors/controller.ts', () => ({ appErrors: { capture } }));
 afterEach(() => vi.clearAllMocks());
 
 describe('translation session', () => {

@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChannelMessage, ChannelMessageTranslationUpdate } from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-import { MessageHistoryScheduler } from '$lib/chat/message-history';
+import type { ChannelMessage, ChannelMessageTranslationUpdate } from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+import { MessageHistoryScheduler } from '#lib/chat/message-history.ts';
 import {
 	applyTranslationUpdate,
 	attachPendingTranslation,
 	type PendingTranslations
-} from '$lib/chat/translation';
+} from '#lib/chat/translation.ts';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());

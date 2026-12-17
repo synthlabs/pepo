@@ -1,4 +1,4 @@
-import type { UserCardState } from '$lib/bindings';
+import type { UserCardState } from '#lib/bindings.ts';
 
 export interface UserCardApi {
 	listen: (receive: (state: UserCardState) => void) => Promise<() => void>;

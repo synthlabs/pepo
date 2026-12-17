@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AuthState, UserToken } from '$lib/bindings';
+import type { AuthState, UserToken } from '#lib/bindings.ts';
 import {
 	copyTextToClipboard,
 	getActivationUrl,
 	hasUsableAuth,
 	isDeviceCodePhase,
 	isLoginPending
-} from '$lib/auth';
+} from '#lib/auth.ts';
 
 const token: UserToken = {
 	access_token: 'access',

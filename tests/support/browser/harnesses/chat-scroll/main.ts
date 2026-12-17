@@ -3,10 +3,10 @@ import {
 	getPinnedBatchScrollSnapshot,
 	restoreScrollAfterRender,
 	scrollToBottom
-} from '$lib/chat/autoscroll';
-import { measureHistoryOriginSpacer } from '$lib/chat/history-origin';
-import { MessageHistoryScheduler } from '$lib/chat/message-history';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+} from '#lib/chat/autoscroll.ts';
+import { measureHistoryOriginSpacer } from '#lib/chat/history-origin.ts';
+import { MessageHistoryScheduler } from '#lib/chat/message-history.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 
 async function createFixture() {
 	const settings = DEFAULT_APP_SETTINGS.chat;

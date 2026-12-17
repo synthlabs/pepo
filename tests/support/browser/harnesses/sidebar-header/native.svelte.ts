@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
+import { mockNavigation } from '../../mock-navigation.svelte.ts';
 const params = new URLSearchParams(location.search);
 
 const defaultChannel = {
@@ -112,20 +113,10 @@ export async function closeAllSyncedStates() {
 export const appErrors = {
 	capture() {}
 };
-export const pushState = (url: string | URL, state: App.PageState) => {
-	const target = url ? String(url) : location.pathname + location.search + location.hash;
-	history.pushState({ 'sveltekit:states': state }, '', target);
-	page.state = state;
-};
-export const replaceState = (url: string | URL, state: App.PageState) => {
-	const target = url ? String(url) : location.pathname + location.search + location.hash;
-	history.replaceState({ 'sveltekit:states': state }, '', target);
-	page.state = state;
-};
-export const goto = (path: string) => {
+export const { goto, afterNavigate } = mockNavigation(page, (path) => {
 	sidebarNative.navigations.push(path);
 	page.url = new URL(path, 'http://localhost');
 	page.state = {};
-};
-export const resolve = (value: string) => value;
+});
+export const resolve = (value: string) => (value.startsWith('/') ? value : '/' + value);
 export default { debug() {}, error() {} };

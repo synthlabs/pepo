@@ -6,7 +6,7 @@ import type {
 	ChatTimestampBatch,
 	FeedFrame,
 	TimestampStyle
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 
 const initialFormat = { locale: 'en-US', style: 'short', time_zone_revision: 0 } as const;
 
@@ -93,7 +93,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 	}
 }));
 vi.mock('$app/state', () => ({ page: { params: { provider: 'twitch', id: 'timestamps' } } }));
-vi.mock('$lib/stores/auth.svelte', () => ({
+vi.mock('#lib/stores/auth.svelte.ts', () => ({
 	authState: { obj: { phase: 'unauthorized', token: null } }
 }));
 vi.mock('$utils/log', () => ({ default: { debug: vi.fn(), info: vi.fn(), error: vi.fn() } }));
@@ -101,7 +101,7 @@ vi.mock('svelte/transition', () => ({
 	fade: () => ({ duration: 0 }),
 	slide: () => ({ duration: 0 })
 }));
-vi.mock('$lib/chat/feed', () => ({
+vi.mock('#lib/chat/feed.ts', () => ({
 	openRoomFeed: (_channel: string, receive: (frame: FeedFrame) => void) => {
 		native.receive = receive;
 		return {
@@ -115,8 +115,8 @@ vi.mock('$lib/chat/feed', () => ({
 	}
 }));
 import ChatRoute from '../../../src/routes/app/chat/[provider]/[id]/+page.svelte';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-import { settingsState, updateAppSettings } from '$lib/stores/settings.svelte';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+import { settingsState, updateAppSettings } from '#lib/stores/settings.svelte.ts';
 
 let component: ReturnType<typeof mount> | undefined;
 type ChatEntry = ChannelMessage & { kind: 'chat' };

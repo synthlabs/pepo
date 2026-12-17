@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy, tick, untrack } from 'svelte';
 	import Languages from '@lucide/svelte/icons/languages';
-	import { TRANSLATION_CONTEXT, type TranslationSession } from '$lib/translation/session.svelte';
+	import { TRANSLATION_CONTEXT, type TranslationSession } from '#lib/translation/session.svelte.ts';
 	import TranslationModels from './translation-models.svelte';
 	import TranslationSettings from './translation-settings.svelte';
 	import { AlertDialog } from 'bits-ui';
@@ -13,10 +13,10 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-	import { Button, buttonVariants } from '$lib/components/ui/button';
-	import { Input } from '$lib/components/ui/input';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-	import { commands } from '$lib/bindings';
+	import { Button, buttonVariants } from '#lib/components/ui/button/index.ts';
+	import { Input } from '#lib/components/ui/input/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import { commands } from '#lib/bindings.ts';
 	import {
 		SETTINGS_CATEGORIES,
 		SETTINGS_CONTROLS,
@@ -24,19 +24,22 @@
 		resetSettingsPatch,
 		type SettingControl,
 		type SettingsCategory
-	} from '$lib/settings/controls';
+	} from '#lib/settings/controls.ts';
 	import {
 		getNormalizedAppSettings,
 		settingsState,
 		updateAppSettings
-	} from '$lib/stores/settings.svelte';
+	} from '#lib/stores/settings.svelte.ts';
 	import SettingRow from './setting-row.svelte';
-	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import {
+		NETWORK_STATUS_CONTEXT,
+		type NetworkStatusController
+	} from '#lib/network/status.svelte.ts';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
+	} from '#lib/overlay/content-overlay.svelte.ts';
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
 	const contextOverlay = getContext<ContentOverlayController<AppOverlayPanel> | undefined>(
 		CONTENT_OVERLAY_CONTEXT

@@ -1,20 +1,20 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { PUBLIC_UPDATE_INSTALL_MODE } from '$env/static/public';
+	import { PUBLIC_UPDATE_INSTALL_MODE } from '$app/env/public';
 	import '../app.css';
-	import { commands } from '$lib/bindings';
+	import { commands } from '#lib/bindings.ts';
 	import { checkForAppUpdates, type UpdateAction } from '$utils/updater';
-	import { Toaster } from '$lib/components/ui/sonner/index.ts';
-	import { applyReduceMotionPreference } from '$lib/motion.svelte';
-	import { applyThemePreference } from '$lib/settings';
-	import ErrorHost from '$lib/components/error-host.svelte';
-	import { networkHealth } from '$lib/network/health';
-	import { withBackgroundRequest } from '$lib/network/request';
+	import { Toaster } from '#lib/components/ui/sonner/index.ts';
+	import { applyReduceMotionPreference } from '#lib/motion.svelte.ts';
+	import { applyThemePreference } from '#lib/settings.ts';
+	import ErrorHost from '#lib/components/error-host.svelte';
+	import { networkHealth } from '#lib/network/health.ts';
+	import { withBackgroundRequest } from '#lib/network/request.ts';
 	import { errorDetails } from '$utils/inbound';
-	import { appSettings, getNormalizedAppSettings } from '$lib/stores/settings.svelte';
+	import { appSettings, getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
-	import isTauri from '$lib/tauri';
-	import { appErrors } from '$lib/errors/controller';
+	import isTauri from '#lib/tauri.ts';
+	import { appErrors } from '#lib/errors/controller.ts';
 
 	let { children } = $props();
 	let normalizedAppSettings = $derived(getNormalizedAppSettings());

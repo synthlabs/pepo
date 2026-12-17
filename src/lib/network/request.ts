@@ -1,4 +1,4 @@
-import { commands } from '$lib/bindings';
+import { commands } from '#lib/bindings.ts';
 
 export async function withBackgroundRequest<T>(request: () => Promise<T>): Promise<T> {
 	const lease = await commands.beginBackgroundRequest('updates');

@@ -1,4 +1,4 @@
-import type { ChatTranslationLayout } from '$lib/bindings';
+import type { ChatTranslationLayout } from '#lib/bindings.ts';
 
 const CHAT_BADGE_GAP_PX = 4;
 

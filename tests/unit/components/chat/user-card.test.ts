@@ -1,8 +1,8 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
-import type { UserCardState, UserState } from '$lib/bindings';
-import UserCard from '$lib/components/chat/user-card.svelte';
-import { createLocalUsersStore } from '$lib/stores/users.svelte';
+import type { UserCardState, UserState } from '#lib/bindings.ts';
+import UserCard from '#lib/components/chat/user-card.svelte';
+import { createLocalUsersStore } from '#lib/stores/users.svelte.ts';
 
 export function cardState(patch: Partial<UserCardState> = {}): UserCardState {
 	return {

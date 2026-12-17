@@ -5,8 +5,8 @@ import {
 	type ModelConfirmationRequest,
 	type ModelManagerSnapshot
 } from '$utils/translate';
-import { appErrors } from '$lib/errors/controller';
-import { networkHealth } from '$lib/network/health';
+import { appErrors } from '#lib/errors/controller.ts';
+import { networkHealth } from '#lib/network/health.ts';
 
 export const TRANSLATION_CONTEXT = Symbol('translation');
 type SessionClient = ModelManagerClient & { dispose(): Promise<void> };

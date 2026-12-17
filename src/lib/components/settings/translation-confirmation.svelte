@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { AlertDialog } from 'bits-ui';
-	import { buttonVariants } from '$lib/components/ui/button';
-	import type { TranslationSession } from '$lib/translation/session.svelte';
+	import { buttonVariants } from '#lib/components/ui/button/index.ts';
+	import type { TranslationSession } from '#lib/translation/session.svelte.ts';
 	import { defaultModelManagerCopy as text } from '$utils/translate/ui';
 	let { session }: { session: TranslationSession } = $props();
 	const request = $derived(session.confirmation);

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatFeedContext, ChatRoomInfo, FeedFrame } from '$lib/bindings';
+import type { ChatFeedContext, ChatRoomInfo, FeedFrame } from '#lib/bindings.ts';
 import {
 	openRoomFeed,
 	openUserHistoryFeed,
 	type RoomFeedTransport,
 	type UserHistoryFeedTransport
-} from '$lib/chat/feed';
+} from '#lib/chat/feed.ts';
 
 function fixture() {
 	const receivers: ((frame: FeedFrame) => void)[] = [];

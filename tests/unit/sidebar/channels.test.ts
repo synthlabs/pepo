@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { ChannelCache, ChannelStatus, ProviderChannelCache, Stream } from '$lib/bindings';
+import type { ChannelCache, ChannelStatus, ProviderChannelCache, Stream } from '#lib/bindings.ts';
 import {
 	getActiveExtraChannel,
 	getFollowedChannels,
 	getFollowingSectionState,
 	normalizeChannelLogin,
 	routeChannel
-} from '$lib/sidebar/channels';
+} from '#lib/sidebar/channels.ts';
 
 function stream(overrides: Partial<Stream> = {}): Stream {
 	return {

@@ -18,15 +18,15 @@
 		type PillDockRenderContext,
 		type PillDockStateRenderer,
 		type PillDockVisibleState
-	} from '$lib/chat/pill-dock';
+	} from '#lib/chat/pill-dock.ts';
 	import {
 		DOCK_ENTER_DURATION_MS,
 		DOCK_EXIT_DURATION_MS,
 		DockMotionCoordinator,
 		dockReveal
-	} from '$lib/chat/pill-dock-motion';
-	import { reducedMotion } from '$lib/motion.svelte';
-	import { cn } from '$lib/utils';
+	} from '#lib/chat/pill-dock-motion.ts';
+	import { reducedMotion } from '#lib/motion.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		edge,

@@ -2,9 +2,9 @@
 	import Layout from '../../../../../src/routes/app/+layout.svelte';
 	import Chat from '../../../../../src/routes/app/chat/[provider]/[id]/+page.svelte';
 	import { page } from './native.svelte';
-	import { applyReduceMotionPreference } from '$lib/motion.svelte';
-	import { applyThemePreference } from '$lib/settings';
-	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
+	import { applyReduceMotionPreference } from '#lib/motion.svelte.ts';
+	import { applyThemePreference } from '#lib/settings.ts';
+	import { getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
 
 	const settings = $derived(getNormalizedAppSettings());
 	$effect(() => applyThemePreference(settings.appearance.theme));

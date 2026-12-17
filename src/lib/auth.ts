@@ -1,4 +1,4 @@
-import type { AuthPhase, AuthState } from '$lib/bindings';
+import type { AuthPhase, AuthState } from '#lib/bindings.ts';
 
 export function hasUsableAuth(authState: AuthState): boolean {
 	return authState.phase === 'authorized' && authState.token !== null;

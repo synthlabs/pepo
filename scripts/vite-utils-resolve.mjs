@@ -28,7 +28,7 @@ function normalizeForCompare(value) {
 export function isBarePackageSpecifier(source) {
 	if (!source) return false;
 	if (source.startsWith('.') || source.startsWith('/') || source.startsWith('\0')) return false;
-	if (source.startsWith('$')) return false;
+	if (source.startsWith('$') || source.startsWith('#')) return false;
 	if (path.isAbsolute(source)) return false;
 	if (source.includes(':')) return false;
 	return true;
@@ -79,7 +79,7 @@ function extractTypesTarget(entry) {
 export function buildUtilsTypeScriptPaths(
 	rootDir,
 	packages = SHARED_UTILS_DEDUPE,
-	relativePrefix = '../node_modules'
+	relativePrefix = './node_modules'
 ) {
 	const prefix = relativePrefix.replace(/\/+$/, '');
 	/** @type {Record<string, string[]>} */

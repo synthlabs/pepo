@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { listen } from '@tauri-apps/api/event';
-	import { commands, type EngineStatus, type ProviderEngineStatus } from '$lib/bindings';
+	import { commands, type EngineStatus, type ProviderEngineStatus } from '#lib/bindings.ts';
 	const provider = 'twitch';
 	let status = $state<EngineStatus | null>(null);
 	let error = $state('');

@@ -6,7 +6,9 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({
 	page: { url: new URL('http://localhost/app/chat/twitch/maya') }
 }));
-vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/paths', () => ({
+	resolve: (path: string) => (path.startsWith('/') ? path : '/' + path)
+}));
 
 let component: ReturnType<typeof mount> | undefined;
 let animations: Animation[];

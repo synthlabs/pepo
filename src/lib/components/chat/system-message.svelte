@@ -1,8 +1,8 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import type { SystemMessage, ChatSettings } from '$lib/bindings';
+	import type { SystemMessage, ChatSettings } from '#lib/bindings.ts';
 	import Username from './username.svelte';
-	import type { UsernameActivation } from '$lib/chat/username';
+	import type { UsernameActivation } from '#lib/chat/username.ts';
 	import Info from '@lucide/svelte/icons/info';
 	import Shield from '@lucide/svelte/icons/shield';
 	import Clock from '@lucide/svelte/icons/clock';
@@ -11,9 +11,9 @@
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import Logger from '$utils/log';
-	import { systemMessageLink } from '$lib/chat/system-messages';
-	import { usersStore, type UsersStore } from '$lib/stores/users.svelte';
-	import { cn } from '$lib/utils';
+	import { systemMessageLink } from '#lib/chat/system-messages.ts';
+	import { usersStore, type UsersStore } from '#lib/stores/users.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		message,

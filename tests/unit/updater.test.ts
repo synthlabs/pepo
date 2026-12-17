@@ -24,7 +24,7 @@ vi.mock('@tauri-apps/plugin-process', () => ({
 	relaunch: vi.fn()
 }));
 
-vi.mock('$lib/bindings', () => ({
+vi.mock('#lib/bindings.ts', () => ({
 	commands: {
 		relaunchAfterUpdate: mocks.relaunchAfterUpdate
 	}
@@ -45,7 +45,7 @@ vi.mock('$utils/log', () => ({
 	}
 }));
 
-import { commands } from '$lib/bindings';
+import { commands } from '#lib/bindings.ts';
 import {
 	checkForAppUpdates,
 	DEFAULT_DOWNLOAD_BEAT_MS,

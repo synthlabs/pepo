@@ -2,8 +2,8 @@
 	import Root from '../../../../../src/routes/+layout.svelte';
 	import Chat from '../../../../../src/routes/app/chat/[provider]/[id]/+page.svelte';
 	import { page, native } from './native.svelte';
-	import { appErrors } from '$lib/errors/controller';
-	import { getNormalizedAppSettings, updateAppSettings } from '$lib/stores/settings.svelte';
+	import { appErrors } from '#lib/errors/controller.ts';
+	import { getNormalizedAppSettings, updateAppSettings } from '#lib/stores/settings.svelte.ts';
 
 	const pause = appErrors.pause.bind(appErrors);
 	const resume = appErrors.resume.bind(appErrors);

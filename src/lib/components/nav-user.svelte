@@ -6,30 +6,33 @@
 <script lang="ts">
 	import { getContext, tick, untrack } from 'svelte';
 	import { mergeProps } from 'bits-ui';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import NetworkTooltip from './network-tooltip.svelte';
-	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import {
+		NETWORK_STATUS_CONTEXT,
+		type NetworkStatusController
+	} from '#lib/network/status.svelte.ts';
 	import {
 		captureElementRect,
 		createCornerAnchorRect,
 		prefersReducedMotion,
 		type MorphRect
-	} from '$lib/overlay/card-morph';
+	} from '#lib/overlay/card-morph.ts';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
+	} from '#lib/overlay/content-overlay.svelte.ts';
 	import {
 		findExternalFocusableTarget,
 		focusAppDismissTarget,
 		resolveAppDismissFocusTarget
-	} from '$lib/overlay/dismiss-focus';
-	import * as Avatar from '$lib/components/ui/avatar/index.js';
-	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
-	import * as Sheet from '$lib/components/ui/sheet/index.js';
-	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
-	import { useSidebar } from '$lib/components/ui/sidebar/index.js';
+	} from '#lib/overlay/dismiss-focus.ts';
+	import * as Avatar from '#lib/components/ui/avatar/index.ts';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.ts';
+	import * as Sheet from '#lib/components/ui/sheet/index.ts';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import { useSidebar } from '#lib/components/ui/sidebar/index.ts';
 	import Bell from '@lucide/svelte/icons/bell';
 	import Bug from '@lucide/svelte/icons/bug';
 	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
@@ -39,14 +42,14 @@
 	import Settings from '@lucide/svelte/icons/settings';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { ReportWizard } from '$utils/inbound';
-	import TwitchIcon from '$lib/resources/twitch.svelte';
+	import TwitchIcon from '#lib/resources/twitch.svelte';
 	import {
 		countUnreadNotifications,
 		formatAvatarUnreadBadge,
 		formatMenuUnreadBadge,
 		sessionNotifications
-	} from '$lib/stores/notifications.svelte';
-	import type { AuthPhase } from '$lib/bindings';
+	} from '#lib/stores/notifications.svelte.ts';
+	import type { AuthPhase } from '#lib/bindings.ts';
 
 	interface NavAccount {
 		id: string;
@@ -127,6 +130,10 @@
 		if ((openedSheetForBackReturn || mobileSheetOpenedByReturn) && sidebar.isMobile) {
 			openedSheetForBackReturn = false;
 			mobileSheetOpenedByReturn = false;
+			if (options.restoreFocus !== false) {
+				menuCloseAction = 'handoff';
+				sidebar.onMobileDismiss = focusAppDismissTarget;
+			}
 			sidebar.setOpenMobile(false);
 		}
 	}

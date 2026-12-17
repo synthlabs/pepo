@@ -8,42 +8,42 @@
 		type ChatRoomRef,
 		type Emote as EmoteType,
 		type MentionSuggestion
-	} from '$lib/bindings.ts';
-	import ChatTimeline from '$lib/components/chat/chat-timeline.svelte';
-	import ChatTooltipHost from '$lib/components/chat/chat-tooltip-host.svelte';
-	import EmotePicker from '$lib/components/chat/+emote-picker.svelte';
-	import MentionPicker from '$lib/components/chat/mention-picker.svelte';
-	import * as Tooltip from '$lib/components/ui/tooltip';
+	} from '#lib/bindings.ts';
+	import ChatTimeline from '#lib/components/chat/chat-timeline.svelte';
+	import ChatTooltipHost from '#lib/components/chat/chat-tooltip-host.svelte';
+	import EmotePicker from '#lib/components/chat/+emote-picker.svelte';
+	import MentionPicker from '#lib/components/chat/mention-picker.svelte';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import {
 		applyEmoteCompletion,
 		parseBareEmoteQuery,
 		parseColonQuery,
 		type EmoteQueryMatch
-	} from '$lib/chat/colon-macro';
-	import { moveFocusRelative } from '$lib/chat/focus-navigation';
+	} from '#lib/chat/colon-macro.ts';
+	import { moveFocusRelative } from '#lib/chat/focus-navigation.ts';
 	import {
 		applyMentionCompletion,
 		parseMentionQuery,
 		type MentionQueryMatch
-	} from '$lib/chat/mention-macro';
-	import { openRoomFeed } from '$lib/chat/feed';
-	import { ChatNoticeDockController } from '$lib/chat/notices.svelte';
+	} from '#lib/chat/mention-macro.ts';
+	import { openRoomFeed } from '#lib/chat/feed.ts';
+	import { ChatNoticeDockController } from '#lib/chat/notices.svelte.ts';
 	import {
 		ComposerDiagnostics,
 		type ComposerCompletionSnapshot,
 		type EmoteCompletionMode
-	} from '$lib/chat/send-diagnostics';
-	import { captureChatSendError } from '$lib/chat/send-errors';
-	import { openUserCard } from '$lib/chat/user-card';
+	} from '#lib/chat/send-diagnostics.ts';
+	import { captureChatSendError } from '#lib/chat/send-errors.ts';
+	import { openUserCard } from '#lib/chat/user-card.ts';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
-	import { authState } from '$lib/stores/auth.svelte';
-	import { setLiveChatVisibility } from '$lib/stores/notifications.svelte';
-	import { getNormalizedAppSettings } from '$lib/stores/settings.svelte';
-	import { cn } from '$lib/utils';
+	} from '#lib/overlay/content-overlay.svelte.ts';
+	import { authState } from '#lib/stores/auth.svelte.ts';
+	import { setLiveChatVisibility } from '#lib/stores/notifications.svelte.ts';
+	import { getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 	import Logger from '$utils/log';
 
 	const MAX_MESSAGE_LENGTH = 500;

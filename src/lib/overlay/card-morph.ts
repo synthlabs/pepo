@@ -1,4 +1,4 @@
-import { prefersReducedMotion } from '$lib/motion.svelte';
+import { prefersReducedMotion } from '#lib/motion.svelte.ts';
 
 export { prefersReducedMotion };
 

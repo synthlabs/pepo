@@ -7,7 +7,7 @@ import {
 	toggleDockItemExpanded,
 	type MeasuredPillWidths,
 	type PillDockItem
-} from '$lib/chat/pill-dock';
+} from '#lib/chat/pill-dock.ts';
 
 describe('pill dock state resolution', () => {
 	it('sorts items by descending priority while preserving input order for ties', () => {

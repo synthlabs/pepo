@@ -1,3 +1,6 @@
+import adapter from '@sveltejs/adapter-static';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
@@ -7,10 +10,32 @@ import { resolveUtilsFromRoot, SHARED_UTILS_DEDUPE } from './scripts/vite-utils-
 const rootDir = fileURLToPath(new URL('.', import.meta.url));
 const host = process.env.TAURI_DEV_HOST;
 
+const internalEnabled =
+	process.env.ENABLE_INTERNAL === '1' && existsSync('./internal/frontend/index.ts');
+const internalDirectory = fileURLToPath(
+	new URL(internalEnabled ? './internal/frontend' : './src/lib/internal', import.meta.url)
+);
+const utilsDirectory = fileURLToPath(new URL('./utils/js', import.meta.url));
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
-	plugins: [sveltekit(), tailwindcss(), resolveUtilsFromRoot(rootDir)],
+	plugins: [
+		sveltekit({
+			preprocess: vitePreprocess(),
+			version: { pollInterval: 0 },
+			adapter: adapter({
+				pages: 'build',
+				assets: 'build',
+				fallback: 'index.html',
+				precompress: false,
+				strict: true
+			})
+		}),
+		tailwindcss(),
+		resolveUtilsFromRoot(rootDir)
+	],
 	resolve: {
+		alias: { $utils: utilsDirectory, $internal: internalDirectory },
 		dedupe: SHARED_UTILS_DEDUPE
 	},
 

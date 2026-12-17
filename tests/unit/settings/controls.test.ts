@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '$lib/settings';
+import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '#lib/settings.ts';
 import {
 	applySettingsPatch,
 	applySettingsUpdate,
 	SettingsAutosave,
 	type SettingsSnapshot
-} from '$lib/settings/autosave';
+} from '#lib/settings/autosave.ts';
 import {
 	SETTINGS_CONTROLS,
 	controlUpdate,
 	matchingControls,
 	resetSettingsPatch,
 	validateControlInput
-} from '$lib/settings/controls';
+} from '#lib/settings/controls.ts';
 
 describe('settings controls', () => {
 	it('defaults and autosaves mention highlighting and Notifications category settings', async () => {

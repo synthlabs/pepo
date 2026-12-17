@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { setContext, untrack } from 'svelte';
-	import * as Sidebar from '$lib/components/ui/sidebar/index';
-	import AppSidebar from '$lib/components/app-sidebar.svelte';
-	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import AppSidebar from '#lib/components/app-sidebar.svelte';
+	import {
+		NETWORK_STATUS_CONTEXT,
+		type NetworkStatusController
+	} from '#lib/network/status.svelte.ts';
 
 	let {
 		open = $bindable(true),

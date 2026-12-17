@@ -1,6 +1,6 @@
 <script lang="ts">
-	import ChannelHeader from '$lib/components/chat/channel-header.svelte';
-	import type { ChannelHeader as Header } from '$lib/chat/channel-header';
+	import ChannelHeader from '#lib/components/chat/channel-header.svelte';
+	import type { ChannelHeader as Header } from '#lib/chat/channel-header.ts';
 
 	let { header, nextHeader = null }: { header: Header | null; nextHeader?: Header | null } =
 		$props();

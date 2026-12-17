@@ -3,9 +3,9 @@
 	import Clock from '@lucide/svelte/icons/clock';
 	import SquarePlay from '@lucide/svelte/icons/square-play';
 	import Users from '@lucide/svelte/icons/users';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { fitHeaderMetadata, streamUptime, type ChannelHeader } from '$lib/chat/channel-header';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import { fitHeaderMetadata, streamUptime, type ChannelHeader } from '#lib/chat/channel-header.ts';
 
 	let { header }: { header: ChannelHeader | null } = $props();
 	let container = $state<HTMLDivElement>();

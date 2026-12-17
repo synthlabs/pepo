@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, svelte/prefer-svelte-reactivity */
+import { mockNavigation } from '../../mock-navigation.svelte.ts';
 const params = new URLSearchParams(location.search);
 if (!sessionStorage.getItem('sidebar-check-started')) {
 	if (params.has('open')) {
@@ -16,25 +17,15 @@ export const page = $state({
 		: {}) as Record<string, string>,
 	state: {} as App.PageState
 });
-export const resolve = (value: string) => value;
-export const pushState = (url: string | URL, state: App.PageState) => {
-	const target = url ? String(url) : location.pathname + location.search + location.hash;
-	history.pushState({ 'sveltekit:states': state }, '', target);
-	page.state = state;
-};
-export const replaceState = (url: string | URL, state: App.PageState) => {
-	const target = url ? String(url) : location.pathname + location.search + location.hash;
-	history.replaceState({ 'sveltekit:states': state }, '', target);
-	page.state = state;
-};
-export const goto = async (value: string, options: { replaceState?: boolean } = {}) => {
-	history[options.replaceState ? 'replaceState' : 'pushState']({}, '', value);
+export const resolve = (value: string) => (value.startsWith('/') ? value : '/' + value);
+export const { goto, afterNavigate } = mockNavigation(page, (value) => {
+	history.pushState({}, '', value);
 	page.url = new URL(value, location.origin);
 	page.params = value.includes('/chat/')
 		? { provider: 'twitch', id: value.split('?')[0].split('/').at(-1) || 'maya' }
 		: {};
 	page.state = {};
-};
+});
 
 document.addEventListener('click', (event) => {
 	const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
@@ -60,12 +51,11 @@ document.addEventListener('click', (event) => {
 	void goto(href.pathname + href.search);
 });
 
-window.addEventListener('popstate', (event) => {
+window.addEventListener('popstate', () => {
 	page.url = new URL(location.href);
 	page.params = location.pathname.includes('/chat/')
 		? { provider: 'twitch', id: location.pathname.split('/').at(-1) || 'maya' }
 		: {};
-	page.state = (event.state?.['sveltekit:states'] ?? {}) as App.PageState;
 });
 
 const pendingReleases: (() => void)[] = [];

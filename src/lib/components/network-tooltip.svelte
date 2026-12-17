@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { NetworkSummary } from '$lib/network/summary';
+	import type { NetworkSummary } from '#lib/network/summary.ts';
 	let { summary }: { summary: NetworkSummary } = $props();
 </script>
 

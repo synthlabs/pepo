@@ -1,9 +1,9 @@
 <script lang="ts">
-	import type { ChatSettings } from '$lib/bindings';
-	import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-	import { formatUsername, usernameColor, type UsernameActivation } from '$lib/chat/username';
-	import type { UserRef } from '$lib/stores/users.svelte';
-	import { cn } from '$lib/utils';
+	import type { ChatSettings } from '#lib/bindings.ts';
+	import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+	import { formatUsername, usernameColor, type UsernameActivation } from '#lib/chat/username.ts';
+	import type { UserRef } from '#lib/stores/users.svelte.ts';
+	import { cn } from '#lib/utils.ts';
 
 	let {
 		user,

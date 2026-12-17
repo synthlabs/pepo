@@ -1,6 +1,6 @@
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
-import { applySettingsUpdate } from '$lib/settings/autosave';
-import type { AppSettings } from '$lib/bindings';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
+import { applySettingsUpdate } from '#lib/settings/autosave.ts';
+import type { AppSettings } from '#lib/bindings.ts';
 
 const value = structuredClone(DEFAULT_APP_SETTINGS);
 const params = new URLSearchParams(location.search);

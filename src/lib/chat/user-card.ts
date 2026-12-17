@@ -1,5 +1,5 @@
-import { commands } from '$lib/bindings';
-import { appErrors } from '$lib/errors/controller';
+import { commands } from '#lib/bindings.ts';
+import { appErrors } from '#lib/errors/controller.ts';
 import type { UsernameActivation } from './username';
 
 export async function openUserCard(provider: string, target: UsernameActivation): Promise<void> {

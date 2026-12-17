@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { getTabbableElements, moveFocusRelative } from '$lib/chat/focus-navigation';
+import { getTabbableElements, moveFocusRelative } from '#lib/chat/focus-navigation.ts';
 
 afterEach(() => {
 	document.body.innerHTML = '';

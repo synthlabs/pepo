@@ -3,7 +3,7 @@ import type {
 	ChatTimelineEntry,
 	ChannelMessageTranslation,
 	ChannelMessageTranslationUpdate
-} from '$lib/bindings';
+} from '#lib/bindings.ts';
 
 export type PendingTranslations = Map<string, ChannelMessageTranslation>;
 

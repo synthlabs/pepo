@@ -1,8 +1,8 @@
 <script lang="ts">
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import { Button } from '$lib/components/ui/button';
-	import { SETTINGS_CONTROLS } from '$lib/settings/controls';
-	import type { TranslationSession } from '$lib/translation/session.svelte';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import { SETTINGS_CONTROLS } from '#lib/settings/controls.ts';
+	import type { TranslationSession } from '#lib/translation/session.svelte.ts';
 	import { modelInstallationProgress } from '$utils/translate/ui';
 	import SettingRow from './setting-row.svelte';
 

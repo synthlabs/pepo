@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import type { BadgeRef, Emote } from '$lib/bindings';
-import Badge from '$lib/components/chat/+badge.svelte';
-import EmoteView from '$lib/components/chat/+emote.svelte';
+import type { BadgeRef, Emote } from '#lib/bindings.ts';
+import Badge from '#lib/components/chat/+badge.svelte';
+import EmoteView from '#lib/components/chat/+emote.svelte';
 import ChatTooltipHostFixture from '../../../support/unit/fixtures/chat-tooltip-host.svelte';
 
 function makeBadge(id: string, title: string, description = '', info = ''): BadgeRef {

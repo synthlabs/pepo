@@ -1,4 +1,4 @@
-import type { NetworkIssue } from '$lib/bindings';
+import type { NetworkIssue } from '#lib/bindings.ts';
 
 const headings = [
 	'Some features are still refreshing in the background:',

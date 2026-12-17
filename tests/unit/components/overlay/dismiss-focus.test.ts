@@ -11,7 +11,7 @@ vi.mock('$utils/inbound', () => ({
 		return {};
 	}
 }));
-vi.mock('$lib/stores/notifications.svelte', () => ({
+vi.mock('#lib/stores/notifications.svelte.ts', () => ({
 	sessionNotifications: {
 		ready: true,
 		obj: { latest_sequence: 0, last_read_sequence: 0, seen_sequences: [], items: [] }
@@ -25,11 +25,11 @@ import {
 	focusAppDismissTarget,
 	isExternalFocusableTarget,
 	resolveAppDismissFocusTarget
-} from '$lib/overlay/dismiss-focus';
+} from '#lib/overlay/dismiss-focus.ts';
 import {
 	ContentOverlayController,
 	type AppOverlayPanel
-} from '$lib/overlay/content-overlay.svelte';
+} from '#lib/overlay/content-overlay.svelte.ts';
 import NavUserDismissFixture from '../../../support/unit/fixtures/nav-user-dismiss.svelte';
 
 let mounted: ReturnType<typeof mount> | undefined;

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { Emote } from '$lib/bindings';
-	import { getChatTooltipHost } from '$lib/chat/tooltip-host.svelte';
+	import type { Emote } from '#lib/bindings.ts';
+	import { getChatTooltipHost } from '#lib/chat/tooltip-host.svelte.ts';
 
 	interface Props {
 		emote: Emote;

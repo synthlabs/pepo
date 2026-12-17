@@ -5,8 +5,8 @@ import type {
 	ChannelCache,
 	ChannelStatus,
 	DesktopNotificationStatus
-} from '$lib/bindings';
-import { DEFAULT_APP_SETTINGS } from '$lib/settings';
+} from '#lib/bindings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 
 import type { DeliveryMode, StateUpdatePayload } from 'tauri-svelte-synced-store';
 import { createSyncedStoreMock, MockChannel } from '../../../support/unit/synced-store-mock';
@@ -70,15 +70,15 @@ vi.mock('@tauri-apps/api/core', () => ({
 	}
 }));
 
-import SettingsPage from '$lib/components/settings/settings-page.svelte';
-import SettingsStatus from '$lib/components/settings/settings-status.svelte';
-import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
+import SettingsPage from '#lib/components/settings/settings-page.svelte';
+import SettingsStatus from '#lib/components/settings/settings-status.svelte';
+import TranslationConfirmation from '#lib/components/settings/translation-confirmation.svelte';
 import {
 	ContentOverlayController,
 	type AppOverlayPanel
-} from '$lib/overlay/content-overlay.svelte';
-import { getNormalizedAppSettings, updateAppSettings } from '$lib/stores/settings.svelte';
-import { TranslationSession } from '$lib/translation/session.svelte';
+} from '#lib/overlay/content-overlay.svelte.ts';
+import { getNormalizedAppSettings, updateAppSettings } from '#lib/stores/settings.svelte.ts';
+import { TranslationSession } from '#lib/translation/session.svelte.ts';
 import SettingsOverlayFixture from '../../../support/unit/fixtures/settings-overlay.svelte';
 import { EN_RU, fixture, local, settle } from '../../../support/unit/translation';
 

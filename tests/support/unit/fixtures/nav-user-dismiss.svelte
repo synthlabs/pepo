@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { setContext, untrack } from 'svelte';
-	import * as Sidebar from '$lib/components/ui/sidebar/index';
-	import NavUser from '$lib/components/nav-user.svelte';
+	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
+	import NavUser from '#lib/components/nav-user.svelte';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
 		type ContentOverlayController
-	} from '$lib/overlay/content-overlay.svelte';
+	} from '#lib/overlay/content-overlay.svelte.ts';
 
 	let {
 		inChat = false,

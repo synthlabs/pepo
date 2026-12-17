@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyMentionCompletion, parseMentionQuery } from '$lib/chat/mention-macro';
+import { applyMentionCompletion, parseMentionQuery } from '#lib/chat/mention-macro.ts';
 
 describe('parseMentionQuery', () => {
 	it('returns null for empty input, null/out-of-range caret, or bare @', () => {

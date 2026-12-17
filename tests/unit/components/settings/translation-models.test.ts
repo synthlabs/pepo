@@ -1,8 +1,8 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import TranslationModels from '$lib/components/settings/translation-models.svelte';
-import TranslationConfirmation from '$lib/components/settings/translation-confirmation.svelte';
-import { TranslationSession } from '$lib/translation/session.svelte';
+import TranslationModels from '#lib/components/settings/translation-models.svelte';
+import TranslationConfirmation from '#lib/components/settings/translation-confirmation.svelte';
+import { TranslationSession } from '#lib/translation/session.svelte.ts';
 import {
 	EN_RU,
 	fixture,
@@ -13,7 +13,7 @@ import {
 } from '../../../support/unit/translation';
 
 const capture = vi.hoisted(() => vi.fn());
-vi.mock('$lib/errors/controller', () => ({ appErrors: { capture } }));
+vi.mock('#lib/errors/controller.ts', () => ({ appErrors: { capture } }));
 const sessions: TranslationSession[] = [];
 const components: ReturnType<typeof mount>[] = [];
 beforeEach(() => {

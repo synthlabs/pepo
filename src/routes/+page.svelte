@@ -4,20 +4,20 @@
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { commands, type AuthState } from '$lib/bindings';
+	import { commands, type AuthState } from '#lib/bindings.ts';
 	import {
 		copyTextToClipboard,
 		getActivationUrl,
 		hasUsableAuth,
 		isDeviceCodePhase,
 		isLoginPending
-	} from '$lib/auth';
-	import { setLoginHandoff } from '$lib/auth-transition';
-	import { Button } from '$lib/components/ui/button';
-	import * as Tooltip from '$lib/components/ui/tooltip';
-	import NetworkStatus from '$lib/components/network-status.svelte';
-	import Twitch from '$lib/resources/twitch.svelte';
-	import { authState } from '$lib/stores/auth.svelte';
+	} from '#lib/auth.ts';
+	import { setLoginHandoff } from '#lib/auth-transition.ts';
+	import { Button } from '#lib/components/ui/button/index.ts';
+	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
+	import NetworkStatus from '#lib/components/network-status.svelte';
+	import Twitch from '#lib/resources/twitch.svelte';
+	import { authState } from '#lib/stores/auth.svelte.ts';
 	import Logger from '$utils/log';
 	import { CheckTrace, IconMorph, IconMorphLayer, MorphSlot } from '$utils/motion';
 

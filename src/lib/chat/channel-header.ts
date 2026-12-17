@@ -1,4 +1,4 @@
-import type { ChannelStatus } from '$lib/bindings';
+import type { ChannelStatus } from '#lib/bindings.ts';
 
 export type ChannelHeader = {
 	channelName: string;
