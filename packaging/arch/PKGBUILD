@@ -58,11 +58,11 @@ build() {
   export CARGO_TARGET_DIR="${srcdir}/cargo-target"
 
   npm install --prefix "${pnpm_dir}" --cache "${srcdir}/npm-cache" \
-    --no-save --no-package-lock --no-audit --no-fund pnpm@12.25.1
+    --no-save --no-package-lock --no-audit --no-fund pnpm@12.29.0
   export PATH="${pnpm_dir}/node_modules/.bin:${PATH}"
   export npm_config_store_dir="${srcdir}/pnpm-store"
 
-  test "$(pnpm --version)" = '12.25.1'
+  test "$(pnpm --version)" = '12.29.0'
   pnpm install --frozen-lockfile
   pnpm tauri build --no-bundle -- --locked
 }

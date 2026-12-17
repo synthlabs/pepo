@@ -3,18 +3,4 @@ packages:
 
 allowBuilds:
   esbuild: true
-  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/5108ee753a3c85814882cb43574285fb105196e9: true
-
-minimumReleaseAgeExclude:
-  - '@sveltejs/vite-plugin-svelte@7.3.2'
-  - '@typescript-eslint/eslint-plugin@8.74.0'
-  - '@typescript-eslint/parser@8.74.0'
-  - '@typescript-eslint/project-service@8.74.0'
-  - '@typescript-eslint/scope-manager@8.74.0'
-  - '@typescript-eslint/tsconfig-utils@8.74.0'
-  - '@typescript-eslint/type-utils@8.74.0'
-  - '@typescript-eslint/types@8.74.0'
-  - '@typescript-eslint/typescript-estree@8.74.0'
-  - '@typescript-eslint/utils@8.74.0'
-  - '@typescript-eslint/visitor-keys@8.74.0'
-  - typescript-eslint@8.74.0
+  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/bf1faa8ca3a12825575a44d0f0223647b52aab3c: true
