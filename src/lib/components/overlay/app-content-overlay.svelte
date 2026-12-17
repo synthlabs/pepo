@@ -20,13 +20,19 @@
 
 	let overlayRef = $state<ReturnType<typeof ContentOverlay<AppOverlayPanel>> | null>(null);
 
+	function resolvePanelSize(panel: AppOverlayPanel): 'full' | 'compact' {
+		return panel === 'notifications' ? 'compact' : 'full';
+	}
+
 	let isSettings = $derived(controller.panel === 'settings');
 	let isNotifications = $derived(controller.panel === 'notifications');
 	let title = $derived(isSettings ? 'Settings' : isNotifications ? 'Notifications' : '');
 	let closeLabel = $derived(
 		isSettings ? 'Close settings' : isNotifications ? 'Close notifications' : undefined
 	);
-	let size = $derived<'full' | 'compact'>(isNotifications ? 'compact' : 'full');
+	let size = $derived<'full' | 'compact'>(
+		controller.panel ? resolvePanelSize(controller.panel) : 'full'
+	);
 	let scrim = $derived<'dimmed' | 'transparent'>(isNotifications ? 'transparent' : 'dimmed');
 
 	function openNotificationSettings(returnFocusSelector = '[data-notifications-settings]') {
@@ -52,7 +58,15 @@
 	}
 </script>
 
-<ContentOverlay bind:this={overlayRef} {controller} {title} {closeLabel} {size} {scrim}>
+<ContentOverlay
+	bind:this={overlayRef}
+	{controller}
+	{title}
+	{closeLabel}
+	{size}
+	{resolvePanelSize}
+	{scrim}
+>
 	{#snippet headerExtras()}
 		{#if isSettings}
 			<SettingsStatus />
