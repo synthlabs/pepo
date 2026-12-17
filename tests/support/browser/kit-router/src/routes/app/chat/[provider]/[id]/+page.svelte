@@ -2,12 +2,19 @@
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { bindOverlayHistory } from '#lib/overlay/bind-history.svelte.ts';
 	import { ContentOverlayController } from '#lib/overlay/content-overlay.svelte.ts';
 
 	const overlay = new ContentOverlayController();
 	bindOverlayHistory(overlay);
+
+	// The router fixture has no animated card to signal the end of each transition.
+	$effect(() => {
+		if (overlay.phase === 'opening') untrack(() => overlay.markOpen());
+		else if (overlay.phase === 'closing') untrack(() => overlay.finishClose());
+	});
+
 	let ready = $state(false);
 	onMount(() => {
 		ready = true;
