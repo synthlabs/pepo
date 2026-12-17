@@ -5,12 +5,15 @@ import type { OverlayHistoryBridge } from './history';
 
 export type AppOverlayPanel = 'settings' | 'notifications';
 export type ContentOverlayPhase = 'closed' | 'opening' | 'open' | 'closing';
+export type ExternalRestoreHandoff = 'morph' | 'immediate';
 
 export interface OverlayExternalEntry {
 	kind: 'external';
 	id: string;
 	backLabel: string;
 	focusTarget: string | null;
+	resolveReturnRect?: () => MorphRect | null;
+	prepareReturn?: (options: { focusTarget: string | null }) => boolean;
 	reopen: (options: { focusTarget: string | null }) => void;
 	dismiss: (options?: { restoreFocus?: boolean }) => void;
 }
@@ -39,6 +42,7 @@ export interface PendingExternalRestore {
 	id: string;
 	focusTarget: string | null;
 	openedMobileSheet: boolean;
+	handoff: ExternalRestoreHandoff;
 	sequence: number;
 }
 
@@ -68,6 +72,7 @@ export interface ContentOverlayNavigateOptions {
 }
 
 export const CONTENT_OVERLAY_CONTEXT = Symbol('content-overlay');
+export const EXTERNAL_RESTORE_READY_TIMEOUT_MS = 250;
 
 function defaultBackLabelForPanel(panel: string): string {
 	if (panel === 'notifications') return 'Back to Notifications';
@@ -95,6 +100,11 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	private captureCardRect: (() => MorphRect | null) | null = null;
 	private pendingOpenFocusSelector: string | null = null;
 	private pendingExternalReturn: OverlayExternalEntry | null = null;
+	private externalReturnPrepared = false;
+	private externalReturnCloseFinished = false;
+	private externalReturnReady = false;
+	private externalReturnAwaitingReady = false;
+	private externalReturnReadyTimer: ReturnType<typeof setTimeout> | null = null;
 	private restoreSequence = 0;
 
 	get visible(): boolean {
@@ -103,6 +113,10 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	get isOpen(): boolean {
 		return (this.phase === 'opening' || this.phase === 'open') && this.panel !== null;
+	}
+
+	get returningToExternal(): OverlayExternalEntry | null {
+		return this.pendingExternalReturn;
 	}
 
 	get hasActiveHistory(): boolean {
@@ -149,18 +163,26 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		return selector;
 	}
 
+	resolveReturnTargetRect(): MorphRect | null {
+		return this.pendingExternalReturn?.resolveReturnRect?.() ?? null;
+	}
+
 	requestExternalRestore(
 		id: string,
 		focusTarget: string | null,
-		options: { openedMobileSheet?: boolean } = {}
+		options: { openedMobileSheet?: boolean; handoff?: ExternalRestoreHandoff } = {}
 	): void {
 		this.restoreSequence += 1;
 		this.pendingExternalRestore = {
 			id,
 			focusTarget,
 			openedMobileSheet: options.openedMobileSheet ?? false,
+			handoff: options.handoff ?? 'immediate',
 			sequence: this.restoreSequence
 		};
+		if (this.pendingExternalReturn?.id === id) {
+			this.externalReturnAwaitingReady = true;
+		}
 	}
 
 	consumeExternalRestore(id: string): PendingExternalRestore | null {
@@ -170,10 +192,22 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		return next;
 	}
 
+	completeExternalRestore(id: string): void {
+		if (this.pendingExternalReturn?.id !== id) return;
+		this.externalReturnReady = true;
+		this.clearExternalReturnReadyTimer();
+		if (this.externalReturnCloseFinished) {
+			this.clearExternalReturnState();
+			if (this.phase !== 'closed') {
+				this.clearPanelState();
+			}
+		}
+	}
+
 	openExternal(
 		entry: Omit<OverlayExternalEntry, 'kind' | 'focusTarget'> & { focusTarget?: string | null }
 	): void {
-		this.pendingExternalReturn = null;
+		this.clearExternalReturnState();
 		this.pendingOpenFocusSelector = null;
 		if (this.phase !== 'closed') {
 			this.clearPanelState();
@@ -184,6 +218,8 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 				id: entry.id,
 				backLabel: entry.backLabel,
 				focusTarget: entry.focusTarget ?? null,
+				resolveReturnRect: entry.resolveReturnRect,
+				prepareReturn: entry.prepareReturn,
 				reopen: entry.reopen,
 				dismiss: entry.dismiss
 			}
@@ -191,11 +227,36 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		this.history?.arm();
 	}
 
+	updateExternal(
+		id: string,
+		patch: Partial<Omit<OverlayExternalEntry, 'kind' | 'id' | 'focusTarget'>>
+	): void {
+		const applyPatch = (entry: OverlayExternalEntry) => {
+			if (patch.backLabel !== undefined) entry.backLabel = patch.backLabel;
+			if (patch.resolveReturnRect !== undefined) entry.resolveReturnRect = patch.resolveReturnRect;
+			if (patch.prepareReturn !== undefined) entry.prepareReturn = patch.prepareReturn;
+			if (patch.reopen !== undefined) entry.reopen = patch.reopen;
+			if (patch.dismiss !== undefined) entry.dismiss = patch.dismiss;
+		};
+		let updated: OverlayExternalEntry | null = null;
+		for (let index = this.trail.length - 1; index >= 0; index--) {
+			const entry = this.trail[index];
+			if (entry.kind === 'external' && entry.id === id) {
+				applyPatch(entry);
+				updated = entry;
+				break;
+			}
+		}
+		if (this.pendingExternalReturn?.id === id && this.pendingExternalReturn !== updated) {
+			applyPatch(this.pendingExternalReturn);
+		}
+	}
+
 	dismissExternal(id: string): void {
 		const top = this.trail.at(-1);
 		if (!top || top.kind !== 'external' || top.id !== id) return;
 		if (this.pendingExternalReturn?.id === id) {
-			this.pendingExternalReturn = null;
+			this.clearExternalReturnState();
 		}
 		this.trail = this.trail.slice(0, -1);
 		if (this.trail.length === 0) {
@@ -204,7 +265,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	}
 
 	open(panel: T, options: ContentOverlayOpenOptions = {}): void {
-		this.pendingExternalReturn = null;
+		this.clearExternalReturnState();
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 
@@ -315,11 +376,15 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	stepBack(): boolean {
 		if (this.pendingExternalReturn) {
 			const external = this.pendingExternalReturn;
-			this.pendingExternalReturn = null;
+			const shouldDismissExternal = this.externalReturnPrepared || this.externalReturnCloseFinished;
+			this.clearExternalReturnState();
 			this.pendingExternalRestore = null;
 			const top = this.trail.at(-1);
 			if (top?.kind === 'external' && top.id === external.id) {
 				this.trail = this.trail.slice(0, -1);
+			}
+			if (shouldDismissExternal) {
+				external.dismiss({ restoreFocus: false });
 			}
 			this.finishClose();
 			return this.trail.length > 0;
@@ -369,7 +434,12 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		}
 
 		if (predecessor.kind === 'external') {
+			this.clearExternalReturnState();
 			this.pendingExternalReturn = predecessor;
+			if (predecessor.prepareReturn?.({ focusTarget: predecessor.focusTarget })) {
+				this.externalReturnPrepared = true;
+				this.externalReturnAwaitingReady = true;
+			}
 			if (this.phase === 'closed') {
 				this.finishClose();
 			} else if (this.phase !== 'closing') {
@@ -389,7 +459,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	close(options: ContentOverlayCloseOptions = {}): void {
 		const hadTrail = this.trail.length > 0;
-		this.pendingExternalReturn = null;
+		this.clearExternalReturnState();
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 
@@ -414,7 +484,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	handleRouteChange(): void {
 		const top = this.trail.at(-1);
-		this.pendingExternalReturn = null;
+		this.clearExternalReturnState();
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 		this.trail = [];
@@ -429,7 +499,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	navigateAfterDismiss(navigate: () => void, options: ContentOverlayNavigateOptions = {}): void {
 		const top = this.trail.at(-1);
-		this.pendingExternalReturn = null;
+		this.clearExternalReturnState();
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 		this.trail = [];
@@ -458,31 +528,64 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	finishClose(): void {
 		const externalReturn = this.pendingExternalReturn;
-		this.pendingExternalReturn = null;
 
 		if (this.phase === 'closed') {
-			if (externalReturn) {
+			const alreadyPrepared = this.externalReturnPrepared;
+			this.clearExternalReturnState();
+			if (externalReturn && !alreadyPrepared) {
 				externalReturn.reopen({ focusTarget: externalReturn.focusTarget });
 			}
 			return;
 		}
 
-		const focusTarget = externalReturn
-			? null
-			: this.resolveReturnFocusEl
-				? this.resolveReturnFocusEl()
-				: this.returnFocusEl;
-
-		this.clearPanelState();
-
 		if (externalReturn) {
-			externalReturn.reopen({ focusTarget: externalReturn.focusTarget });
+			this.externalReturnCloseFinished = true;
+			if (!this.externalReturnPrepared) {
+				this.externalReturnPrepared = true;
+				externalReturn.reopen({ focusTarget: externalReturn.focusTarget });
+			}
+			if (this.externalReturnAwaitingReady && !this.externalReturnReady) {
+				this.armExternalReturnReadyTimer(externalReturn.id);
+				return;
+			}
+			this.clearExternalReturnState();
+			this.clearPanelState();
 			return;
 		}
+
+		const focusTarget = this.resolveReturnFocusEl
+			? this.resolveReturnFocusEl()
+			: this.returnFocusEl;
+
+		this.clearPanelState();
 
 		if (focusTarget?.isConnected) {
 			focusTarget.focus({ preventScroll: true });
 		}
+	}
+
+	private armExternalReturnReadyTimer(id: string): void {
+		this.clearExternalReturnReadyTimer();
+		this.externalReturnReadyTimer = setTimeout(() => {
+			this.externalReturnReadyTimer = null;
+			this.completeExternalRestore(id);
+		}, EXTERNAL_RESTORE_READY_TIMEOUT_MS);
+	}
+
+	private clearExternalReturnReadyTimer(): void {
+		if (this.externalReturnReadyTimer !== null) {
+			clearTimeout(this.externalReturnReadyTimer);
+			this.externalReturnReadyTimer = null;
+		}
+	}
+
+	private clearExternalReturnState(): void {
+		this.pendingExternalReturn = null;
+		this.externalReturnPrepared = false;
+		this.externalReturnCloseFinished = false;
+		this.externalReturnReady = false;
+		this.externalReturnAwaitingReady = false;
+		this.clearExternalReturnReadyTimer();
 	}
 
 	private closePanelOnly(options: { immediate: boolean; restoreFocus: boolean }): void {

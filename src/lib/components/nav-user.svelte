@@ -1,10 +1,20 @@
+<script module lang="ts">
+	let lastAccountMenuSize: { width: number; height: number } | null = null;
+	let mobileSheetOpenedByReturn = false;
+</script>
+
 <script lang="ts">
 	import { getContext, tick, untrack } from 'svelte';
 	import { mergeProps } from 'bits-ui';
 	import * as Tooltip from '$lib/components/ui/tooltip';
 	import NetworkTooltip from './network-tooltip.svelte';
 	import { NETWORK_STATUS_CONTEXT, type NetworkStatusController } from '$lib/network/status.svelte';
-	import { captureElementRect, createCornerAnchorRect } from '$lib/overlay/card-morph';
+	import {
+		captureElementRect,
+		createCornerAnchorRect,
+		prefersReducedMotion,
+		type MorphRect
+	} from '$lib/overlay/card-morph';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
@@ -65,10 +75,12 @@
 	let reportOpen = $state(false);
 	let accountMenuOpen = $state(false);
 	let morphingToOverlay = $state(false);
+	let morphingFromOverlay = $state(false);
 	let menuCloseAction: 'dismiss' | 'handoff' | 'external-focus' = 'dismiss';
 	let externalFocusTarget: HTMLElement | null = null;
 	let pendingReturnFocusItem: AppOverlayPanel | null = null;
 	let openedSheetForBackReturn = false;
+	let awaitingMenuPlacement = $state(false);
 	let triggerEl = $state<HTMLButtonElement | null>(null);
 	let menuContentEl = $state<HTMLElement | null>(null);
 	const network = getContext<NetworkStatusController | undefined>(NETWORK_STATUS_CONTEXT);
@@ -93,32 +105,69 @@
 		});
 	}
 
+	function resolveMenuReturnRect(): MorphRect | null {
+		if (sidebar.isMobile) return null;
+		const triggerRect = captureElementRect(triggerEl);
+		if (!triggerRect || !lastAccountMenuSize) return null;
+		const left = triggerRect.left + triggerRect.width + sidebarSideOffset;
+		const bottom = triggerRect.top + triggerRect.height;
+		return {
+			left,
+			top: Math.max(0, bottom - lastAccountMenuSize.height),
+			width: lastAccountMenuSize.width,
+			height: lastAccountMenuSize.height
+		};
+	}
+
 	function dismissAccountMenu(options: { restoreFocus?: boolean } = {}) {
 		menuCloseAction = options.restoreFocus === false ? 'handoff' : 'dismiss';
+		awaitingMenuPlacement = false;
+		morphingFromOverlay = false;
 		accountMenuOpen = false;
-		if (openedSheetForBackReturn && sidebar.isMobile) {
+		if ((openedSheetForBackReturn || mobileSheetOpenedByReturn) && sidebar.isMobile) {
 			openedSheetForBackReturn = false;
+			mobileSheetOpenedByReturn = false;
 			sidebar.setOpenMobile(false);
 		}
 	}
 
-	function registerAccountMenuEntry() {
-		if (!contentOverlay) return;
-		const overlay = contentOverlay;
-		overlay.openExternal({
+	function buildAccountMenuEntry() {
+		const overlay = contentOverlay!;
+		return {
 			id: 'account-menu',
 			backLabel: 'Back to account menu',
-			reopen: ({ focusTarget }) => {
-				const shouldOpenSheet = sidebar.isMobile && !sidebar.openMobile;
+			resolveReturnRect: resolveMenuReturnRect,
+			prepareReturn: ({ focusTarget }: { focusTarget: string | null }) => {
+				if (!sidebar.isMobile) return false;
+				const shouldOpenSheet = !sidebar.openMobile;
 				if (shouldOpenSheet) {
+					mobileSheetOpenedByReturn = true;
 					sidebar.setOpenMobile(true);
 				}
 				overlay.requestExternalRestore('account-menu', focusTarget, {
-					openedMobileSheet: shouldOpenSheet
+					openedMobileSheet: shouldOpenSheet,
+					handoff: 'immediate'
+				});
+				return true;
+			},
+			reopen: ({ focusTarget }: { focusTarget: string | null }) => {
+				const shouldOpenSheet = sidebar.isMobile && !sidebar.openMobile;
+				if (shouldOpenSheet) {
+					mobileSheetOpenedByReturn = true;
+					sidebar.setOpenMobile(true);
+				}
+				overlay.requestExternalRestore('account-menu', focusTarget, {
+					openedMobileSheet: shouldOpenSheet,
+					handoff: !sidebar.isMobile && !prefersReducedMotion() ? 'morph' : 'immediate'
 				});
 			},
-			dismiss: (options) => dismissAccountMenu(options)
-		});
+			dismiss: (options?: { restoreFocus?: boolean }) => dismissAccountMenu(options)
+		};
+	}
+
+	function registerAccountMenuEntry() {
+		if (!contentOverlay) return;
+		contentOverlay.openExternal(buildAccountMenuEntry());
 	}
 
 	$effect(() => {
@@ -128,32 +177,103 @@
 			const consumed = contentOverlay?.consumeExternalRestore('account-menu');
 			if (!consumed) return;
 			openedSheetForBackReturn = consumed.openedMobileSheet;
+			mobileSheetOpenedByReturn = consumed.openedMobileSheet;
 			pendingReturnFocusItem =
 				consumed.focusTarget === 'settings' || consumed.focusTarget === 'notifications'
 					? consumed.focusTarget
 					: null;
 			morphingToOverlay = false;
+			morphingFromOverlay = consumed.handoff === 'morph';
 			menuCloseAction = 'dismiss';
 			externalFocusTarget = null;
+			const top = contentOverlay?.trail.at(-1);
+			if (!top || top.kind !== 'external' || top.id !== 'account-menu') {
+				morphingFromOverlay = false;
+				awaitingMenuPlacement = false;
+				contentOverlay?.completeExternalRestore('account-menu');
+				return;
+			}
+			contentOverlay?.updateExternal('account-menu', buildAccountMenuEntry());
+			if (!sidebar.isMobile) {
+				awaitingMenuPlacement = true;
+				accountMenuOpen = true;
+				return;
+			}
 			void (async () => {
 				await tick();
-				if (sidebar.isMobile) {
-					await new Promise<void>((resolveFrame) => requestAnimationFrame(() => resolveFrame()));
+				await new Promise<void>((resolveFrame) => requestAnimationFrame(() => resolveFrame()));
+				const currentTop = contentOverlay?.trail.at(-1);
+				if (!currentTop || currentTop.kind !== 'external' || currentTop.id !== 'account-menu') {
+					morphingFromOverlay = false;
+					awaitingMenuPlacement = false;
+					contentOverlay?.completeExternalRestore('account-menu');
+					return;
 				}
-				const top = contentOverlay?.trail.at(-1);
-				if (!top || top.kind !== 'external' || top.id !== 'account-menu') return;
-				registerAccountMenuEntry();
+				awaitingMenuPlacement = true;
 				accountMenuOpen = true;
 			})();
 		});
 	});
 
+	function isMenuContentPositioned(el: HTMLElement | null): boolean {
+		if (!el || !el.isConnected) return false;
+		const rect = el.getBoundingClientRect();
+		return (
+			rect.width > 0 &&
+			rect.height > 0 &&
+			rect.top >= -2 &&
+			rect.bottom <= window.innerHeight + 2 &&
+			rect.left >= -2
+		);
+	}
+
+	$effect(() => {
+		if (!awaitingMenuPlacement || !accountMenuOpen || !menuContentEl) return;
+		const el = menuContentEl;
+		const completeIfReady = (): boolean => {
+			if (!awaitingMenuPlacement || !isMenuContentPositioned(el)) return false;
+			awaitingMenuPlacement = false;
+			contentOverlay?.completeExternalRestore('account-menu');
+			return true;
+		};
+		if (completeIfReady()) return;
+
+		const wrapper =
+			el.closest<HTMLElement>('[data-bits-floating-content-wrapper]') ?? el.parentElement;
+		const observer =
+			wrapper && typeof MutationObserver !== 'undefined'
+				? new MutationObserver(() => {
+						if (completeIfReady()) {
+							observer?.disconnect();
+						}
+					})
+				: null;
+		if (wrapper && observer) {
+			observer.observe(wrapper, { attributes: true, attributeFilter: ['style'] });
+		}
+		const rafId = requestAnimationFrame(() => {
+			if (completeIfReady()) {
+				observer?.disconnect();
+			}
+		});
+		return () => {
+			observer?.disconnect();
+			cancelAnimationFrame(rafId);
+		};
+	});
+
 	function openOverlayPanel(panel: AppOverlayPanel) {
 		if (!contentOverlay) return;
 		const sourceRect = captureElementRect(menuContentEl);
+		if (sourceRect) {
+			lastAccountMenuSize = { width: sourceRect.width, height: sourceRect.height };
+		}
 		menuCloseAction = 'handoff';
 		morphingToOverlay = true;
+		morphingFromOverlay = false;
+		awaitingMenuPlacement = false;
 		openedSheetForBackReturn = false;
+		mobileSheetOpenedByReturn = false;
 		accountMenuOpen = false;
 		if (sidebar.isMobile) {
 			sidebar.setOpenMobile(false);
@@ -170,7 +290,10 @@
 
 	function openReport() {
 		menuCloseAction = 'handoff';
+		morphingFromOverlay = false;
+		awaitingMenuPlacement = false;
 		openedSheetForBackReturn = false;
+		mobileSheetOpenedByReturn = false;
 		contentOverlay?.dismissExternal('account-menu');
 		accountMenuOpen = false;
 		if (sidebar.isMobile) {
@@ -181,7 +304,10 @@
 
 	function handleLogout() {
 		menuCloseAction = 'handoff';
+		morphingFromOverlay = false;
+		awaitingMenuPlacement = false;
 		openedSheetForBackReturn = false;
+		mobileSheetOpenedByReturn = false;
 		contentOverlay?.dismissExternal('account-menu');
 		onlogout();
 	}
@@ -229,12 +355,18 @@
 					onOpenChange={(open) => {
 						if (open) {
 							morphingToOverlay = false;
+							morphingFromOverlay = false;
+							awaitingMenuPlacement = false;
 							menuCloseAction = 'dismiss';
 							externalFocusTarget = null;
 							openedSheetForBackReturn = false;
+							mobileSheetOpenedByReturn = false;
 							registerAccountMenuEntry();
 						} else {
 							openedSheetForBackReturn = false;
+							mobileSheetOpenedByReturn = false;
+							awaitingMenuPlacement = false;
+							morphingFromOverlay = false;
 							if (menuCloseAction !== 'handoff') {
 								contentOverlay?.dismissExternal('account-menu');
 							}
@@ -303,6 +435,7 @@
 						animate={false}
 						data-account-menu-content
 						data-morphing-to-overlay={morphingToOverlay ? 'true' : undefined}
+						data-morphing-from-overlay={morphingFromOverlay ? 'true' : undefined}
 						class="morph-popover border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl data-[morphing-to-overlay=true]:pointer-events-none! data-[morphing-to-overlay=true]:border-transparent data-[morphing-to-overlay=true]:bg-transparent data-[morphing-to-overlay=true]:shadow-none"
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"

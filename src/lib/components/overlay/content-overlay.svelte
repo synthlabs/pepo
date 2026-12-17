@@ -173,18 +173,26 @@
 					return;
 				}
 				const fromRect = captureElementRect(cardEl);
-				const targetRect = controller.resolveCloseTargetRect
-					? controller.resolveCloseTargetRect()
-					: captureElementRect(controller.closeTargetEl);
+				const returnTargetRect =
+					controller.returningToExternal !== null ? controller.resolveReturnTargetRect() : null;
+				const targetRect =
+					returnTargetRect ??
+					(controller.resolveCloseTargetRect
+						? controller.resolveCloseTargetRect()
+						: captureElementRect(controller.closeTargetEl));
+				const isHandoff = Boolean(returnTargetRect);
 				activeMorph = runCardCollapseMorph({
 					cardEl,
 					innerEl,
 					scrimEl: scrim === 'dimmed' ? scrimEl : null,
 					fromRect,
 					targetRect,
+					handoff: isHandoff,
 					onComplete: () => {
 						if (token !== transitionToken) return;
-						activeMorph = null;
+						if (!isHandoff) {
+							activeMorph = null;
+						}
 						controller.finishClose();
 					}
 				});
@@ -244,7 +252,8 @@
 		data-content-overlay-backdrop
 		class={[
 			'absolute inset-0 z-30 flex p-2 sm:p-3',
-			size === 'compact' && 'items-end justify-start'
+			size === 'compact' && 'items-end justify-start',
+			controller.phase === 'closing' && 'pointer-events-none'
 		]}
 	>
 		<div

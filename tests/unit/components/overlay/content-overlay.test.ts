@@ -73,6 +73,7 @@ import {
 } from '$lib/overlay/card-morph';
 import {
 	ContentOverlayController,
+	EXTERNAL_RESTORE_READY_TIMEOUT_MS,
 	type AppOverlayPanel
 } from '$lib/overlay/content-overlay.svelte';
 
@@ -301,6 +302,126 @@ describe('ContentOverlayController', () => {
 		expect(reopenMenu).not.toHaveBeenCalled();
 		expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
 	});
+
+	it('defers clearing panel state until external restore completes, handles prepareReturn overlap, updateExternal, and rapid Back abort', () => {
+		vi.useFakeTimers();
+		try {
+			const chatInput = document.createElement('input');
+			document.body.append(chatInput);
+			const chatFocusSpy = vi.spyOn(chatInput, 'focus');
+
+			const controller = new ContentOverlayController<'settings' | 'notifications'>();
+			const returnRect: MorphRect = { left: 266, top: 440, width: 272, height: 320 };
+			const dismissMenu = vi.fn();
+			const updatedDismiss = vi.fn();
+
+			// 1) Desktop handoff: finishClose triggers reopen -> requestExternalRestore -> stays mounted until completeExternalRestore.
+			controller.openExternal({
+				id: 'account-menu',
+				backLabel: 'Back to account menu',
+				resolveReturnRect: () => returnRect,
+				reopen: ({ focusTarget }) => {
+					controller.requestExternalRestore('account-menu', focusTarget, { handoff: 'morph' });
+				},
+				dismiss: dismissMenu
+			});
+			controller.open('settings', {
+				preserveTrail: true,
+				predecessorFocusTarget: 'settings',
+				resolveReturnFocusEl: () => chatInput
+			});
+			controller.markOpen();
+
+			expect(controller.stepBack()).toBe(true);
+			expect(controller.phase).toBe('closing');
+			expect(controller.returningToExternal?.id).toBe('account-menu');
+			expect(controller.resolveReturnTargetRect()).toEqual(returnRect);
+
+			controller.finishClose();
+			expect(controller.phase).toBe('closing');
+			expect(controller.visible).toBe(true);
+			const consumed = controller.consumeExternalRestore('account-menu');
+			expect(consumed).toEqual(
+				expect.objectContaining({
+					id: 'account-menu',
+					focusTarget: 'settings',
+					handoff: 'morph'
+				})
+			);
+
+			// updateExternal updates callbacks without tearing down the mounted panel mid-handoff.
+			controller.updateExternal('account-menu', { dismiss: updatedDismiss });
+			expect(controller.visible).toBe(true);
+
+			controller.completeExternalRestore('account-menu');
+			expect(controller.phase).toBe('closed');
+			expect(controller.visible).toBe(false);
+			expect(chatFocusSpy).not.toHaveBeenCalled();
+
+			// 2) Safety timeout clears panel state if completeExternalRestore never arrives.
+			controller.open('notifications', {
+				preserveTrail: true,
+				predecessorFocusTarget: 'notifications',
+				resolveReturnFocusEl: () => chatInput
+			});
+			controller.markOpen();
+			controller.stepBack();
+			controller.finishClose();
+			expect(controller.visible).toBe(true);
+			vi.advanceTimersByTime(EXTERNAL_RESTORE_READY_TIMEOUT_MS);
+			expect(controller.phase).toBe('closed');
+			expect(controller.visible).toBe(false);
+
+			// 3) Mobile prepareReturn overlap: completeExternalRestore before finishClose waits for finishClose,
+			//    and rapid Back mid-handoff dismisses the prepared external surface without stealing chat focus.
+			const reopenSpy = vi.fn();
+			const mobileDismiss = vi.fn();
+			controller.openExternal({
+				id: 'account-menu',
+				backLabel: 'Back to account menu',
+				prepareReturn: ({ focusTarget }) => {
+					controller.requestExternalRestore('account-menu', focusTarget, {
+						openedMobileSheet: true,
+						handoff: 'immediate'
+					});
+					return true;
+				},
+				reopen: reopenSpy,
+				dismiss: mobileDismiss
+			});
+			controller.open('settings', {
+				preserveTrail: true,
+				predecessorFocusTarget: 'settings',
+				resolveReturnFocusEl: () => chatInput
+			});
+			controller.markOpen();
+
+			expect(controller.stepBack()).toBe(true);
+			expect(controller.pendingExternalRestore?.openedMobileSheet).toBe(true);
+			controller.completeExternalRestore('account-menu');
+			expect(controller.phase).toBe('closing');
+			controller.finishClose();
+			expect(reopenSpy).not.toHaveBeenCalled();
+			expect(controller.phase).toBe('closed');
+
+			// Rapid Back during prepared overlap dismisses the external surface and restores chat focus.
+			chatFocusSpy.mockClear();
+			mobileDismiss.mockClear();
+			controller.open('settings', {
+				preserveTrail: true,
+				predecessorFocusTarget: 'settings',
+				resolveReturnFocusEl: () => chatInput
+			});
+			controller.markOpen();
+			expect(controller.stepBack()).toBe(true);
+			expect(controller.stepBack()).toBe(false);
+			expect(mobileDismiss).toHaveBeenCalledWith({ restoreFocus: false });
+			expect(controller.phase).toBe('closed');
+			expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe('card-morph helpers', () => {
@@ -421,6 +542,66 @@ describe('card-morph helpers', () => {
 		expect(cardEl.style.position).toBe('');
 		expect(innerEl.style.width).toBe('');
 		expect(onCollapseDone).not.toHaveBeenCalled();
+	});
+
+	it('keeps card opaque and geometry-locked until cancel during handoff collapse morphs', async () => {
+		const cardEl = document.createElement('div');
+		const innerEl = document.createElement('div');
+		const scrimEl = document.createElement('div');
+		document.body.append(scrimEl, cardEl);
+		cardEl.append(innerEl);
+
+		const resolvers: (() => void)[] = [];
+		const cardKeyframes: Keyframe[][] = [];
+		const makeAnimate = (capture?: Keyframe[][]) =>
+			vi.fn((keyframes?: Keyframe[] | PropertyIndexedKeyframes | null) => {
+				if (capture && Array.isArray(keyframes)) {
+					capture.push(keyframes);
+				}
+				let resolve!: () => void;
+				const finished = new Promise<void>((r) => (resolve = r));
+				resolvers.push(resolve);
+				return {
+					finished,
+					cancel() {
+						resolve();
+					}
+				} as unknown as Animation;
+			});
+
+		cardEl.animate = makeAnimate(cardKeyframes);
+		innerEl.animate = makeAnimate();
+		scrimEl.animate = makeAnimate();
+
+		const onDone = vi.fn();
+		const handle = runCardCollapseMorph({
+			cardEl,
+			innerEl,
+			scrimEl,
+			fromRect: { left: 268, top: 12, width: 920, height: 776 },
+			targetRect: { left: 266, top: 440, width: 272, height: 320 },
+			handoff: true,
+			onComplete: onDone
+		});
+
+		expect(cardKeyframes).toHaveLength(1);
+		expect(cardKeyframes[0]).toEqual([
+			{ left: '268px', top: '12px', width: '920px', height: '776px', opacity: 1 },
+			{ left: '266px', top: '440px', width: '272px', height: '320px', opacity: 1 }
+		]);
+
+		for (const resolve of resolvers.splice(0)) resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(onDone).toHaveBeenCalledOnce();
+		// Geometry lock remains active after completion until the overlay unmounts/cancels.
+		expect(cardEl.style.position).toBe('fixed');
+		expect(innerEl.style.width).toBe('920px');
+
+		handle.cancel();
+		expect(cardEl.style.position).toBe('');
+		expect(innerEl.style.width).toBe('');
 	});
 
 	it('honors the in-app Reduce motion preference over OS prefers-reduced-motion', () => {
