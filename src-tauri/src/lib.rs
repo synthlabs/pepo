@@ -76,7 +76,6 @@ fn main_window_builder<'a, R: tauri::Runtime, M: Manager<R>>(
 }
 
 #[tauri::command]
-#[specta::specta]
 fn update_state(
     state: tauri_svelte_synced_store::StateUpdate,
     app_handle: AppHandle,
@@ -181,9 +180,9 @@ pub fn export_bindings(
     builder: &tauri_specta::Builder<tauri::Wry>,
     path: impl AsRef<std::path::Path>,
 ) {
-    struct RequiredContainerDefaults(Typescript);
+    struct RequiredIpcFields(Typescript);
 
-    impl tauri_specta::LanguageExt for RequiredContainerDefaults {
+    impl tauri_specta::LanguageExt for RequiredIpcFields {
         type Error = <Typescript as tauri_specta::LanguageExt>::Error;
 
         fn export(
@@ -194,11 +193,14 @@ pub fn export_bindings(
             let mut cfg = cfg.clone();
             // Container-level #[serde(default)] supports reading partial disk stores;
             // serialized IPC payloads always include every field.
-            cfg.types.iter_mut(|ndt| {
+            cfg.types.for_each_named_mut(|ndt| {
                 if let Some(specta::datatype::DataType::Struct(strct)) = ndt.ty.as_mut() {
-                    strct
-                        .attributes
-                        .remove(specta::markers::SERDE_CONTAINER_DEFAULT);
+                    strct.attributes.remove("serde:container:default");
+                    if let specta::datatype::Fields::Named(fields) = &mut strct.fields {
+                        for (_, field) in &mut fields.fields {
+                            field.attributes.remove("specta:nullable");
+                        }
+                    }
                 }
             });
             self.0.export(&cfg, path)
@@ -212,7 +214,7 @@ pub fn export_bindings(
 
     builder
         .export(
-            RequiredContainerDefaults(Typescript::default().header("/* eslint-disable */")),
+            RequiredIpcFields(Typescript::default().header("/* eslint-disable */")),
             path,
         )
         .expect("Failed to export typescript bindings");
@@ -296,7 +298,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 }
 
 #[tauri::command]
-#[specta::specta]
 fn mark_session_notifications_read(
     up_to_sequence: u64,
     runtime: State<'_, ChatRuntime>,
@@ -306,14 +307,12 @@ fn mark_session_notifications_read(
 }
 
 #[tauri::command]
-#[specta::specta]
 fn clear_session_notifications(runtime: State<'_, ChatRuntime>) -> Result<(), String> {
     runtime.clear_session_notifications();
     Ok(())
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn resolve_go_live_channel(
     provider: String,
     login: String,
@@ -326,7 +325,6 @@ async fn resolve_go_live_channel(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn send_chat_message(
     provider: String,
     broadcaster_id: String,
@@ -346,7 +344,6 @@ async fn send_chat_message(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn search_emotes(
     query: String,
     broadcaster_id: String,
@@ -365,7 +362,6 @@ async fn search_emotes(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn reset_emote_usage(
     state_syncer: State<'_, StateSyncer>,
     usage_tracker: State<'_, EmoteUsageTracker>,
@@ -415,7 +411,6 @@ fn reset_pending_auth_state(state_syncer: &StateSyncer) -> bool {
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn cancel_login(
     state_syncer: State<'_, StateSyncer>,
     token_manager: State<'_, TokenManager>,
@@ -431,7 +426,6 @@ async fn cancel_login(
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn login(
     app_handle: AppHandle,
     state_syncer: State<'_, StateSyncer>,
@@ -837,7 +831,6 @@ fn strip_force_update_flag(args: &mut Vec<std::ffi::OsString>) {
 }
 
 #[tauri::command]
-#[specta::specta]
 fn relaunch_after_update(app: AppHandle) {
     let mut env = app.env();
     strip_force_update_flag(&mut env.args_os);
@@ -846,7 +839,6 @@ fn relaunch_after_update(app: AppHandle) {
 }
 
 #[tauri::command]
-#[specta::specta]
 async fn logout(app_handle: AppHandle) -> Result<(), String> {
     info!("logout");
     clear_auth_async(&app_handle).await;
@@ -952,7 +944,7 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
             app.handle().plugin(updater_builder.build()).unwrap();
 
             // This is also required if you want to use events
-            public_handlers.mount_events(app);
+            public_handlers.mount_events(app)?;
             internal::setup(app)?;
 
             let state_syncer = app.state::<StateSyncer>().inner().clone();
@@ -1103,6 +1095,11 @@ mod tests {
         assert!(generated.contains("\"reset_emote_usage\""));
         assert!(generated.contains("EmoteSearchSortOrder"));
         assert!(generated.contains("LoginOutcome"));
+        assert!(generated.contains("token: UserToken | null"));
+        assert!(generated.contains("chat: ChatSettings"));
+        assert!(generated.contains("subscriberId?: string | null"));
+        assert!(generated.contains("canonical?: JsonValue | null"));
+        assert!(generated.contains("typedError<LoginOutcome, string>"));
         assert!(generated.contains("ChannelCacheLoadState"));
         assert!(generated.contains("UserState"));
         assert!(generated.contains("ProviderUserDirectoryState"));

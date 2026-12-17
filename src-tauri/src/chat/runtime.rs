@@ -402,7 +402,6 @@ pub(crate) struct ProviderEngineStatus {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn get_chat_feed_context(
     window: tauri::WebviewWindow,
     app: AppHandle,
@@ -414,7 +413,6 @@ pub fn get_chat_feed_context(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn format_chat_timestamps(
     locale: String,
     style: TimestampStyle,
@@ -430,7 +428,6 @@ pub async fn format_chat_timestamps(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn post_system_message(
     provider: String,
     room: ChatRoomInfo,
@@ -468,7 +465,6 @@ pub(super) async fn prepare_feed(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn subscribe_chat(
     room: ChatRoomRef,
     request: ChatFeedRequest,
@@ -516,7 +512,6 @@ pub async fn subscribe_chat(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn subscribe_user_history(
     scope: ChatUserHistoryScope,
     mut target: super::store::UserHistoryTarget,
@@ -596,7 +591,6 @@ pub async fn subscribe_user_history(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn acknowledge_chat(
     request: ChatFeedRequest,
     cursor: u64,
@@ -608,7 +602,6 @@ pub fn acknowledge_chat(
     }
 }
 #[tauri::command]
-#[specta::specta]
 pub fn unsubscribe_chat(request: ChatFeedRequest, window: tauri::WebviewWindow, app: AppHandle) {
     if let Ok(engine) = app.state::<ChatRuntime>().current() {
         engine.detach(window.label(), &request);
@@ -616,7 +609,6 @@ pub fn unsubscribe_chat(request: ChatFeedRequest, window: tauri::WebviewWindow, 
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn set_live_chat_visibility(
     room: Option<ChatRoomRef>,
     window: tauri::WebviewWindow,
@@ -655,7 +647,6 @@ pub fn set_live_chat_visibility(
     Ok(())
 }
 #[tauri::command]
-#[specta::specta]
 pub fn get_chat_engine_status(provider: String, app: AppHandle) -> Result<EngineStatus, String> {
     let (engine, provider) = app.state::<ChatRuntime>().provider(&provider)?;
     let state = engine.state.lock().unwrap();
@@ -670,7 +661,6 @@ const DEFAULT_MENTION_RESULT_LIMIT: usize = 10;
 const MAX_MENTION_RESULT_LIMIT: usize = 50;
 
 #[tauri::command]
-#[specta::specta]
 pub fn search_mention_users(
     provider: String,
     channel_id: String,

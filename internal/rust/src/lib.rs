@@ -18,7 +18,6 @@ mod runtime {
     use tauri_specta::collect_commands;
 
     #[tauri::command]
-    #[specta::specta]
     fn internal_build_info(build_info: State<'_, InternalBuildInfo>) -> InternalBuildInfo {
         build_info.inner().clone()
     }

@@ -943,7 +943,6 @@ fn place_card(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn open_user_card(
     app: AppHandle,
     window: WebviewWindow,
@@ -1163,7 +1162,6 @@ pub async fn open_user_card(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn get_user_card_state(
     app: AppHandle,
     window: WebviewWindow,
@@ -1180,7 +1178,6 @@ pub fn get_user_card_state(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn ready_user_card(
     app: AppHandle,
     window: WebviewWindow,
@@ -1233,7 +1230,6 @@ pub async fn ready_user_card(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn resize_user_card(
     app: AppHandle,
     window: WebviewWindow,
@@ -1266,7 +1262,6 @@ pub async fn resize_user_card(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn set_user_card_pinned(
     app: AppHandle,
     window: WebviewWindow,
@@ -1286,7 +1281,6 @@ pub fn set_user_card_pinned(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn refresh_user_card(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     get_user_card_state(app.clone(), window.clone())?
         .ok_or_else(|| "This user card has closed.".to_string())?;

@@ -677,6 +677,8 @@ mod tests {
             "twitch.tv/maya",
             "hi@maya.com",
             "maya@example.com",
+            "see https://example.org/path?user=maya#more",
+            "contact maya+chat@example.org!",
         ] {
             assert!(!contains_mention(text, "maya", &[], &settings), "{text}");
         }

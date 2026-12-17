@@ -12,16 +12,16 @@ features = ["derive"]
 version = "1"
 
 [dependencies.specta]
-features = ["derive", "function"]
+features = ["derive"]
 optional = true
-version = "=2.0.0-rc.28"
+version = "=2.0.0-rc.29"
 
 [dependencies.tauri]
 features = []
 optional = true
-version = "2"
+version = "2.13"
 
 [dependencies.tauri-specta]
 features = ["derive", "typescript"]
 optional = true
-version = "=2.0.0-rc.29"
+version = "=2.0.0-rc.30"

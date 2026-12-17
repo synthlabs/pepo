@@ -473,7 +473,6 @@ impl Drop for RequestGuard {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub async fn begin_background_request(
     app: AppHandle,
     window: tauri::Window,
@@ -488,7 +487,6 @@ pub async fn begin_background_request(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn end_background_request(app: AppHandle, window: tauri::Window, id: String) {
     let runtime = app.state::<NetworkRuntime>();
     let mut state = runtime.state.lock().unwrap();
@@ -522,13 +520,11 @@ fn select_job(state: &State, busy: &HashSet<String>, now: Instant) -> Option<Str
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn get_network_status(app: AppHandle) -> NetworkHealthSnapshot {
     app.state::<NetworkRuntime>().snapshot()
 }
 
 #[tauri::command]
-#[specta::specta]
 pub fn retry_network_operation(app: AppHandle, id: String) {
     app.state::<NetworkRuntime>().retry(&id);
 }

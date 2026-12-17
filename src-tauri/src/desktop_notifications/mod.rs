@@ -323,7 +323,6 @@ fn focus_main_window(app: &AppHandle) {
 }
 
 #[tauri::command]
-#[specta::specta]
 pub(crate) fn take_pending_notification_channel(
     state: State<'_, DesktopNotifications>,
 ) -> Option<NotificationChannelTarget> {
@@ -331,7 +330,6 @@ pub(crate) fn take_pending_notification_channel(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub(crate) async fn desktop_notification_permission(
     app: AppHandle,
     state: State<'_, DesktopNotifications>,
@@ -372,7 +370,6 @@ pub(crate) async fn desktop_notification_permission(
 }
 
 #[tauri::command]
-#[specta::specta]
 pub(crate) async fn open_desktop_notification_settings(_app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return macos::open_settings(&_app).await;
