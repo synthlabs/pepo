@@ -271,3 +271,169 @@
 		animation: morph-popover-handoff 80ms ease-out forwards;
 	}
 }
+
+@keyframes pepo-toast-enter-bottom {
+	from {
+		translate: 0 12px;
+		scale: 0.94;
+	}
+	to {
+		translate: 0 0;
+		scale: 1;
+	}
+}
+
+@keyframes pepo-toast-enter-top {
+	from {
+		translate: 0 -12px;
+		scale: 0.94;
+	}
+	to {
+		translate: 0 0;
+		scale: 1;
+	}
+}
+
+@keyframes pepo-toast-exit-bottom {
+	from {
+		translate: 0 0;
+		scale: 1;
+	}
+	to {
+		translate: 0 8px;
+		scale: 0.96;
+	}
+}
+
+@keyframes pepo-toast-exit-top {
+	from {
+		translate: 0 0;
+		scale: 1;
+	}
+	to {
+		translate: 0 -8px;
+		scale: 0.96;
+	}
+}
+
+@keyframes pepo-toast-fade-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+@keyframes pepo-toast-fade-out {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
+}
+
+/* Unlayered to override svelte-sonner's unlayered global stylesheet. */
+[data-sonner-toaster].toaster [data-sonner-toast] {
+	transform-origin: bottom right;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-y-position='bottom'][data-x-position='left'] {
+	transform-origin: bottom left;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-y-position='bottom'][data-x-position='center'] {
+	transform-origin: bottom center;
+}
+
+[data-sonner-toaster].toaster [data-sonner-toast][data-y-position='top'][data-x-position='right'] {
+	transform-origin: top right;
+}
+
+[data-sonner-toaster].toaster [data-sonner-toast][data-y-position='top'][data-x-position='left'] {
+	transform-origin: top left;
+}
+
+[data-sonner-toaster].toaster [data-sonner-toast][data-y-position='top'][data-x-position='center'] {
+	transform-origin: top center;
+}
+
+/* Keep pre-mount geometry neutral so svelte-sonner measures unscaled height onMount. */
+[data-sonner-toaster].toaster [data-sonner-toast][data-mounted='false'] {
+	--y: translateY(0);
+	transition: none;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast]:not([data-mounted='false']):not([data-swiping='true']):not(
+		[data-removed='true']
+	) {
+	transition:
+		transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+		height 260ms cubic-bezier(0.16, 1, 0.3, 1),
+		box-shadow 200ms ease;
+}
+
+[data-sonner-toaster].toaster [data-sonner-toast] > * {
+	transition: opacity 200ms ease;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-mounted='true'][data-removed='false'][data-visible='true'][data-y-position='bottom'] {
+	animation:
+		pepo-toast-enter-bottom 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards,
+		pepo-toast-fade-in 200ms ease backwards;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-mounted='true'][data-removed='false'][data-visible='true'][data-y-position='top'] {
+	animation:
+		pepo-toast-enter-top 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards,
+		pepo-toast-fade-in 200ms ease backwards;
+}
+
+[data-sonner-toaster].toaster [data-sonner-toast][data-removed='true'][data-swipe-out='false'] {
+	opacity: 0;
+	pointer-events: none;
+	transition: none;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-removed='true'][data-front='true'][data-swipe-out='false'] {
+	--y: translateY(0);
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-removed='true'][data-front='false'][data-swipe-out='false'][data-expanded='true'] {
+	--y: translateY(calc(var(--lift) * var(--offset)));
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-removed='true'][data-front='false'][data-swipe-out='false'][data-expanded='false'] {
+	--y: translateY(calc(var(--lift-amount) * var(--toasts-before))) scale(calc(-1 * var(--scale)));
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-removed='true'][data-swipe-out='false'][data-y-position='bottom'] {
+	animation:
+		pepo-toast-exit-bottom 180ms cubic-bezier(0.4, 0, 1, 1) forwards,
+		pepo-toast-fade-out 150ms ease forwards;
+}
+
+[data-sonner-toaster].toaster
+	[data-sonner-toast][data-removed='true'][data-swipe-out='false'][data-y-position='top'] {
+	animation:
+		pepo-toast-exit-top 180ms cubic-bezier(0.4, 0, 1, 1) forwards,
+		pepo-toast-fade-out 150ms ease forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-reduce-motion='false']) [data-sonner-toaster].toaster [data-sonner-toast],
+	:root:not([data-reduce-motion='false']) [data-sonner-toaster].toaster [data-sonner-toast] > * {
+		animation: none !important;
+		transition: none !important;
+	}
+}

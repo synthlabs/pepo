@@ -167,15 +167,26 @@ test('update toast respects prefers-reduced-motion while keeping beats and count
 	);
 	await waitFor(`!!document.querySelector('[data-update-toast]')`);
 
-	const durations = await evaluate<{ notesSlot: string; iconLayer: string }>(`(() => {
+	const durations = await evaluate<{
+		notesSlot: string;
+		iconLayer: string;
+		toastAnimation: string;
+		toastTransition: string;
+	}>(`(() => {
 		const toast = document.querySelector('[data-update-toast]');
+		const li = toast.closest('[data-sonner-toast]');
+		const liStyle = getComputedStyle(li);
 		return {
 			notesSlot: getComputedStyle(toast.querySelector('[data-update-slot="notes"]')).transitionDuration,
-			iconLayer: getComputedStyle(toast.querySelector('.icon-morph-layer')).transitionDuration
+			iconLayer: getComputedStyle(toast.querySelector('.icon-morph-layer')).transitionDuration,
+			toastAnimation: liStyle.animationName,
+			toastTransition: liStyle.transitionDuration
 		};
 	})()`);
 	assert.equal(durations.notesSlot, '0s');
 	assert.equal(durations.iconLayer, '0s');
+	assert.equal(durations.toastAnimation, 'none');
+	assert.equal(durations.toastTransition, '0s');
 
 	await page.locator('[data-update-action]').click();
 	await waitFor(
@@ -378,4 +389,139 @@ test('startup check shows no prompt when current and skips non-main windows', as
 		await evaluate<number>(`document.querySelectorAll('[data-update-toast]').length`),
 		0
 	);
+});
+
+test('update toast uses Pepo entrance and exit animations within Sonner unmount window', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor, waitForAnimations } = app;
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast', { waitUntil: 'domcontentloaded' });
+	await waitFor('window.updateNative?.ready === true');
+	await evaluate(`window.updateNative.triggerCheck()`);
+	await waitFor(`!!document.querySelector('[data-sonner-toast][data-mounted="true"]')`);
+
+	const enter = await evaluate<{
+		animationName: string;
+		animationDuration: string;
+		animationTimingFunction: string;
+		initialHeight: number;
+		offsetHeight: number;
+	}>(`(() => {
+		const li = document.querySelector('[data-sonner-toast]');
+		const style = getComputedStyle(li);
+		return {
+			animationName: style.animationName,
+			animationDuration: style.animationDuration,
+			animationTimingFunction: style.animationTimingFunction,
+			initialHeight: Math.round(parseFloat(li.style.getPropertyValue('--initial-height'))),
+			offsetHeight: Math.round(li.offsetHeight)
+		};
+	})()`);
+	assert.equal(enter.animationName, 'pepo-toast-enter-bottom, pepo-toast-fade-in');
+	assert.equal(enter.animationDuration, '0.3s, 0.2s');
+	assert.equal(enter.animationTimingFunction, 'cubic-bezier(0.16, 1, 0.3, 1), ease');
+	assert.ok(
+		Math.abs(enter.initialHeight - enter.offsetHeight) <= 1,
+		`Expected unscaled --initial-height (${enter.initialHeight}px) to match offsetHeight (${enter.offsetHeight}px)`
+	);
+
+	await waitForAnimations('[data-sonner-toast], [data-update-toast], [data-update-toast] *');
+	const settled = await evaluate<{ opacity: string; translate: string; scale: string }>(`(() => {
+		const style = getComputedStyle(document.querySelector('[data-sonner-toast]'));
+		return { opacity: style.opacity, translate: style.translate, scale: style.scale };
+	})()`);
+	assert.equal(settled.opacity, '1');
+	assert.equal(settled.translate, 'none');
+	assert.equal(settled.scale, 'none');
+
+	await evaluate(`(() => {
+		const li = document.querySelector('[data-sonner-toast]');
+		window.__capturedToastExit = null;
+		const observer = new MutationObserver(() => {
+			if (li.getAttribute('data-removed') === 'true') {
+				const style = getComputedStyle(li);
+				window.__capturedToastExit = {
+					animationName: style.animationName,
+					animationDuration: style.animationDuration,
+					animationTimingFunction: style.animationTimingFunction,
+					pointerEvents: style.pointerEvents,
+					transitionProperty: style.transitionProperty
+				};
+				observer.disconnect();
+			}
+		});
+		observer.observe(li, { attributes: true, attributeFilter: ['data-removed'] });
+	})()`);
+
+	await page.locator('[data-update-dismiss]').click();
+	await waitFor(`document.querySelectorAll('[data-update-toast]').length === 0`);
+
+	const exit = await evaluate<{
+		animationName: string;
+		animationDuration: string;
+		animationTimingFunction: string;
+		pointerEvents: string;
+		transitionProperty: string;
+	} | null>(`window.__capturedToastExit`);
+	assert.ok(exit, 'Expected exit animation styles to be captured on data-removed="true"');
+	assert.equal(exit.animationName, 'pepo-toast-exit-bottom, pepo-toast-fade-out');
+	assert.equal(exit.animationDuration, '0.18s, 0.15s');
+	assert.equal(exit.animationTimingFunction, 'cubic-bezier(0.4, 0, 1, 1), ease');
+	assert.equal(exit.pointerEvents, 'none');
+	assert.equal(exit.transitionProperty, 'none');
+});
+
+test('update toast hides immediately on dismiss under data-reduce-motion="true"', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor } = app;
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast', { waitUntil: 'domcontentloaded' });
+	await waitFor('window.updateNative?.ready === true');
+	await evaluate(`document.documentElement.dataset.reduceMotion = 'true'`);
+	await evaluate(`window.updateNative.triggerCheck()`);
+	await waitFor(`!!document.querySelector('[data-sonner-toast][data-mounted="true"]')`);
+
+	const enter = await evaluate<{
+		animationName: string;
+		transitionDuration: string;
+		opacity: string;
+	}>(`(() => {
+		const style = getComputedStyle(document.querySelector('[data-sonner-toast]'));
+		return {
+			animationName: style.animationName,
+			transitionDuration: style.transitionDuration,
+			opacity: style.opacity
+		};
+	})()`);
+	assert.equal(enter.animationName, 'none');
+	assert.equal(enter.transitionDuration, '0s');
+	assert.equal(enter.opacity, '1');
+
+	await evaluate(`(() => {
+		const li = document.querySelector('[data-sonner-toast]');
+		window.__capturedReducedExit = null;
+		const observer = new MutationObserver(() => {
+			if (li.getAttribute('data-removed') === 'true') {
+				const style = getComputedStyle(li);
+				window.__capturedReducedExit = {
+					animationName: style.animationName,
+					opacity: style.opacity
+				};
+				observer.disconnect();
+			}
+		});
+		observer.observe(li, { attributes: true, attributeFilter: ['data-removed'] });
+	})()`);
+
+	await page.locator('[data-update-dismiss]').click();
+	await waitFor(`document.querySelectorAll('[data-update-toast]').length === 0`);
+
+	const exit = await evaluate<{ animationName: string; opacity: string } | null>(
+		`window.__capturedReducedExit`
+	);
+	assert.ok(exit, 'Expected reduced-motion exit state to be captured on data-removed="true"');
+	assert.equal(exit.animationName, 'none');
+	assert.equal(exit.opacity, '0');
 });
