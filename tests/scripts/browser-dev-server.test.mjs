@@ -151,6 +151,13 @@ test(
 				coldMeta.optimized['@lucide/svelte/icons/info'],
 				'Expected @lucide/svelte/icons/info in cold-cache metadata'
 			);
+			for (const [depName, depInfo] of Object.entries(coldMeta.optimized)) {
+				const normalizedSrc = String(depInfo.src ?? '').replaceAll('\\', '/');
+				assert.ok(
+					!normalizedSrc.includes('utils/node_modules/'),
+					`Expected ${depName} to resolve from root node_modules, got ${depInfo.src}`
+				);
+			}
 			assert.ok(coldGraph.depHashes.size > 0, 'Expected optimized deps to be served on cold cache');
 		} finally {
 			await coldServer.stop();

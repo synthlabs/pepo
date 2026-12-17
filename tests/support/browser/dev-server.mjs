@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { createServer as createViteServer } from 'vite';
+import { resolveUtilsFromRoot, SHARED_UTILS_DEDUPE } from '../../../scripts/vite-utils-resolve.mjs';
 
 const { values } = parseArgs({
 	options: {
@@ -169,8 +170,13 @@ function harnessAliases(name) {
 					find: '$env/static/public',
 					replacement: path.join(root, 'utils/configs/env-static-public-stub.ts')
 				},
+				{ find: '$utils/inbound', replacement: inboundNoop },
 				...[
 					'$utils/log',
+					'tauri-svelte-synced-store',
+					'@tauri-apps/api/core',
+					'@tauri-apps/api/event',
+					'@tauri-apps/api/window',
 					'@tauri-apps/plugin-log',
 					'@tauri-apps/plugin-updater',
 					'@tauri-apps/plugin-opener',
@@ -260,7 +266,11 @@ async function getVite(name) {
 				publicDir: false,
 				cacheDir: path.join(cacheRoot, name),
 				logLevel: 'warn',
-				plugins: [svelte({ configFile: false, preprocess: vitePreprocess() }), tailwindcss()],
+				plugins: [
+					svelte({ configFile: false, preprocess: vitePreprocess() }),
+					tailwindcss(),
+					resolveUtilsFromRoot(root)
+				],
 				optimizeDeps: {
 					entries: ['index.html'],
 					exclude: [
@@ -275,7 +285,8 @@ async function getVite(name) {
 					]
 				},
 				resolve: {
-					alias: harnessAliases(name)
+					alias: harnessAliases(name),
+					dedupe: SHARED_UTILS_DEDUPE
 				},
 				server: {
 					middlewareMode: true,

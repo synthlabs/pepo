@@ -1,10 +1,14 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { resolveUtilsFromRoot, SHARED_UTILS_DEDUPE } from './scripts/vite-utils-resolve.mjs';
+
+const rootDir = fileURLToPath(new URL('.', import.meta.url));
 
 export default defineConfig({
 	plugins: [
 		svelte(),
+		resolveUtilsFromRoot(rootDir),
 		{
 			name: 'mock-sveltekit-navigation',
 			resolveId(id) {
@@ -20,6 +24,7 @@ export default defineConfig({
 				new URL('./utils/configs/env-static-public-stub.ts', import.meta.url)
 			)
 		},
+		dedupe: SHARED_UTILS_DEDUPE,
 		conditions: ['browser']
 	},
 	test: {

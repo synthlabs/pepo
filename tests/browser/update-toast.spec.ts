@@ -16,7 +16,7 @@ for (const theme of ['dark', 'light'] as const) {
 			`window.updateNative.triggerCheck({ downloadBeatMs: 320, installBeatMs: 280, countdownMs: 700, countdownTickMs: 25, restartingBeatMs: 180 })`
 		);
 		await waitFor(`!!document.querySelector('[data-update-toast]')`);
-		await waitForAnimations('[data-update-toast], [data-update-toast] *');
+		await waitForAnimations('[data-sonner-toast], [data-update-toast], [data-update-toast] *');
 
 		// Capture DOM node identity to prove single-instance in-place morphing.
 		await evaluate(`window.__initialUpdateToast = document.querySelector('[data-update-toast]')`);
@@ -54,7 +54,7 @@ for (const theme of ['dark', 'light'] as const) {
 		await waitFor(
 			`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'downloading'`
 		);
-		await waitForAnimations('[data-update-toast], [data-update-toast] *');
+		await waitForAnimations('[data-sonner-toast], [data-update-toast], [data-update-toast] *');
 
 		const sameNodeAfterStart = await evaluate<boolean>(
 			`document.querySelector('[data-update-toast]') === window.__initialUpdateToast`
@@ -187,4 +187,195 @@ test('update toast respects prefers-reduced-motion while keeping beats and count
 	);
 	await evaluate(`window.updateNative.completeInstall()`);
 	await waitFor(`window.updateNative.relaunchCalls === 1`);
+});
+
+test('startup update prompt survives navigation without duplicates and runs Windows update flow', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor, waitForAnimations } = app;
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'platform', {
+			configurable: true,
+			get: () => 'Win32'
+		});
+	});
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast&mode=startup&available=0.2.38', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('window.updateNative?.ready === true');
+	await waitFor(`!!document.querySelector('[data-update-toast]')`);
+	await waitForAnimations('[data-sonner-toast], [data-update-toast], [data-update-toast] *');
+
+	const initial = await evaluate<{
+		count: number;
+		phase: string | null;
+		status: string;
+		route: string | null;
+		checkCalls: number;
+		leasesStarted: number;
+		leasesEnded: number;
+		opacity: string;
+		width: number;
+		height: number;
+		inViewport: boolean;
+	}>(`(() => {
+		const toasts = document.querySelectorAll('[data-update-toast]');
+		const toast = toasts[0];
+		const rect = toast.getBoundingClientRect();
+		const li = toast.closest('[data-sonner-toast]');
+		return {
+			count: toasts.length,
+			phase: toast.getAttribute('data-update-phase'),
+			status: toast.querySelector('[data-update-status]').textContent.trim(),
+			route: document.querySelector('[data-startup-route]')?.getAttribute('data-startup-route') ?? null,
+			checkCalls: window.updateNative.checkCalls,
+			leasesStarted: window.updateNative.backgroundLeasesStarted,
+			leasesEnded: window.updateNative.backgroundLeasesEnded,
+			opacity: getComputedStyle(li ?? toast).opacity,
+			width: Math.round(rect.width),
+			height: Math.round(rect.height),
+			inViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight
+		};
+	})()`);
+	assert.equal(initial.count, 1);
+	assert.equal(initial.phase, 'available');
+	assert.equal(initial.status, 'Update 0.2.38 available');
+	assert.equal(initial.route, '/');
+	assert.equal(initial.checkCalls, 1);
+	assert.equal(initial.leasesStarted, 1);
+	assert.equal(initial.leasesEnded, 1);
+	assert.equal(initial.opacity, '1');
+	assert.ok(
+		initial.width >= 400,
+		`Expected visible update toast width >=400, got ${initial.width}`
+	);
+	assert.ok(initial.height > 30, `Expected visible update toast height >30, got ${initial.height}`);
+	assert.equal(initial.inViewport, true);
+
+	await evaluate(`window.__startupUpdateToast = document.querySelector('[data-update-toast]')`);
+
+	// Startup navigation (/ -> /app -> /app/chat/twitch/demo) must keep the same single prompt visible.
+	for (const nextRoute of ['/app', '/app/chat/twitch/demo']) {
+		await evaluate(`window.updateNative.navigate('${nextRoute}')`);
+		await waitFor(
+			`document.querySelector('[data-startup-route]')?.getAttribute('data-startup-route') === '${nextRoute}'`
+		);
+		const afterNav = await evaluate<{
+			count: number;
+			sameNode: boolean;
+			status: string;
+			checkCalls: number;
+		}>(`(() => {
+			const toasts = document.querySelectorAll('[data-update-toast]');
+			return {
+				count: toasts.length,
+				sameNode: toasts[0] === window.__startupUpdateToast,
+				status: toasts[0]?.querySelector('[data-update-status]')?.textContent?.trim() ?? '',
+				checkCalls: window.updateNative.checkCalls
+			};
+		})()`);
+		assert.equal(afterNav.count, 1);
+		assert.equal(afterNav.sameNode, true);
+		assert.equal(afterNav.status, 'Update 0.2.38 available');
+		assert.equal(afterNav.checkCalls, 1);
+	}
+
+	// Clicking Update starts the Windows flow: download -> countdown -> install (no relaunchAfterUpdate).
+	await page.locator('[data-update-action]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'downloading'`
+	);
+	assert.equal(await evaluate<number>(`window.updateNative.downloadCalls`), 1);
+	assert.equal(await evaluate<number>(`window.updateNative.installCalls`), 0);
+
+	await evaluate(`
+		window.updateNative.emitDownload({ event: 'Started', data: { contentLength: 100 } });
+		window.updateNative.emitDownload({ event: 'Progress', data: { chunkLength: 100 } });
+		window.updateNative.emitDownload({ event: 'Finished' });
+		window.updateNative.completeDownload();
+	`);
+
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'restarting'`
+	);
+	assert.equal(await evaluate<number>(`window.updateNative.installCalls`), 0);
+
+	await waitFor(`window.updateNative.installCalls === 1`, 10000);
+	assert.equal(await evaluate<number>(`window.updateNative.relaunchCalls`), 0);
+});
+
+test('startup detection after navigation shows prompt and Dismiss closes without installing', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor, waitForAnimations } = app;
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast&mode=startup&available=0.2.38&deferCheck=1', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('window.updateNative?.ready === true');
+	await waitFor('window.updateNative.checkCalls === 1');
+
+	// Complete startup navigation while the update check is still in flight.
+	await evaluate(`window.updateNative.navigate('/app')`);
+	await waitFor(
+		`document.querySelector('[data-startup-route]')?.getAttribute('data-startup-route') === '/app'`
+	);
+	assert.equal(
+		await evaluate<number>(`document.querySelectorAll('[data-update-toast]').length`),
+		0
+	);
+
+	// Update resolves after navigation -> prompt appears once on /app.
+	await evaluate(`window.updateNative.resolveCheck('0.2.38')`);
+	await waitFor(`!!document.querySelector('[data-update-toast]')`);
+	await waitForAnimations('[data-sonner-toast], [data-update-toast], [data-update-toast] *');
+	assert.equal(
+		await evaluate<number>(`document.querySelectorAll('[data-update-toast]').length`),
+		1
+	);
+	assert.equal(
+		await evaluate<string>(`document.querySelector('[data-update-status]').textContent.trim()`),
+		'Update 0.2.38 available'
+	);
+
+	// Dismiss closes the prompt and frees the update handle without downloading or installing.
+	await page.locator('[data-update-dismiss]').click();
+	await waitFor(`document.querySelectorAll('[data-update-toast]').length === 0`);
+	assert.equal(await evaluate<number>(`window.updateNative.closeCalls`), 1);
+	assert.equal(await evaluate<number>(`window.updateNative.downloadCalls`), 0);
+	assert.equal(await evaluate<number>(`window.updateNative.installCalls`), 0);
+});
+
+test('startup check shows no prompt when current and skips non-main windows', async ({ app }) => {
+	const { page, evaluate, waitFor } = app;
+	await app.viewport(960, 720);
+
+	await page.goto('/?harness=update-toast&mode=startup&available=none', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(
+		'window.updateNative?.ready === true && window.updateNative.checkCompleted === true'
+	);
+	await evaluate(`window.updateNative.navigate('/app')`);
+	await waitFor(
+		`document.querySelector('[data-startup-route]')?.getAttribute('data-startup-route') === '/app'`
+	);
+	await page.waitForTimeout(100);
+	assert.equal(
+		await evaluate<number>(`document.querySelectorAll('[data-update-toast]').length`),
+		0
+	);
+	assert.equal(await evaluate<number>(`window.updateNative.checkCalls`), 1);
+
+	await page.goto('/?harness=update-toast&mode=startup&available=0.2.38&window=user-card-1', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('window.updateNative?.ready === true');
+	await page.waitForTimeout(100);
+	assert.equal(await evaluate<number>(`window.updateNative.checkCalls`), 0);
+	assert.equal(
+		await evaluate<number>(`document.querySelectorAll('[data-update-toast]').length`),
+		0
+	);
 });
