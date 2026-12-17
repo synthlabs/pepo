@@ -1,6 +1,7 @@
 import adapter from '@sveltejs/adapter-static';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { existsSync } from 'node:fs';
+import { buildUtilsTypeScriptPaths } from './scripts/vite-utils-resolve.mjs';
 
 const internalEnabled =
 	process.env.ENABLE_INTERNAL === '1' && existsSync('./internal/frontend/index.ts');
@@ -31,6 +32,16 @@ const config = {
 			'$utils/*': './utils/js/*',
 			$internal: internalEntry,
 			'$internal/*': `${internalDirectory}/*`
+		},
+		typescript: {
+			config(tsconfig) {
+				tsconfig.compilerOptions.typeRoots = ['../node_modules/@types', '../node_modules'];
+				tsconfig.compilerOptions.paths = {
+					...tsconfig.compilerOptions.paths,
+					...buildUtilsTypeScriptPaths(process.cwd())
+				};
+				return tsconfig;
+			}
 		}
 	}
 };
