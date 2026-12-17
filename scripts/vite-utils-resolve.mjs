@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 export const SHARED_UTILS_DEDUPE = [
@@ -137,6 +137,9 @@ export function buildUtilsTypeScriptPaths(
  */
 export function resolveUtilsFromRoot(rootDir) {
 	const utilsJsDir = path.resolve(rootDir, 'utils', 'js');
+	// Vite can pass a canonical importer even when the workspace path includes a symlink.
+	const utilsJsDirs = new Set([utilsJsDir]);
+	if (existsSync(utilsJsDir)) utilsJsDirs.add(realpathSync.native(utilsJsDir));
 	const rootAnchor = path.join(path.resolve(rootDir), 'package.json');
 
 	return {
@@ -144,8 +147,12 @@ export function resolveUtilsFromRoot(rootDir) {
 		enforce: 'pre',
 		async resolveId(source, importer, options) {
 			if (!importer || !isBarePackageSpecifier(source)) return null;
-			if (!isInsideUtilsJs(importer, utilsJsDir)) return null;
-			return this.resolve(source, rootAnchor, { ...options, skipSelf: true });
+			for (const dir of utilsJsDirs) {
+				if (isInsideUtilsJs(importer, dir)) {
+					return this.resolve(source, rootAnchor, { ...options, skipSelf: true });
+				}
+			}
+			return null;
 		}
 	};
 }

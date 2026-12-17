@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -101,10 +101,11 @@ test('resolveUtilsFromRoot re-roots bare imports from utils/js to root package.j
 });
 
 test('vite build shares one singleton across src and utils/js when utils/node_modules has a duplicate package', async (t) => {
-	const tmpRoot = mkdtempSync(path.join(tmpdir(), 'pepo-utils-dedupe-'));
+	const fixture = mkdtempSync(path.join(tmpdir(), 'pepo-utils-dedupe-'));
+	const tmpRoot = path.join(fixture, 'app');
 	t.after(() => {
-		assert.equal(path.dirname(path.resolve(tmpRoot)), path.resolve(tmpdir()));
-		rmSync(tmpRoot, { recursive: true, force: true });
+		assert.equal(path.dirname(path.resolve(fixture)), path.resolve(tmpdir()));
+		rmSync(fixture, { recursive: true, force: true });
 	});
 
 	const writeFile = (relPath, content) => {
@@ -165,6 +166,11 @@ export function push(value) {
 	// With resolveUtilsFromRoot, both src and utils/js share the root node_modules singleton.
 	const sharedItems = await runBundle('with-plugin', [resolveUtilsFromRoot(tmpRoot)]);
 	assert.deepEqual(sharedItems, ['0.2.38']);
+
+	const linkedRoot = path.join(fixture, 'linked');
+	symlinkSync(tmpRoot, linkedRoot, process.platform === 'win32' ? 'junction' : 'dir');
+	const linkedItems = await runBundle('linked-root', [resolveUtilsFromRoot(linkedRoot)]);
+	assert.deepEqual(linkedItems, ['0.2.38']);
 });
 
 test('vite.config.js wires resolveUtilsFromRoot and svelte-sonner deduplication', async () => {
