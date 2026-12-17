@@ -23,10 +23,19 @@ export interface CardMorphOptions {
 	onComplete: () => void;
 }
 
+export interface CardContentRevealOptions {
+	innerEl: HTMLElement;
+	onComplete: () => void;
+}
+
 export const CARD_EXPAND_DURATION_MS = 440;
 export const CARD_EXPAND_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
 export const CARD_COLLAPSE_DURATION_MS = 320;
 export const CARD_COLLAPSE_EASING = 'cubic-bezier(0.55, 0, 0.18, 1)';
+export const CARD_CONTENT_REVEAL_DURATION_MS = 140;
+export const CARD_CONTENT_REVEAL_EASING = 'ease-out';
+export const COMPACT_OVERLAY_WIDTH_REM = 23.5;
+export const COMPACT_OVERLAY_HEIGHT_REM = 34;
 export const OVERLAY_CLOSE_ANCHOR_SIZE_PX = 36;
 export const OVERLAY_REVEAL_BASE_DELAY_MS = 90;
 export const OVERLAY_REVEAL_STAGGER_MS = 35;
@@ -110,6 +119,52 @@ export function captureElementRect(el: HTMLElement | null | undefined): MorphRec
 		top: rect.top,
 		width: rect.width,
 		height: rect.height
+	};
+}
+
+export function resolveOverlaySizeRect(options: {
+	size: 'full' | 'compact';
+	backdropEl?: HTMLElement | null;
+	fallbackBox?: MorphRect | null;
+}): MorphRect | null {
+	let contentBox: MorphRect | null = null;
+	if (options.backdropEl && options.backdropEl.isConnected) {
+		const rect = options.backdropEl.getBoundingClientRect();
+		if (rect.width > 0 && rect.height > 0) {
+			const style = getComputedStyle(options.backdropEl);
+			const paddingLeft = parseFloat(style.paddingLeft) || 0;
+			const paddingRight = parseFloat(style.paddingRight) || 0;
+			const paddingTop = parseFloat(style.paddingTop) || 0;
+			const paddingBottom = parseFloat(style.paddingBottom) || 0;
+			const width = rect.width - paddingLeft - paddingRight;
+			const height = rect.height - paddingTop - paddingBottom;
+			if (width > 0 && height > 0) {
+				contentBox = {
+					left: rect.left + paddingLeft,
+					top: rect.top + paddingTop,
+					width,
+					height
+				};
+			}
+		}
+	}
+	if (!contentBox && options.fallbackBox) {
+		contentBox = { ...options.fallbackBox };
+	}
+	if (!contentBox) return null;
+	if (options.size === 'full') return contentBox;
+
+	const remPx =
+		typeof document !== 'undefined'
+			? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+			: 16;
+	const width = Math.min(contentBox.width, COMPACT_OVERLAY_WIDTH_REM * remPx);
+	const height = Math.min(contentBox.height, COMPACT_OVERLAY_HEIGHT_REM * remPx);
+	return {
+		left: contentBox.left,
+		top: contentBox.top + Math.max(0, contentBox.height - height),
+		width,
+		height
 	};
 }
 
@@ -373,6 +428,40 @@ export function runCardCollapseMorph(options: CardMorphOptions): MorphHandle {
 				animation.cancel();
 			}
 			releaseLock();
+		}
+	};
+}
+
+export function runCardContentReveal(options: CardContentRevealOptions): MorphHandle {
+	const { innerEl, onComplete } = options;
+	if (prefersReducedMotion() || typeof innerEl.animate !== 'function') {
+		onComplete();
+		return { cancel() {} };
+	}
+
+	let cancelled = false;
+	const animation = innerEl.animate(
+		[
+			{ opacity: 0, transform: 'translateY(4px)' },
+			{ opacity: 1, transform: 'translateY(0)' }
+		],
+		{
+			duration: CARD_CONTENT_REVEAL_DURATION_MS,
+			easing: CARD_CONTENT_REVEAL_EASING,
+			fill: 'backwards'
+		}
+	);
+
+	void Promise.allSettled([animation.finished]).then(() => {
+		if (cancelled) return;
+		onComplete();
+	});
+
+	return {
+		cancel() {
+			if (cancelled) return;
+			cancelled = true;
+			animation.cancel();
 		}
 	};
 }

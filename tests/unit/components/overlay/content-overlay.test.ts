@@ -60,8 +60,12 @@ import { applyReduceMotionPreference, reducedMotion } from '#lib/motion.svelte.t
 import {
 	CARD_COLLAPSE_DURATION_MS,
 	CARD_COLLAPSE_EASING,
+	CARD_CONTENT_REVEAL_DURATION_MS,
+	CARD_CONTENT_REVEAL_EASING,
 	CARD_EXPAND_DURATION_MS,
 	CARD_EXPAND_EASING,
+	COMPACT_OVERLAY_HEIGHT_REM,
+	COMPACT_OVERLAY_WIDTH_REM,
 	OVERLAY_CLOSE_ANCHOR_SIZE_PX,
 	OVERLAY_REVEAL_BASE_DELAY_MS,
 	OVERLAY_REVEAL_DURATION_MS,
@@ -69,7 +73,9 @@ import {
 	OVERLAY_REVEAL_STAGGER_MS,
 	captureElementRect,
 	createCornerAnchorRect,
+	resolveOverlaySizeRect,
 	runCardCollapseMorph,
+	runCardContentReveal,
 	runCardExpandMorph,
 	type MorphRect
 } from '#lib/overlay/card-morph.ts';
@@ -246,10 +252,15 @@ describe('ContentOverlayController', () => {
 		expect(controller.panel).toBe('settings');
 		expect(controller.backLabel).toBe('Back to Notifications');
 
-		// Step 2: Settings -> Notifications (restores filter and pending focus selector).
+		// Step 2: Settings -> Notifications (collapses Settings first, then reveals Notifications on finishClose).
 		expect(controller.stepBack()).toBe(true);
+		expect(controller.panel).toBe('settings');
+		expect(controller.phase).toBe('closing');
+		expect(controller.returningToPanel?.panel).toBe('notifications');
+		controller.finishClose();
 		expect(controller.panel).toBe('notifications');
 		expect(controller.phase).toBe('opening');
+		expect(controller.openTransition).toBe('reveal');
 		expect(controller.notificationsFilter).toBe('go_live');
 		expect(controller.consumePendingOpenFocusSelector()).toBe(
 			'[data-notifications-empty-settings]'
@@ -301,6 +312,58 @@ describe('ContentOverlayController', () => {
 		expect(controller.backLabel).toBeNull();
 		expect(controller.stepBack()).toBe(false);
 		controller.finishClose();
+		expect(reopenMenu).not.toHaveBeenCalled();
+		expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+		// 4) Rapid Back mid-panel-return skips Notifications and retargets straight to account menu,
+		//    or dismisses directly to chat input when there is no external predecessor.
+		reopenMenu.mockClear();
+		chatFocusSpy.mockClear();
+		controller.openExternal({
+			id: 'account-menu',
+			backLabel: 'Back to account menu',
+			reopen: reopenMenu,
+			dismiss: dismissMenu
+		});
+		controller.open('notifications', {
+			preserveTrail: true,
+			predecessorFocusTarget: 'notifications',
+			resolveReturnFocusEl: () => chatInput
+		});
+		controller.markOpen();
+		controller.open('settings', {
+			preserveTrail: true,
+			settingsCategory: 'notifications'
+		});
+		controller.markOpen();
+
+		expect(controller.stepBack()).toBe(true);
+		expect(controller.phase).toBe('closing');
+		expect(controller.returningToPanel?.panel).toBe('notifications');
+		const firstCloseSeq = controller.closeSequence;
+
+		expect(controller.stepBack()).toBe(true);
+		expect(controller.phase).toBe('closing');
+		expect(controller.closeSequence).toBe(firstCloseSeq + 1);
+		expect(controller.returningToPanel).toBeNull();
+		expect(controller.returningToExternal?.id).toBe('account-menu');
+		controller.finishClose();
+		expect(reopenMenu).toHaveBeenCalledWith({ focusTarget: 'notifications' });
+		expect(chatFocusSpy).not.toHaveBeenCalled();
+		controller.close({ immediate: true, restoreFocus: false });
+
+		reopenMenu.mockClear();
+		chatFocusSpy.mockClear();
+		controller.open('notifications', { resolveReturnFocusEl: () => chatInput });
+		controller.markOpen();
+		controller.open('settings', { preserveTrail: true, settingsCategory: 'notifications' });
+		controller.markOpen();
+
+		expect(controller.stepBack()).toBe(true);
+		expect(controller.returningToPanel?.panel).toBe('notifications');
+		expect(controller.stepBack()).toBe(false);
+		expect(controller.phase).toBe('closed');
+		expect(controller.returningToPanel).toBeNull();
 		expect(reopenMenu).not.toHaveBeenCalled();
 		expect(chatFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
 	});
@@ -758,6 +821,112 @@ describe('card-morph helpers', () => {
 		);
 		expect(innerEl.animate).not.toHaveBeenCalled();
 	});
+
+	it('resolves live full and compact overlay rects from backdrop padding and fallback bounds', () => {
+		const backdropEl = document.createElement('div');
+		backdropEl.style.padding = '12px';
+		document.body.append(backdropEl);
+		vi.spyOn(backdropEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(256, 0, 944, 800));
+
+		expect(COMPACT_OVERLAY_WIDTH_REM).toBe(23.5);
+		expect(COMPACT_OVERLAY_HEIGHT_REM).toBe(34);
+
+		expect(resolveOverlaySizeRect({ size: 'full', backdropEl })).toEqual({
+			left: 268,
+			top: 12,
+			width: 920,
+			height: 776
+		});
+
+		expect(resolveOverlaySizeRect({ size: 'compact', backdropEl })).toEqual({
+			left: 268,
+			top: 244,
+			width: 376,
+			height: 544
+		});
+
+		// Narrow mobile viewport clamps compact size to backdrop content box.
+		backdropEl.style.padding = '8px';
+		vi.spyOn(backdropEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 500));
+		expect(resolveOverlaySizeRect({ size: 'compact', backdropEl })).toEqual({
+			left: 8,
+			top: 8,
+			width: 344,
+			height: 484
+		});
+
+		// Fallback box is used when backdrop has no layout rect (e.g. jsdom).
+		vi.spyOn(backdropEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 0, 0));
+		expect(
+			resolveOverlaySizeRect({
+				size: 'compact',
+				backdropEl,
+				fallbackBox: { left: 268, top: 12, width: 920, height: 776 }
+			})
+		).toEqual({
+			left: 268,
+			top: 244,
+			width: 376,
+			height: 544
+		});
+	});
+
+	it('reveals inner content with a 140ms upward fade and respects reduced motion and cancel', async () => {
+		const innerEl = document.createElement('div');
+		document.body.append(innerEl);
+
+		let resolveReveal!: () => void;
+		const animate = vi.fn(() => {
+			const finished = new Promise<void>((resolve) => {
+				resolveReveal = resolve;
+			});
+			return { finished, cancel: resolveReveal } as unknown as Animation;
+		});
+		innerEl.animate = animate;
+
+		const onComplete = vi.fn();
+		runCardContentReveal({ innerEl, onComplete });
+
+		expect(CARD_CONTENT_REVEAL_DURATION_MS).toBe(140);
+		expect(CARD_CONTENT_REVEAL_EASING).toBe('ease-out');
+		expect(animate).toHaveBeenCalledWith(
+			[
+				{ opacity: 0, transform: 'translateY(4px)' },
+				{ opacity: 1, transform: 'translateY(0)' }
+			],
+			{
+				duration: CARD_CONTENT_REVEAL_DURATION_MS,
+				easing: CARD_CONTENT_REVEAL_EASING,
+				fill: 'backwards'
+			}
+		);
+		expect(onComplete).not.toHaveBeenCalled();
+
+		resolveReveal();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(onComplete).toHaveBeenCalledOnce();
+
+		// Cancel suppresses onComplete.
+		const onCancelled = vi.fn();
+		const handle = runCardContentReveal({ innerEl, onComplete: onCancelled });
+		handle.cancel();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(onCancelled).not.toHaveBeenCalled();
+
+		// Reduced motion skips WAAPI and completes synchronously.
+		animate.mockClear();
+		const stopReduced = applyReduceMotionPreference('on');
+		try {
+			const onReduced = vi.fn();
+			runCardContentReveal({ innerEl, onComplete: onReduced });
+			expect(animate).not.toHaveBeenCalled();
+			expect(onReduced).toHaveBeenCalledOnce();
+		} finally {
+			stopReduced();
+		}
+	});
 });
 
 describe('AppContentOverlay', () => {
@@ -1102,5 +1271,145 @@ describe('AppContentOverlay', () => {
 		controller.stepBack();
 		await flushUi();
 		expect(document.querySelector('[data-content-overlay]')).toBeNull();
+	});
+
+	it('collapses Settings into Notifications with scrim fade-out, opaque handoff, and content reveal', async () => {
+		const container = document.createElement('div');
+		document.body.append(container);
+
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(AppContentOverlay, { target: container, props: { controller } });
+		await flushUi();
+
+		const resolvers: (() => void)[] = [];
+		const recorded: {
+			target: HTMLElement;
+			keyframes: Keyframe[];
+			options?: KeyframeAnimationOptions;
+		}[] = [];
+		const origProtoAnimate = HTMLElement.prototype.animate;
+		const origProtoRect = HTMLElement.prototype.getBoundingClientRect;
+
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			if (this.hasAttribute('data-content-overlay-backdrop')) {
+				return new DOMRect(256, 0, 944, 800);
+			}
+			if (this.hasAttribute('data-content-overlay')) {
+				return this.dataset.overlaySize === 'compact'
+					? new DOMRect(268, 244, 376, 544)
+					: new DOMRect(268, 12, 920, 776);
+			}
+			return origProtoRect.call(this);
+		};
+		HTMLElement.prototype.animate = function (keyframes, options) {
+			let resolve!: () => void;
+			const finished = new Promise<void>((r) => (resolve = r));
+			resolvers.push(resolve);
+			if (Array.isArray(keyframes)) {
+				recorded.push({
+					target: this,
+					keyframes: keyframes as Keyframe[],
+					options: typeof options === 'number' ? { duration: options } : options
+				});
+			}
+			return { finished, cancel: resolve } as unknown as Animation;
+		};
+
+		try {
+			// Open Notifications, switch to Live tab, and enter Settings via empty-state CTA.
+			controller.open('notifications', {
+				sourceRect: { left: 266, top: 440, width: 272, height: 320 }
+			});
+			await flushUi();
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			document.querySelector<HTMLButtonElement>('[data-notifications-filter="go_live"]')!.click();
+			await flushUi();
+			document.querySelector<HTMLButtonElement>('[data-notifications-empty-settings]')!.click();
+			await flushUi();
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			expect(controller.panel).toBe('settings');
+			expect(controller.phase).toBe('open');
+
+			const backdrop = document.querySelector<HTMLElement>('[data-content-overlay-backdrop]')!;
+			backdrop.style.padding = '12px';
+			const dialog = document.querySelector<HTMLElement>('[data-content-overlay]')!;
+			const scrim = document.querySelector<HTMLElement>('[data-content-overlay-scrim]')!;
+			const inner = dialog.firstElementChild as HTMLElement;
+
+			recorded.length = 0;
+
+			// Trigger Back from Settings -> Notifications.
+			document.querySelector<HTMLButtonElement>('[data-overlay-back]')!.click();
+			await flushUi();
+
+			// Phase 1: Settings stays mounted while collapsing opaque into compact Notifications bounds.
+			expect(controller.panel).toBe('settings');
+			expect(controller.phase).toBe('closing');
+			expect(scrim.dataset.overlayScrim).toBe('dimmed');
+
+			const scrimFade = recorded.find((entry) => entry.target === scrim);
+			expect(scrimFade?.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+
+			const innerFade = recorded.find((entry) => entry.target === inner);
+			expect(innerFade?.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+
+			const cardCollapse = recorded.find((entry) => entry.target === dialog);
+			expect(cardCollapse?.keyframes).toEqual([
+				{ left: '268px', top: '12px', width: '920px', height: '776px', opacity: 1 },
+				{ left: '268px', top: '244px', width: '376px', height: '544px', opacity: 1 }
+			]);
+			expect(cardCollapse?.options).toEqual(
+				expect.objectContaining({
+					duration: CARD_COLLAPSE_DURATION_MS,
+					easing: CARD_COLLAPSE_EASING,
+					fill: 'forwards'
+				})
+			);
+
+			// Phase 2: Collapse finishes -> swaps to Notifications and reveals inner content synchronously.
+			recorded.length = 0;
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			expect(controller.panel).toBe('notifications');
+			expect(controller.phase).toBe('opening');
+			expect(controller.openTransition).toBe('reveal');
+			expect(dialog.dataset.overlaySize).toBe('compact');
+			expect(scrim.dataset.overlayScrim).toBe('transparent');
+			expect(dialog.style.position).toBe('');
+
+			const reveal = recorded.find((entry) => entry.target === inner);
+			expect(reveal?.keyframes).toEqual([
+				{ opacity: 0, transform: 'translateY(4px)' },
+				{ opacity: 1, transform: 'translateY(0)' }
+			]);
+			expect(reveal?.options).toEqual(
+				expect.objectContaining({
+					duration: CARD_CONTENT_REVEAL_DURATION_MS,
+					easing: CARD_CONTENT_REVEAL_EASING,
+					fill: 'backwards'
+				})
+			);
+			expect(recorded.some((entry) => entry.target === dialog)).toBe(false);
+
+			// Phase 3: Reveal completes -> open, filter preserved, and triggering CTA focused.
+			for (const resolve of resolvers.splice(0)) resolve();
+			await flushUi();
+
+			expect(controller.phase).toBe('open');
+			expect(
+				document
+					.querySelector('[data-notifications-filter="go_live"]')
+					?.getAttribute('aria-selected')
+			).toBe('true');
+			expect(document.activeElement?.hasAttribute('data-notifications-empty-settings')).toBe(true);
+		} finally {
+			HTMLElement.prototype.animate = origProtoAnimate;
+			HTMLElement.prototype.getBoundingClientRect = origProtoRect;
+		}
 	});
 });

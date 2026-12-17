@@ -5,6 +5,7 @@ import type { OverlayHistoryBridge } from './history';
 
 export type AppOverlayPanel = 'settings' | 'notifications';
 export type ContentOverlayPhase = 'closed' | 'opening' | 'open' | 'closing';
+export type ContentOverlayOpenTransition = 'expand' | 'reveal';
 export type ExternalRestoreHandoff = 'morph' | 'immediate';
 
 export interface OverlayExternalEntry {
@@ -83,8 +84,10 @@ function defaultBackLabelForPanel(panel: string): string {
 export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	panel = $state<T | null>(null);
 	phase = $state<ContentOverlayPhase>('closed');
+	openTransition = $state<ContentOverlayOpenTransition>('expand');
 	sourceRect = $state<MorphRect | null>(null);
 	openSequence = $state(0);
+	closeSequence = $state(0);
 	focusToken = $state(0);
 	settingsCategory = $state<SettingsCategory | null>(null);
 	notificationsFilter = $state<NotificationFilter | null>(null);
@@ -97,8 +100,8 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	resolveCloseTargetRect: (() => MorphRect | null) | null = null;
 
 	private history: OverlayHistoryBridge | null = null;
-	private captureCardRect: (() => MorphRect | null) | null = null;
 	private pendingOpenFocusSelector: string | null = null;
+	private pendingPanelReturn: OverlayPanelEntry<T> | null = null;
 	private pendingExternalReturn: OverlayExternalEntry | null = null;
 	private externalReturnPrepared = false;
 	private externalReturnCloseFinished = false;
@@ -113,6 +116,10 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	get isOpen(): boolean {
 		return (this.phase === 'opening' || this.phase === 'open') && this.panel !== null;
+	}
+
+	get returningToPanel(): OverlayPanelEntry<T> | null {
+		return this.pendingPanelReturn;
 	}
 
 	get returningToExternal(): OverlayExternalEntry | null {
@@ -151,10 +158,6 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	detachHistory(bridge?: OverlayHistoryBridge): void {
 		if (bridge && this.history !== bridge) return;
 		this.history = null;
-	}
-
-	registerCardRectCapturer(capturer: (() => MorphRect | null) | null): void {
-		this.captureCardRect = capturer;
 	}
 
 	consumePendingOpenFocusSelector(): string | null {
@@ -208,6 +211,8 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		entry: Omit<OverlayExternalEntry, 'kind' | 'focusTarget'> & { focusTarget?: string | null }
 	): void {
 		this.clearExternalReturnState();
+		this.pendingPanelReturn = null;
+		this.openTransition = 'expand';
 		this.pendingOpenFocusSelector = null;
 		if (this.phase !== 'closed') {
 			this.clearPanelState();
@@ -266,6 +271,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 
 	open(panel: T, options: ContentOverlayOpenOptions = {}): void {
 		this.clearExternalReturnState();
+		this.pendingPanelReturn = null;
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 
@@ -329,6 +335,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		this.settingsCategory = nextEntry.settingsCategory;
 		this.notificationsFilter = nextEntry.notificationsFilter;
 		this.sourceRect = options.sourceRect ? { ...options.sourceRect } : null;
+		this.openTransition = 'expand';
 		this.openSequence += 1;
 		this.phase = 'opening';
 		this.history?.arm();
@@ -390,6 +397,47 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 			return this.trail.length > 0;
 		}
 
+		if (this.pendingPanelReturn) {
+			const pendingPanel = this.pendingPanelReturn;
+			this.pendingPanelReturn = null;
+			const top = this.trail.at(-1);
+			if (top?.kind === 'panel' && top.panel === pendingPanel.panel) {
+				this.trail = this.trail.slice(0, -1);
+			}
+			const predecessor = this.trail.at(-1);
+			if (!predecessor) {
+				this.finishClose();
+				return false;
+			}
+			if (predecessor.kind === 'panel') {
+				this.pendingPanelReturn = predecessor;
+				if (this.phase === 'closed') {
+					this.finishClose();
+				} else {
+					this.closeSequence += 1;
+					this.phase = 'closing';
+				}
+				return true;
+			}
+			if (predecessor.kind === 'external') {
+				this.clearExternalReturnState();
+				this.pendingExternalReturn = predecessor;
+				if (predecessor.prepareReturn?.({ focusTarget: predecessor.focusTarget })) {
+					this.externalReturnPrepared = true;
+					this.externalReturnAwaitingReady = true;
+				}
+				if (this.phase === 'closed') {
+					this.finishClose();
+				} else {
+					this.closeSequence += 1;
+					this.phase = 'closing';
+				}
+				return true;
+			}
+			this.finishClose();
+			return this.trail.length > 0;
+		}
+
 		const top = this.trail.at(-1);
 		if (!top) {
 			if (this.phase !== 'closed') {
@@ -422,14 +470,13 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		}
 
 		if (predecessor.kind === 'panel') {
-			const fromRect = this.captureCardRect ? this.captureCardRect() : null;
-			this.panel = predecessor.panel;
-			this.settingsCategory = predecessor.settingsCategory;
-			this.notificationsFilter = predecessor.notificationsFilter;
-			this.pendingOpenFocusSelector = predecessor.returnFocusSelector;
-			this.sourceRect = fromRect ? { ...fromRect } : null;
-			this.openSequence += 1;
-			this.phase = 'opening';
+			this.pendingPanelReturn = predecessor;
+			if (this.phase === 'closed') {
+				this.finishClose();
+			} else {
+				this.closeSequence += 1;
+				this.phase = 'closing';
+			}
 			return true;
 		}
 
@@ -442,7 +489,8 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 			}
 			if (this.phase === 'closed') {
 				this.finishClose();
-			} else if (this.phase !== 'closing') {
+			} else {
+				this.closeSequence += 1;
 				this.phase = 'closing';
 			}
 			return true;
@@ -460,6 +508,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	close(options: ContentOverlayCloseOptions = {}): void {
 		const hadTrail = this.trail.length > 0;
 		this.clearExternalReturnState();
+		this.pendingPanelReturn = null;
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 
@@ -485,6 +534,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	handleRouteChange(): void {
 		const top = this.trail.at(-1);
 		this.clearExternalReturnState();
+		this.pendingPanelReturn = null;
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 		this.trail = [];
@@ -500,6 +550,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	navigateAfterDismiss(navigate: () => void, options: ContentOverlayNavigateOptions = {}): void {
 		const top = this.trail.at(-1);
 		this.clearExternalReturnState();
+		this.pendingPanelReturn = null;
 		this.pendingExternalRestore = null;
 		this.pendingOpenFocusSelector = null;
 		this.trail = [];
@@ -527,6 +578,20 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	}
 
 	finishClose(): void {
+		const panelReturn = this.pendingPanelReturn;
+		if (panelReturn) {
+			this.pendingPanelReturn = null;
+			this.panel = panelReturn.panel;
+			this.settingsCategory = panelReturn.settingsCategory;
+			this.notificationsFilter = panelReturn.notificationsFilter;
+			this.pendingOpenFocusSelector = panelReturn.returnFocusSelector;
+			this.sourceRect = null;
+			this.openTransition = 'reveal';
+			this.openSequence += 1;
+			this.phase = 'opening';
+			return;
+		}
+
 		const externalReturn = this.pendingExternalReturn;
 
 		if (this.phase === 'closed') {
@@ -599,6 +664,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 			return;
 		}
 		if (this.phase !== 'closing') {
+			this.closeSequence += 1;
 			this.phase = 'closing';
 		}
 	}
@@ -606,9 +672,11 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	private clearPanelState(): void {
 		this.phase = 'closed';
 		this.panel = null;
+		this.openTransition = 'expand';
 		this.sourceRect = null;
 		this.settingsCategory = null;
 		this.notificationsFilter = null;
+		this.pendingPanelReturn = null;
 		this.pendingOpenFocusSelector = null;
 		this.returnFocusEl = null;
 		this.resolveReturnFocusEl = null;

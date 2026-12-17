@@ -6,7 +6,9 @@
 	import * as Tooltip from '#lib/components/ui/tooltip/index.ts';
 	import {
 		captureElementRect,
+		resolveOverlaySizeRect,
 		runCardCollapseMorph,
+		runCardContentReveal,
 		runCardExpandMorph,
 		type MorphHandle,
 		type MorphRect
@@ -18,6 +20,7 @@
 		title: string;
 		closeLabel?: string;
 		size?: 'full' | 'compact';
+		resolvePanelSize?: (panel: T) => 'full' | 'compact';
 		scrim?: 'dimmed' | 'transparent';
 		headerExtras?: Snippet;
 		headerActions?: Snippet;
@@ -29,12 +32,14 @@
 		title,
 		closeLabel,
 		size = 'full',
+		resolvePanelSize,
 		scrim = 'dimmed',
 		headerExtras,
 		headerActions,
 		children
 	}: Props = $props();
 
+	let backdropEl = $state<HTMLDivElement | null>(null);
 	let scrimEl = $state<HTMLDivElement | null>(null);
 	let cardEl = $state<HTMLDivElement | null>(null);
 	let innerEl = $state<HTMLDivElement | null>(null);
@@ -70,14 +75,6 @@
 		}
 		return true;
 	}
-
-	$effect(() => {
-		const activeController = controller;
-		activeController.registerCardRectCapturer(captureCardRect);
-		return () => {
-			activeController.registerCardRectCapturer(null);
-		};
-	});
 
 	function hasOpenHigherLayer(): boolean {
 		if (typeof document === 'undefined') return false;
@@ -133,12 +130,30 @@
 	$effect(() => {
 		const phase = controller.phase;
 		const sequence = controller.openSequence;
+		const closeSequence = controller.closeSequence;
 		void sequence;
+		void closeSequence;
 
 		if (phase === 'opening') {
 			const token = ++transitionToken;
+			const openTransition = controller.openTransition;
 			untrack(() => {
 				cancelMorph();
+				if (openTransition === 'reveal') {
+					if (!cardEl || !innerEl) {
+						controller.markOpen();
+						return;
+					}
+					activeMorph = runCardContentReveal({
+						innerEl,
+						onComplete: () => {
+							if (token !== transitionToken) return;
+							activeMorph = null;
+							controller.markOpen();
+						}
+					});
+					return;
+				}
 				void (async () => {
 					await tick();
 					if (token !== transitionToken || controller.phase !== 'opening') return;
@@ -167,14 +182,24 @@
 		if (phase === 'closing') {
 			const token = ++transitionToken;
 			untrack(() => {
+				// Capture live animated bounds before releasing any active morph lock.
+				const fromRect = captureElementRect(cardEl);
 				cancelMorph();
 				if (!cardEl || !innerEl) {
 					controller.finishClose();
 					return;
 				}
-				const fromRect = captureElementRect(cardEl);
+				const returningPanel = controller.returningToPanel;
 				const returnTargetRect =
-					controller.returningToExternal !== null ? controller.resolveReturnTargetRect() : null;
+					controller.returningToExternal !== null
+						? controller.resolveReturnTargetRect()
+						: returningPanel !== null
+							? resolveOverlaySizeRect({
+									size: resolvePanelSize?.(returningPanel.panel) ?? 'full',
+									backdropEl,
+									fallbackBox: fromRect
+								})
+							: null;
 				const targetRect =
 					returnTargetRect ??
 					(controller.resolveCloseTargetRect
@@ -249,6 +274,7 @@
 
 {#if controller.visible}
 	<div
+		bind:this={backdropEl}
 		data-content-overlay-backdrop
 		class={[
 			'absolute inset-0 z-30 flex p-2 sm:p-3',

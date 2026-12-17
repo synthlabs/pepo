@@ -799,3 +799,259 @@ test('returning to account menu maintains continuous visible surfaces across ani
 		'mobile Settings header Back focuses Settings menu item'
 	);
 });
+
+interface PanelReturnFrameSample {
+	panel: string | null;
+	size: string | null;
+	state: string | null;
+	overlayPresent: boolean;
+	cardOpacity: number;
+	cardRect: { left: number; top: number; width: number; height: number } | null;
+	scrimKind: string | null;
+	scrimOpacity: number;
+	innerOpacity: number;
+}
+
+test('returning from Settings to Notifications collapses smoothly with continuous card, scrim fade-out, live layout tracking, reduced motion, mobile, and rapid Back', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+
+	const installPanelSampler = async () => {
+		await evaluate(`(() => {
+			const snapshot = () => {
+				const overlay = document.querySelector('[data-content-overlay]');
+				const overlayStyle = overlay ? getComputedStyle(overlay) : null;
+				const overlayRectRaw = overlay ? overlay.getBoundingClientRect() : null;
+				const scrim = document.querySelector('[data-content-overlay-scrim]');
+				const scrimStyle = scrim ? getComputedStyle(scrim) : null;
+				const inner = overlay?.firstElementChild ?? null;
+				const innerStyle = inner ? getComputedStyle(inner) : null;
+				return {
+					panel: overlay ? overlay.getAttribute('data-overlay-panel') : null,
+					size: overlay ? overlay.getAttribute('data-overlay-size') : null,
+					state: overlay ? overlay.getAttribute('data-overlay-state') : null,
+					overlayPresent: Boolean(overlay),
+					cardOpacity: overlayStyle ? parseFloat(overlayStyle.opacity) : 0,
+					cardRect: overlayRectRaw
+						? {
+								left: overlayRectRaw.left,
+								top: overlayRectRaw.top,
+								width: overlayRectRaw.width,
+								height: overlayRectRaw.height
+							}
+						: null,
+					scrimKind: scrim ? scrim.getAttribute('data-overlay-scrim') : null,
+					scrimOpacity: scrimStyle ? parseFloat(scrimStyle.opacity) : 0,
+					innerOpacity: innerStyle ? parseFloat(innerStyle.opacity) : 0
+				};
+			};
+			window.__panelReturnFrames = [];
+			window.__panelReturnSampling = true;
+			const tickFrame = () => {
+				if (!window.__panelReturnSampling) return;
+				window.__panelReturnFrames.push(snapshot());
+				requestAnimationFrame(tickFrame);
+			};
+			window.__panelReturnFrames.push(snapshot());
+			requestAnimationFrame(tickFrame);
+		})()`);
+	};
+
+	const stopPanelSampler = async (): Promise<PanelReturnFrameSample[]> => {
+		await evaluate('new Promise((resolve) => requestAnimationFrame(() => resolve()))');
+		return evaluate<PanelReturnFrameSample[]>(`(() => {
+			window.__panelReturnSampling = false;
+			return window.__panelReturnFrames;
+		})()`);
+	};
+
+	const openSettingsFromNotifications = async (options: { viaEmptyCta?: boolean } = {}) => {
+		await page.locator('[data-account-menu-trigger]').click();
+		await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+		await app.waitForAnimations('[data-account-menu-content]');
+		await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+		if (options.viaEmptyCta) {
+			await evaluate(`document.querySelector('[data-notifications-filter="go_live"]').click()`);
+			await waitFor(`!!document.querySelector('[data-notifications-empty-settings]')`);
+			await evaluate(`document.querySelector('[data-notifications-empty-settings]').click()`);
+		} else {
+			await evaluate(`document.querySelector('[data-notifications-settings]').click()`);
+		}
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+		);
+	};
+
+	const assertSettingsToNotificationsContinuity = async (
+		trigger: 'header-back' | 'history-back',
+		options: { reducedMotion?: boolean; expectedFocusAttr: string; label: string }
+	) => {
+		await installPanelSampler();
+		if (trigger === 'header-back') {
+			await evaluate(`document.querySelector('[data-overlay-back]').click()`);
+		} else {
+			await evaluate('history.back()');
+		}
+		await waitFor(
+			`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+		);
+		const frames = await stopPanelSampler();
+
+		assert.equal(frames.length > 0, true, `${options.label}: captured animation frames`);
+
+		const gapFrames = frames.filter((frame) => !frame.overlayPresent || frame.cardOpacity < 0.95);
+		assert.deepEqual(
+			gapFrames,
+			[],
+			`${options.label}: expected continuous opaque card across every frame`
+		);
+
+		const finalFrame = frames.at(-1);
+		assert.ok(finalFrame?.cardRect, `${options.label}: captured final notifications rect`);
+		assert.equal(finalFrame.panel, 'notifications');
+		assert.equal(finalFrame.size, 'compact');
+
+		if (!options.reducedMotion) {
+			const settingsClosingFrames = frames.filter(
+				(frame) => frame.panel === 'settings' && frame.state === 'closing'
+			);
+			assert.equal(
+				settingsClosingFrames.length > 0,
+				true,
+				`${options.label}: observed Settings collapsing before swapping to Notifications`
+			);
+			assert.equal(
+				settingsClosingFrames.every((frame) => frame.scrimKind === 'dimmed'),
+				true,
+				`${options.label}: dimmed scrim stays mounted to fade out during Settings collapse`
+			);
+
+			const undersizedFrames = frames.filter(
+				(frame) =>
+					frame.cardRect &&
+					(frame.cardRect.width < finalFrame.cardRect!.width - 2 ||
+						frame.cardRect.height < finalFrame.cardRect!.height - 2)
+			);
+			assert.deepEqual(
+				undersizedFrames,
+				[],
+				`${options.label}: card never collapses past compact Notifications dimensions`
+			);
+
+			const firstNotifIndex = frames.findIndex((frame) => frame.panel === 'notifications');
+			assert.ok(firstNotifIndex > 0, `${options.label}: observed transition into Notifications`);
+			const handoffPrev = frames[firstNotifIndex - 1]?.cardRect;
+			const handoffNext = frames[firstNotifIndex]?.cardRect;
+			assert.ok(handoffPrev && handoffNext, `${options.label}: captured handoff boundary rects`);
+			assert.equal(
+				Math.abs(handoffPrev.left - handoffNext.left) <= 2 &&
+					Math.abs(handoffPrev.top - handoffNext.top) <= 2 &&
+					Math.abs(handoffPrev.width - handoffNext.width) <= 2 &&
+					Math.abs(handoffPrev.height - handoffNext.height) <= 2,
+				true,
+				`${options.label}: card rect stays aligned across Settings->Notifications handoff (prev=${JSON.stringify(handoffPrev)}, next=${JSON.stringify(handoffNext)})`
+			);
+		}
+
+		assert.equal(
+			await evaluate(
+				`document.activeElement?.hasAttribute(${JSON.stringify(options.expectedFocusAttr)})`
+			),
+			true,
+			`${options.label}: restores focus to ${options.expectedFocusAttr}`
+		);
+
+		// Dismiss cleanly before next scenario.
+		await page.keyboard.press('Escape');
+		await waitFor(`!document.querySelector('[data-content-overlay]')`);
+	};
+
+	const params = new URLSearchParams({ harness: 'settings', open: 'true', theme: 'dark' });
+
+	// 1) Desktop normal motion: header Back (from empty-state CTA) and history.back() (from header gear).
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await app.viewport(1200, 800);
+	await page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+	await openSettingsFromNotifications({ viaEmptyCta: true });
+	await assertSettingsToNotificationsContinuity('header-back', {
+		expectedFocusAttr: 'data-notifications-empty-settings',
+		label: 'desktop Settings->Notifications header Back'
+	});
+
+	await openSettingsFromNotifications();
+	await assertSettingsToNotificationsContinuity('history-back', {
+		expectedFocusAttr: 'data-notifications-settings',
+		label: 'desktop Settings->Notifications history Back'
+	});
+
+	// 2) Desktop sidebar collapsed while Settings is open: collapse tracks updated sidebar edge.
+	await openSettingsFromNotifications();
+	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
+	await waitFor(`document.querySelector('[data-state="collapsed"][data-collapsible="icon"]')`);
+	await app.waitForAnimations('[data-sidebar="panel"]');
+	await assertSettingsToNotificationsContinuity('header-back', {
+		expectedFocusAttr: 'data-notifications-settings',
+		label: 'desktop Settings->Notifications after sidebar collapse'
+	});
+	// Restore sidebar expanded state.
+	await page.click('[data-sidebar="header"] [data-sidebar="trigger"]');
+	await waitFor(`document.querySelector('[data-state="expanded"]')`);
+	await app.waitForAnimations('[data-sidebar="panel"]');
+
+	// 3) Rapid double-Back during Settings -> Notifications collapse skips Notifications to Account menu.
+	await openSettingsFromNotifications();
+	await evaluate(`(() => {
+		history.back();
+		requestAnimationFrame(() => history.back());
+	})()`);
+	await waitFor(
+		`!document.querySelector('[data-content-overlay]') && !!document.querySelector('[data-account-menu-content][data-state="open"]')`
+	);
+	assert.equal(
+		await evaluate(`document.activeElement?.hasAttribute('data-account-menu-notifications')`),
+		true,
+		'rapid double-Back mid-collapse lands on Account menu with Notifications focused'
+	);
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+
+	// 4) Desktop reduced motion: zero blank frames and clean instant swap.
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+	await openSettingsFromNotifications();
+	await assertSettingsToNotificationsContinuity('header-back', {
+		reducedMotion: true,
+		expectedFocusAttr: 'data-notifications-settings',
+		label: 'reduced-motion Settings->Notifications header Back'
+	});
+
+	// 5) Mobile (< 640px) normal motion: smooth collapse-then-reveal to compact Notifications.
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await app.viewport(480, 800);
+	await page.goto(`/app/chat/twitch/maya?${params}`, { waitUntil: 'domcontentloaded' });
+	await waitFor(`!!document.querySelector('[data-sidebar="trigger"]')`);
+
+	await page.locator('[data-sidebar="trigger"]').click();
+	await waitFor(`!!document.querySelector('[data-sidebar="sidebar"][data-mobile="true"]')`);
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-notifications]')`);
+	await evaluate(`document.querySelector('[data-account-menu-notifications]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="notifications"][data-overlay-state="open"]')`
+	);
+	await evaluate(`document.querySelector('[data-notifications-settings]').click()`);
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+	);
+	await assertSettingsToNotificationsContinuity('header-back', {
+		expectedFocusAttr: 'data-notifications-settings',
+		label: 'mobile Settings->Notifications header Back'
+	});
+});
