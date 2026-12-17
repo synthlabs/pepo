@@ -3,7 +3,8 @@
 	import { Toaster } from '$lib/components/ui/sonner/index.ts';
 	import { commands } from '$lib/bindings';
 	import { checkForAppUpdates } from '$utils/updater';
-	import { updateNative } from './native.svelte';
+	import RootLayout from '../../../../../src/routes/+layout.svelte';
+	import { startupMode, startupRoute, updateNative } from './native.svelte';
 
 	let theme = $state<'dark' | 'light'>('dark');
 
@@ -17,7 +18,9 @@
 				'https://github.com/synthlabs/pepo/releases/latest',
 				{
 					isWindows: false,
-					relaunch: () => commands.relaunchAfterUpdate(),
+					relaunch: async () => {
+						await commands.relaunchAfterUpdate();
+					},
 					...options
 				}
 			);
@@ -26,6 +29,23 @@
 	});
 </script>
 
-<div class="bg-background text-foreground flex h-dvh w-dvw items-center justify-center"></div>
+{#if startupMode}
+	<RootLayout>
+		<div
+			class="bg-background text-foreground flex h-dvh w-dvw items-center justify-center"
+			data-startup-route={startupRoute.pathname}
+		>
+			{#if startupRoute.pathname === '/'}
+				<main data-startup-view="login">Login screen</main>
+			{:else if startupRoute.pathname === '/app'}
+				<main data-startup-view="app">App home</main>
+			{:else}
+				<main data-startup-view="chat">Chat room {startupRoute.pathname}</main>
+			{/if}
+		</div>
+	</RootLayout>
+{:else}
+	<div class="bg-background text-foreground flex h-dvh w-dvw items-center justify-center"></div>
 
-<Toaster {theme} position="bottom-right" />
+	<Toaster {theme} position="bottom-right" />
+{/if}
