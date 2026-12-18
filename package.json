@@ -74,5 +74,9 @@
 		"@tauri-apps/plugin-window-state": "^2.5.1",
 		"tauri-svelte-synced-store": "github:synthlabs/tauri-svelte-synced-store"
 	},
-	"packageManager": "pnpm@12.29.0"
+	"packageManager": "pnpm@12.29.0",
+	"imports": {
+		"#lib": "./src/lib/index.ts",
+		"#lib/*": "./src/lib/*"
+	}
 }
