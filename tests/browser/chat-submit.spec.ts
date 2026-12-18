@@ -1390,3 +1390,191 @@ test('bare-word emote Tab completion (picker + inline), mid-sentence :emote reco
 
 	await run('delete chatNative.usageCounts; delete chatNative.fixtures');
 });
+
+test('sent-message history recalls per-channel messages with Up/Down, preserves drafts, and respects pickers and logout', async ({
+	app
+}) => {
+	const { run, wait, type, submit, settle, pressKey } = await openChatSubmit(app);
+
+	const caret = () =>
+		run<{ start: number | null; end: number | null }>(
+			`({ start: ${INPUT}.selectionStart, end: ${INPUT}.selectionEnd })`
+		);
+
+	// Empty history: Up and Down are no-ops and do not wipe unsent input.
+	await type('unsent before history');
+	await pressKey('ArrowUp');
+	assert.equal(await run(`${INPUT}.value`), 'unsent before history');
+	await pressKey('ArrowDown');
+	assert.equal(await run(`${INPUT}.value`), 'unsent before history');
+	await type('');
+
+	// Send messages including a consecutive duplicate (collapsed) and a non-consecutive duplicate (kept).
+	for (const text of ['first', 'second', 'second', 'third', 'first']) {
+		const idx = await submit(text);
+		await settle(idx);
+	}
+
+	// Unsent draft is saved on first ArrowUp and restored on ArrowDown past newest; caret stays at end.
+	await type('draft in progress');
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'first'`);
+	assert.deepEqual(await caret(), { start: 5, end: 5 });
+
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'third'`);
+	assert.deepEqual(await caret(), { start: 5, end: 5 });
+
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'second'`);
+	assert.deepEqual(await caret(), { start: 6, end: 6 });
+
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'first'`);
+	assert.deepEqual(await caret(), { start: 5, end: 5 });
+
+	// Clamping at oldest entry keeps value and caret at end.
+	await pressKey('ArrowUp');
+	assert.equal(await run(`${INPUT}.value`), 'first');
+	assert.deepEqual(await caret(), { start: 5, end: 5 });
+
+	// Step forward back through history to the saved draft.
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'second'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'third'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'first'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'draft in progress'`);
+	assert.deepEqual(await caret(), { start: 17, end: 17 });
+
+	// Editing a recalled message then pressing Up/Down discards the unsubmitted edit.
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'first'`);
+	await type('first edited');
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'third'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'first'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'draft in progress'`);
+
+	// Editing a recalled message and sending records the edited message and resets navigation.
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'first'`);
+	await type('first revised');
+	const revisedIdx = await run<number>('chatNative.calls.length');
+	await pressKey('Enter');
+	await wait(`chatNative.calls.length === ${revisedIdx + 1}`);
+	await settle(revisedIdx);
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'first revised'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === ''`);
+
+	// Failed/rejected sends are recorded immediately on submit, while blocked sends during sendPending are not.
+	const rejectedIdx = await submit('will fail');
+	await type('blocked while pending');
+	await run(`${FORM}.requestSubmit()`);
+	assert.equal(await run('chatNative.calls.length'), rejectedIdx + 1);
+	await settle(rejectedIdx, failure('rejected'));
+	await type('');
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'will fail'`);
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'first revised'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === 'will fail'`);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === ''`);
+
+	// Modifier keys (Shift+ArrowUp) do not trigger history recall.
+	await type('keep with shift');
+	await pressKey('ArrowUp', true);
+	assert.equal(await run(`${INPUT}.value`), 'keep with shift');
+
+	// Per-channel isolation and survival across channel switches.
+	await run(`chatNative.navigate('other')`);
+	await wait(`chatNative.joins.at(-1) === 'other'`);
+	await run(`${INPUT}.focus()`);
+	await pressKey('ArrowUp');
+	assert.equal(await run(`${INPUT}.value`), '', 'other channel starts with empty history');
+	const otherIdx = await submit('hello other');
+	await settle(otherIdx);
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'hello other'`);
+
+	await run(`chatNative.navigate('maya')`);
+	await wait(`chatNative.joins.at(-1) === 'maya'`);
+	await run(`${INPUT}.focus()`);
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'will fail'`);
+
+	// Recalling messages with @mention or :emote tokens does not open autocomplete pickers.
+	await run(
+		`chatNative.mentionFixtures = [
+			{ user: { user_id: '10', login: 'alice', display_name: 'Alice' } },
+			{ user: { user_id: '11', login: 'alicia', display_name: 'Alicia' } }
+		]`
+	);
+	const tokenIdx = await submit('@ali :ka');
+	await settle(tokenIdx);
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === '@ali :ka'`);
+	await delay(120);
+	assert.equal(await run(`!!document.querySelector('[data-mention-picker]')`), false);
+	assert.equal(await run(`!!document.querySelector('[data-emote-picker]')`), false);
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === ''`);
+
+	// Mention picker ArrowUp/ArrowDown takes precedence over sent-message history.
+	await type('@al');
+	await wait(`document.querySelectorAll('[data-mention-picker] [role="option"]').length === 2`);
+	await pressKey('ArrowDown');
+	assert.equal(
+		await run(
+			`document.querySelector('[data-mention-picker] [aria-selected="true"]')?.textContent?.includes('Alicia')`
+		),
+		true
+	);
+	assert.equal(await run(`${INPUT}.value`), '@al');
+	await pressKey('ArrowUp');
+	assert.equal(
+		await run(
+			`document.querySelector('[data-mention-picker] [aria-selected="true"]')?.textContent?.includes('Alice')`
+		),
+		true
+	);
+	assert.equal(await run(`${INPUT}.value`), '@al');
+	await pressKey('Escape');
+	await wait(`!document.querySelector('[data-mention-picker]')`);
+
+	// Emote picker open prevents ArrowUp from overwriting the composer with sent history.
+	await type(':ka');
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
+	await pressKey('ArrowUp');
+	assert.equal(await run(`${INPUT}.value`), ':ka');
+	await pressKey('Escape');
+	await wait(`!document.querySelector('[data-emote-picker]')`);
+
+	// Logout clears history across channels.
+	await run(
+		`chatNative.setAuth({ phase: 'unauthorized', device_code: '', verification_uri: '', token: null })`
+	);
+	await run('new Promise(resolve => requestAnimationFrame(resolve))');
+	await run(
+		`chatNative.setAuth({ phase: 'authorized', device_code: '', verification_uri: '', token: { user_id: '2', login: 'jerod', profile_image_url: '' } })`
+	);
+	await run('new Promise(resolve => requestAnimationFrame(resolve))');
+	await type('');
+	await pressKey('ArrowUp');
+	assert.equal(await run(`${INPUT}.value`), '');
+	await run(`chatNative.navigate('other')`);
+	await wait(`chatNative.joins.at(-1) === 'other'`);
+	await run(`${INPUT}.focus()`);
+	await pressKey('ArrowUp');
+	assert.equal(await run(`${INPUT}.value`), '');
+
+	await run('delete chatNative.mentionFixtures');
+});

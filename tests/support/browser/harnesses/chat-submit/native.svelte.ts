@@ -44,6 +44,13 @@ export const native: any = (window.chatNative = {
 	navigate(id: string) {
 		page.params = { provider: 'twitch', id };
 	},
+	setAuth(next: Record<string, unknown>) {
+		const store = sharedStores.get('auth_state');
+		if (store) {
+			store.obj = structuredClone(next);
+			store.revision = (store.revision ?? 0) + 1;
+		}
+	},
 	resolve(index: number, result: { status: string; error?: unknown; data?: unknown }) {
 		if (result.status === 'error') this.requests[index].reject(result.error);
 		else this.requests[index].resolve(result.data);

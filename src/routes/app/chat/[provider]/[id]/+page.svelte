@@ -34,6 +34,7 @@
 		type EmoteCompletionMode
 	} from '#lib/chat/send-diagnostics.ts';
 	import { captureChatSendError } from '#lib/chat/send-errors.ts';
+	import { roomHistoryKey } from '#lib/chat/sent-history.ts';
 	import { openUserCard } from '#lib/chat/user-card.ts';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
@@ -42,6 +43,7 @@
 	} from '#lib/overlay/content-overlay.svelte.ts';
 	import { authState } from '#lib/stores/auth.svelte.ts';
 	import { setLiveChatVisibility } from '#lib/stores/notifications.svelte.ts';
+	import { sentMessageHistory } from '#lib/stores/sent-history.svelte.ts';
 	import { getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
 	import { cn } from '#lib/utils.ts';
 	import Logger from '$utils/log';
@@ -55,6 +57,8 @@
 	let chatInputEl = $state<HTMLInputElement>();
 	let channel_name: string = $derived(page.params.id ?? '');
 	let provider = $derived(page.params.provider ?? '');
+	let roomKey = $derived(roomHistoryKey(provider, channel_name));
+	let historyNavigator = $derived(sentMessageHistory.createNavigator(roomKey));
 	let chatInput = $state('');
 	const composerDiagnostics = new ComposerDiagnostics();
 	let hasInput = $derived(chatInput.length > 0);
@@ -170,6 +174,8 @@
 		const channel = channel_name;
 		const broadcasterId = channelInfo.broadcaster_id;
 		const attempt = composerDiagnostics.begin(message, channel, broadcasterId, Logger);
+		sentMessageHistory.record(roomKey, message);
+		historyNavigator.reset();
 		sendPending = true;
 		chatInput = '';
 		closeMentionPicker();
@@ -726,6 +732,32 @@
 				closeEmotePicker();
 			}
 			return;
+		}
+		if (
+			event.currentTarget === chatInputEl &&
+			!event.isComposing &&
+			!event.altKey &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.shiftKey &&
+			(event.key === 'ArrowUp' || event.key === 'ArrowDown')
+		) {
+			const step =
+				event.key === 'ArrowUp' ? historyNavigator.previous(chatInput) : historyNavigator.next();
+			if (step.handled) {
+				event.preventDefault();
+				if (step.value !== null) {
+					closeMentionPicker();
+					dismissedMention = null;
+					closeEmotePicker();
+					dismissedColon = null;
+					clearInlineEmoteCycle();
+					chatInput = step.value;
+					composerDiagnostics.reset();
+					restoreChatInputFocus(step.value.length);
+				}
+				return;
+			}
 		}
 		if (inlineEmoteCycle) {
 			if (event.isComposing) return;
