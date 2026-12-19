@@ -212,4 +212,10 @@ impl EmoteProvider<MultiCache> for TwitchProvider {
         }
         MultiCache::new(caches)
     }
+
+    #[cfg(feature = "memory-diagnostics")]
+    fn cache_stats(&self) -> super::EmoteProviderCacheStats {
+        let store = self.cache.lock().unwrap();
+        super::summarize_provider_cache(&store, Some(USER_EMOTES_SCOPE_KEY))
+    }
 }

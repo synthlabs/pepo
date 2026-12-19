@@ -68,6 +68,15 @@ pub struct StoreMetrics {
     pub history_limit_per_channel: usize,
 }
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryDiagnostics {
+    pub unjoined_channels: usize,
+    pub unjoined_messages: usize,
+    pub badge_refs: usize,
+    pub badge_bytes: usize,
+}
+
 pub trait MessageRepository: Send {
     fn insert(
         &mut self,
@@ -113,6 +122,13 @@ pub trait MessageRepository: Send {
     fn stale_timestamps(&self, generation: u64) -> HashSet<String>;
     fn refresh_timestamp_labels(&mut self, generation: u64, labels: &HashMap<String, String>);
     fn metrics(&self) -> StoreMetrics;
+    #[cfg(feature = "memory-diagnostics")]
+    fn diagnostics(
+        &self,
+        _joined_logins: &HashMap<ProviderId, HashSet<String>>,
+    ) -> HistoryDiagnostics {
+        HistoryDiagnostics::default()
+    }
     fn clear(&mut self);
 }
 
@@ -397,6 +413,44 @@ impl MessageRepository for MemoryRepository {
     fn metrics(&self) -> StoreMetrics {
         self.metrics.clone()
     }
+    #[cfg(feature = "memory-diagnostics")]
+    fn diagnostics(
+        &self,
+        joined_logins: &HashMap<ProviderId, HashSet<String>>,
+    ) -> HistoryDiagnostics {
+        let mut stats = HistoryDiagnostics::default();
+        for (provider_id, provider_rooms) in &self.providers {
+            let joined = joined_logins.get(provider_id);
+            let joined_ids: HashSet<&str> = joined
+                .into_iter()
+                .flat_map(|logins| logins.iter())
+                .filter_map(|login| provider_rooms.logins.get(login).map(String::as_str))
+                .collect();
+            for (broadcaster_id, room) in &provider_rooms.rooms {
+                if room.is_empty() {
+                    continue;
+                }
+                let is_joined = joined_ids.contains(broadcaster_id.as_str())
+                    || joined.is_some_and(|logins| {
+                        room.back().is_some_and(|entry| {
+                            logins.contains(&entry.message.login().to_ascii_lowercase())
+                        })
+                    });
+                if !is_joined {
+                    stats.unjoined_channels += 1;
+                    stats.unjoined_messages += room.len();
+                }
+                for entry in room {
+                    if let Some(chat) = entry.message.as_chat() {
+                        stats.badge_refs += chat.badges.len();
+                        stats.badge_bytes +=
+                            estimated_badge_vec_bytes(&chat.badges, chat.badges.capacity());
+                    }
+                }
+            }
+        }
+        stats
+    }
     fn clear(&mut self) {
         self.providers.clear();
         self.metrics = StoreMetrics {
@@ -445,6 +499,33 @@ fn string_vec(values: &Vec<String>) -> usize {
     values.capacity() * std::mem::size_of::<String>()
         + values.iter().map(String::capacity).sum::<usize>()
 }
+pub(crate) fn estimated_badge_ref_owned_bytes(badge: &crate::types::BadgeRef) -> usize {
+    let b = &badge.badge;
+    strings(&[
+        &badge.set_id,
+        &badge.id,
+        &badge.info,
+        &b.set_id,
+        &b.id,
+        &b.image_url_1x,
+        &b.image_url_2x,
+        &b.image_url_4x,
+        &b.title,
+        &b.description,
+    ])
+}
+
+pub(crate) fn estimated_badge_vec_bytes(
+    badges: &[crate::types::BadgeRef],
+    capacity: usize,
+) -> usize {
+    capacity * std::mem::size_of::<crate::types::BadgeRef>()
+        + badges
+            .iter()
+            .map(estimated_badge_ref_owned_bytes)
+            .sum::<usize>()
+}
+
 pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
     use crate::message::Fragment;
     let mut bytes = std::mem::size_of::<ChannelMessage>()
@@ -462,7 +543,7 @@ pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
             &m.color,
         ])
         + m.fragments.capacity() * std::mem::size_of::<Fragment>()
-        + m.badges.capacity() * std::mem::size_of::<crate::types::BadgeRef>();
+        + estimated_badge_vec_bytes(&m.badges, m.badges.capacity());
     for fragment in &m.fragments {
         bytes += match fragment {
             Fragment::Text(f) => f.text.capacity(),
@@ -489,22 +570,82 @@ pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
             }
         };
     }
-    for badge in &m.badges {
-        bytes += strings(&[&badge.set_id, &badge.id, &badge.info]);
-        // Badge metadata is owned by the history record as well.
-        let b = &badge.badge;
-        bytes += strings(&[
-            &b.set_id,
-            &b.id,
-            &b.image_url_1x,
-            &b.image_url_2x,
-            &b.image_url_4x,
-            &b.title,
-            &b.description,
-        ]);
-    }
     if let Some(t) = &m.translation {
         bytes += strings(&[&t.source_language, &t.target_language, &t.translated_text]);
     }
     bytes
+}
+
+#[cfg(all(test, feature = "memory-diagnostics"))]
+mod diagnostics_tests {
+    use super::*;
+    use crate::badgemanager::Badge;
+    use crate::types::BadgeRef;
+
+    fn chat_entry(
+        broadcaster_id: &str,
+        login: &str,
+        id: &str,
+        badges: Vec<BadgeRef>,
+    ) -> ChatTimelineEntry {
+        let mut msg: ChannelMessage = serde_json::from_value(serde_json::json!({
+            "ts": "2026-12-19T00:00:00Z",
+            "broadcaster_user_id": broadcaster_id,
+            "broadcaster_user_login": login,
+            "broadcaster_user_name": login,
+            "chatter_user_id": "chatter-1",
+            "chatter_user_login": "chatter",
+            "chatter_user_name": "Chatter",
+            "message_id": id,
+            "text": "hi",
+            "fragments": [],
+            "message_type": "text",
+            "badges": [],
+            "color": "#ffffff",
+            "translation": null,
+            "index": 0,
+            "channel_sequence": 0
+        }))
+        .unwrap();
+        msg.badges = badges;
+        ChatTimelineEntry::Chat(msg)
+    }
+
+    #[test]
+    fn memory_repository_diagnostics_reports_unjoined_history_and_badges() {
+        let mut repo = MemoryRepository::new(10);
+        let badge = BadgeRef {
+            set_id: "subscriber".into(),
+            id: "12".into(),
+            info: "12".into(),
+            badge: Badge {
+                set_id: "subscriber".into(),
+                id: "12".into(),
+                image_url_1x: "https://static-cdn.jtvnw.net/badges/v1/sub/1".into(),
+                image_url_2x: "https://static-cdn.jtvnw.net/badges/v1/sub/2".into(),
+                image_url_4x: "https://static-cdn.jtvnw.net/badges/v1/sub/3".into(),
+                title: "1-Year Subscriber".into(),
+                description: "Subscribed for 12 months".into(),
+            },
+        };
+        repo.insert(
+            ProviderId::TWITCH,
+            chat_entry("b1", "joined_room", "m1", vec![badge.clone()]),
+        );
+        repo.insert(
+            ProviderId::TWITCH,
+            chat_entry("b2", "left_room", "m2", vec![badge.clone(), badge]),
+        );
+        repo.insert(
+            ProviderId::TWITCH,
+            chat_entry("b2", "left_room", "m3", Vec::new()),
+        );
+
+        let joined = HashMap::from([(ProviderId::TWITCH, HashSet::from(["joined_room".into()]))]);
+        let stats = repo.diagnostics(&joined);
+        assert_eq!(stats.unjoined_channels, 1);
+        assert_eq!(stats.unjoined_messages, 2);
+        assert_eq!(stats.badge_refs, 3);
+        assert!(stats.badge_bytes > 3 * std::mem::size_of::<BadgeRef>());
+    }
 }

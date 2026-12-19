@@ -297,6 +297,19 @@ struct Flight {
     sender: watch::Sender<Option<LookupResult>>,
 }
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserCardDiagnostics {
+    pub tracked: usize,
+    pub shown: usize,
+    pub pinned: usize,
+    pub standby: bool,
+    pub standby_ready: bool,
+    pub flights: usize,
+    pub badge_refs: usize,
+    pub badge_bytes: usize,
+}
+
 #[derive(Default)]
 pub struct UserCardRuntime {
     registry: Mutex<Registry>,
@@ -316,6 +329,36 @@ impl UserCardRuntime {
             .cards
             .get(label)
             .map(|card| card.provider.id())
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    pub fn diagnostics(&self) -> UserCardDiagnostics {
+        let registry = self.registry.lock().unwrap();
+        let mut stats = UserCardDiagnostics {
+            tracked: registry.cards.len(),
+            standby: registry.standby.is_some(),
+            standby_ready: registry
+                .standby
+                .as_ref()
+                .is_some_and(|standby| standby.native_ready),
+            ..Default::default()
+        };
+        for card in registry.cards.values() {
+            if card.shown {
+                stats.shown += 1;
+            }
+            if card.state.pinned {
+                stats.pinned += 1;
+            }
+            if let Some(badges) = &card.state.badges {
+                stats.badge_refs += badges.len();
+                stats.badge_bytes +=
+                    crate::chat::store::estimated_badge_vec_bytes(badges, badges.capacity());
+            }
+        }
+        drop(registry);
+        stats.flights = self.flights.lock().unwrap().len();
+        stats
     }
 
     pub fn close_all(&self, app: &AppHandle) {

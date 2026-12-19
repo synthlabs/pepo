@@ -41,6 +41,15 @@ pub const FEED_CAPACITY: usize = 1024;
 pub const DELIVERY_WINDOW: usize = 128;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Debug, Default)]
+pub struct ChatEngineDiagnostics {
+    pub joined_channels: usize,
+    pub store: StoreMetrics,
+    pub history: store::HistoryDiagnostics,
+    pub users: users::UserDirectoryDiagnostics,
+}
+
 #[derive(Clone, Debug, Serialize, specta::Type)]
 pub struct ChatFeedContext {
     pub epoch: String,
@@ -1131,6 +1140,33 @@ impl ChatEngine {
     }
     pub fn metrics(&self) -> StoreMetrics {
         self.state.lock().unwrap().repository.metrics()
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    pub fn diagnostics(&self) -> ChatEngineDiagnostics {
+        let state = self.state.lock().unwrap();
+        let joined_channels: usize = state
+            .providers
+            .values()
+            .map(|rooms| rooms.status.joined)
+            .sum();
+        let joined_logins: HashMap<ProviderId, std::collections::HashSet<String>> = state
+            .providers
+            .iter()
+            .map(|(provider, rooms)| (*provider, rooms.membership.selected.clone()))
+            .collect();
+        let store = state.repository.metrics();
+        let history = state.repository.diagnostics(&joined_logins);
+        let mut users = users::UserDirectoryDiagnostics::default();
+        for directory in state.users.values() {
+            users.add_assign(directory.diagnostics());
+        }
+        ChatEngineDiagnostics {
+            joined_channels,
+            store,
+            history,
+            users,
+        }
     }
 
     pub fn record_sent_message(

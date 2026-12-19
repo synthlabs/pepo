@@ -34,6 +34,8 @@ mod emotemanager;
 mod eventsub;
 mod internal;
 mod logging;
+#[cfg(feature = "memory-diagnostics")]
+mod memory_diagnostics;
 mod message;
 mod network;
 use network::{
@@ -52,8 +54,8 @@ use usercard::{
 };
 
 type SharedEventSubManager = Mutex<EventSubManager>;
-type SharedBadgeManager = Mutex<BadgeManager>;
-type SharedEmoteManager = Mutex<EmoteManager>;
+pub(crate) type SharedBadgeManager = Mutex<BadgeManager>;
+pub(crate) type SharedEmoteManager = Mutex<EmoteManager>;
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const APP_SETTINGS_KEY: &str = "app_settings";
@@ -1063,6 +1065,9 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
 
             // Single long-lived token maintenance loop; see token_refresh_supervisor.
             tauri::async_runtime::spawn(token_refresh_supervisor(app.handle().clone()));
+
+            #[cfg(feature = "memory-diagnostics")]
+            memory_diagnostics::start_runtime_heartbeat();
 
             #[cfg(debug_assertions)]
             window.open_devtools();

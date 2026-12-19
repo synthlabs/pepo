@@ -158,7 +158,10 @@ impl ChatRuntime {
                     engine.clone(),
                     app.translation(),
                 )),
-                tauri::async_runtime::spawn(run_diagnostics(engine.clone())),
+                tauri::async_runtime::spawn(run_diagnostics_with_app(
+                    engine.clone(),
+                    Some(app.clone()),
+                )),
                 tauri::async_runtime::spawn(run_user_directory_sync(engine.clone())),
             ]);
             *session = Some(ChatSession {
@@ -687,6 +690,12 @@ pub fn search_mention_users(
 }
 
 pub async fn run_diagnostics(engine: Arc<ChatEngine>) {
+    run_diagnostics_with_app(engine, None).await;
+}
+
+async fn run_diagnostics_with_app(engine: Arc<ChatEngine>, app: Option<AppHandle>) {
+    #[cfg(not(feature = "memory-diagnostics"))]
+    let _ = &app;
     let mut changed = engine.changed.subscribe();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(60),
@@ -703,6 +712,10 @@ pub async fn run_diagnostics(engine: Arc<ChatEngine>) {
                     retained_messages = metrics.retained_messages, history_limit_per_channel = metrics.history_limit_per_channel,
                     estimated_history_bytes = metrics.estimated_history_bytes,
                     estimated_history_gb = %format_args!("{estimated_history_gb:.9}"), "chat store summary");
+                #[cfg(feature = "memory-diagnostics")]
+                if let Some(app) = &app {
+                    crate::memory_diagnostics::log_memory_diagnostics(app, &engine).await;
+                }
             }
             result = changed.changed() => {
                 if result.is_err() || !engine.active() { break; }

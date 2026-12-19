@@ -102,6 +102,7 @@ required-features = ["gen_bindings"]
 
 [features]
 gen_bindings = []
+memory-diagnostics = []
 
 [lib]
 crate-type = ["rlib"]

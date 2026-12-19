@@ -77,6 +77,19 @@ pub struct Badge {
     pub description: String,
 }
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BadgeManagerDiagnostics {
+    pub global_sets: usize,
+    pub global_versions: usize,
+    pub scoped_channels: usize,
+    pub scoped_sets: usize,
+    pub scoped_versions: usize,
+    pub ephemeral_scopes: usize,
+    pub ephemeral_sets: usize,
+    pub ephemeral_versions: usize,
+}
+
 #[derive(Clone)]
 pub struct BadgeManager {
     token_manager: Option<TokenManager>,
@@ -303,6 +316,36 @@ impl BadgeManager {
         self.ephemeral.lock().unwrap().clear();
     }
 
+    #[cfg(feature = "memory-diagnostics")]
+    pub fn diagnostics(&self) -> BadgeManagerDiagnostics {
+        let mut stats = BadgeManagerDiagnostics::default();
+        {
+            let global = self.global_badges.lock().unwrap();
+            stats.global_sets = global.len();
+            stats.global_versions = global.values().map(|set| set.versions.len()).sum();
+        }
+        {
+            let scoped = self.scoped_badges.lock().unwrap();
+            stats.scoped_channels = scoped.len();
+            for sets in scoped.values() {
+                stats.scoped_sets += sets.len();
+                stats.scoped_versions += sets.values().map(|set| set.versions.len()).sum::<usize>();
+            }
+        }
+        {
+            let ephemeral = self.ephemeral.lock().unwrap();
+            for channels in ephemeral.values() {
+                stats.ephemeral_scopes += channels.len();
+                for sets in channels.values() {
+                    stats.ephemeral_sets += sets.len();
+                    stats.ephemeral_versions +=
+                        sets.values().map(|set| set.versions.len()).sum::<usize>();
+                }
+            }
+        }
+        stats
+    }
+
     fn store_global_badges(&self, badge_sets: Vec<BadgeSet>, provider_settings: &ProviderSettings) {
         self.persistence
             .save_scope(GLOBAL_SCOPE_KEY, badge_sets.clone(), provider_settings);
@@ -471,5 +514,53 @@ mod tests {
         manager.register_ephemeral_channel(first, "1234".into(), Vec::new());
         assert!(manager.get_ephemeral_sync(first, "same", "1234").is_none());
         assert!(manager.get_ephemeral_sync(second, "same", "1234").is_some());
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    #[test]
+    fn badge_manager_diagnostics_counts_global_scoped_and_ephemeral_sets() {
+        let persistence = MemoryBadgeMetadataStore::new(NOW);
+        persistence.insert(
+            GLOBAL_SCOPE_KEY,
+            vec![badge_set("moderator", "1", "https://example.com/mod.png")],
+            NOW,
+        );
+        persistence.insert(
+            "chan-1",
+            vec![BadgeSet {
+                set_id: "subscriber".into(),
+                versions: vec![
+                    Badge {
+                        set_id: "subscriber".into(),
+                        id: "0".into(),
+                        ..Default::default()
+                    },
+                    Badge {
+                        set_id: "subscriber".into(),
+                        id: "12".into(),
+                        ..Default::default()
+                    },
+                ],
+            }],
+            NOW,
+        );
+        let manager = BadgeManager::with_persistence_for_test(persistence);
+        manager.hydrate_global(&ProviderSettings::default());
+        manager.hydrate_channel("chan-1", &ProviderSettings::default());
+        manager.register_ephemeral_channel(
+            ProviderId::new("custom"),
+            "room-1".into(),
+            vec![badge_set("vip", "1", "https://example.com/vip.png")],
+        );
+
+        let stats = manager.diagnostics();
+        assert_eq!(stats.global_sets, 1);
+        assert_eq!(stats.global_versions, 1);
+        assert_eq!(stats.scoped_channels, 1);
+        assert_eq!(stats.scoped_sets, 1);
+        assert_eq!(stats.scoped_versions, 2);
+        assert_eq!(stats.ephemeral_scopes, 1);
+        assert_eq!(stats.ephemeral_sets, 1);
+        assert_eq!(stats.ephemeral_versions, 1);
     }
 }

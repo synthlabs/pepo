@@ -341,3 +341,40 @@ fn apply_cached_user_populates_channel_scoped_metadata_and_detects_changes() {
     assert!(apply_cached_user(&mut state, &provider, &cached, "room-b"));
     assert!(state.badges.is_none());
 }
+
+#[cfg(feature = "memory-diagnostics")]
+#[test]
+fn user_card_runtime_diagnostics_tracks_cards_standby_and_badges() {
+    let runtime = UserCardRuntime::default();
+    {
+        let mut registry = runtime.registry.lock().unwrap();
+        insert(
+            &mut registry,
+            "user-card-1",
+            target(Some("1"), "alice", "room-a"),
+            1,
+        );
+        let card = registry.cards.get_mut("user-card-1").unwrap();
+        card.shown = true;
+        card.state.pinned = true;
+        card.state.badges = Some(vec![BadgeRef {
+            set_id: "moderator".into(),
+            id: "1".into(),
+            info: String::new(),
+            badge: Default::default(),
+        }]);
+        let gen = registry.begin_standby_schedule().unwrap();
+        assert!(registry.begin_standby_build(gen, "user-card-2".into(), UserCardChrome::Compact));
+        assert!(registry.finish_standby_build(gen, "user-card-2"));
+    }
+
+    let stats = runtime.diagnostics();
+    assert_eq!(stats.tracked, 1);
+    assert_eq!(stats.shown, 1);
+    assert_eq!(stats.pinned, 1);
+    assert!(stats.standby);
+    assert!(stats.standby_ready);
+    assert_eq!(stats.flights, 0);
+    assert_eq!(stats.badge_refs, 1);
+    assert!(stats.badge_bytes >= std::mem::size_of::<BadgeRef>());
+}

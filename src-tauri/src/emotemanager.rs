@@ -25,6 +25,18 @@ type SharedProviders = Arc<Mutex<Vec<ProviderRef>>>;
 type SharedMap<V> = Arc<Mutex<HashMap<String, V>>>;
 type EphemeralEmotes = HashMap<ProviderId, HashMap<String, super::emote::cache::EmoteCache>>;
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmoteManagerDiagnostics {
+    pub twitch: crate::emote::providers::EmoteProviderCacheStats,
+    pub bttv: crate::emote::providers::EmoteProviderCacheStats,
+    pub ffz: crate::emote::providers::EmoteProviderCacheStats,
+    pub seventv: crate::emote::providers::EmoteProviderCacheStats,
+    pub ephemeral_scopes: usize,
+    pub ephemeral_emotes: usize,
+    pub name_cache_entries: usize,
+}
+
 #[derive(Clone)]
 pub struct EmoteManager {
     pub providers: SharedProviders,
@@ -226,6 +238,32 @@ impl EmoteManager {
 
     pub fn clear_ephemeral(&self) {
         self.ephemeral.lock().unwrap().clear();
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    pub fn diagnostics(&self) -> EmoteManagerDiagnostics {
+        let mut stats = EmoteManagerDiagnostics::default();
+        let providers: Vec<ProviderRef> = self.providers.lock().unwrap().clone();
+        for provider in providers {
+            let cache_stats = provider.cache_stats();
+            match provider.get_id() {
+                EmoteProviderId::Twitch => stats.twitch = cache_stats,
+                EmoteProviderId::Bttv => stats.bttv = cache_stats,
+                EmoteProviderId::Ffz => stats.ffz = cache_stats,
+                EmoteProviderId::Seventv => stats.seventv = cache_stats,
+            }
+        }
+        {
+            let ephemeral = self.ephemeral.lock().unwrap();
+            for scopes in ephemeral.values() {
+                stats.ephemeral_scopes += scopes.len();
+                for cache in scopes.values() {
+                    stats.ephemeral_emotes += cache.len();
+                }
+            }
+        }
+        stats.name_cache_entries = self.name_cache.lock().unwrap().len();
+        stats
     }
 
     pub fn get_emote_cache(&self, scope: String, emote_settings: &EmoteSettings) -> MultiCache {
@@ -535,5 +573,43 @@ mod tests {
                 .score_for("Alpha"),
             (0, 0, 0, 0)
         );
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    #[test]
+    fn emote_manager_diagnostics_aggregates_provider_and_ephemeral_caches() {
+        let persistence = MemoryEmoteMetadataStore::new(NOW);
+        persistence.insert(
+            EmoteProviderId::Bttv,
+            GLOBAL_SCOPE_KEY,
+            vec![emote("GlobalOne")],
+            NOW,
+        );
+        persistence.insert(
+            EmoteProviderId::Bttv,
+            "chan-a",
+            vec![emote("ChanOne"), emote("ChanTwo")],
+            NOW,
+        );
+        let manager = EmoteManager::with_persistence_for_test(persistence);
+        manager.preload(
+            "chan-a",
+            &bttv_only_settings(),
+            &ProviderSettings::default(),
+        );
+        manager.register_ephemeral_channel(
+            ProviderId::new("custom"),
+            "room-1".into(),
+            vec![emote("EphOne")],
+        );
+
+        let stats = manager.diagnostics();
+        assert_eq!(stats.bttv.scopes, 2);
+        assert_eq!(stats.bttv.global_emotes, 1);
+        assert_eq!(stats.bttv.channel_scopes, 1);
+        assert_eq!(stats.bttv.channel_emotes, 2);
+        assert_eq!(stats.bttv.total_emotes, 3);
+        assert_eq!(stats.ephemeral_scopes, 1);
+        assert_eq!(stats.ephemeral_emotes, 1);
     }
 }

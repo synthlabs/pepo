@@ -87,6 +87,33 @@ impl From<twitch_api::helix::users::User> for UserProfile {
     }
 }
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserDirectoryDiagnostics {
+    pub entries: usize,
+    pub logins: usize,
+    pub recency: usize,
+    pub channel_entries: usize,
+    pub badge_buckets: usize,
+    pub badge_refs: usize,
+    pub badge_bytes: usize,
+    pub estimated_bytes: usize,
+}
+
+#[cfg(feature = "memory-diagnostics")]
+impl UserDirectoryDiagnostics {
+    pub fn add_assign(&mut self, other: Self) {
+        self.entries += other.entries;
+        self.logins += other.logins;
+        self.recency += other.recency;
+        self.channel_entries += other.channel_entries;
+        self.badge_buckets += other.badge_buckets;
+        self.badge_refs += other.badge_refs;
+        self.badge_bytes += other.badge_bytes;
+        self.estimated_bytes += other.estimated_bytes;
+    }
+}
+
 pub struct UserDirectory {
     users: HashMap<String, Entry>,
     logins: HashMap<String, String>,
@@ -116,6 +143,56 @@ impl UserDirectory {
 
     pub fn clock(&self) -> u64 {
         self.clock
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    pub fn diagnostics(&self) -> UserDirectoryDiagnostics {
+        let mut stats = UserDirectoryDiagnostics {
+            entries: self.users.len(),
+            logins: self.logins.len(),
+            recency: self.recency.len(),
+            ..Default::default()
+        };
+        let mut estimated = self.users.capacity()
+            * (std::mem::size_of::<String>() + std::mem::size_of::<Entry>())
+            + self.logins.capacity() * (2 * std::mem::size_of::<String>())
+            + self.recency.len() * (std::mem::size_of::<u64>() + std::mem::size_of::<String>());
+
+        for (login, user_id) in &self.logins {
+            estimated += login.capacity() + user_id.capacity();
+        }
+        for user_id in self.recency.values() {
+            estimated += user_id.capacity();
+        }
+        for (user_id, entry) in &self.users {
+            let user = &entry.user;
+            estimated += user_id.capacity()
+                + user.user_id.capacity()
+                + user.login.capacity()
+                + user.display_name.capacity()
+                + user.color.as_ref().map_or(0, String::capacity)
+                + user.profile_image_url.as_ref().map_or(0, String::capacity)
+                + user.profile_url.as_ref().map_or(0, String::capacity)
+                + entry.channels.capacity()
+                    * (std::mem::size_of::<String>() + std::mem::size_of::<u64>())
+                + user.badges.capacity()
+                    * (std::mem::size_of::<String>() + std::mem::size_of::<Vec<BadgeRef>>());
+            stats.channel_entries += entry.channels.len();
+            for channel_id in entry.channels.keys() {
+                estimated += channel_id.capacity();
+            }
+            stats.badge_buckets += user.badges.len();
+            for (channel_id, badges) in &user.badges {
+                estimated += channel_id.capacity();
+                let badge_bytes =
+                    super::store::estimated_badge_vec_bytes(badges, badges.capacity());
+                stats.badge_refs += badges.len();
+                stats.badge_bytes += badge_bytes;
+                estimated += badge_bytes;
+            }
+        }
+        stats.estimated_bytes = estimated;
+        stats
     }
 
     pub fn get(&self, id: Option<&str>, login: &str) -> Option<UserState> {
@@ -824,5 +901,36 @@ mod tests {
         assert!(results[0].in_channel);
         assert_eq!(results[0].user.login, "newstreamer");
         assert_eq!(results[0].user.display_name, "NewStreamer");
+    }
+
+    #[cfg(feature = "memory-diagnostics")]
+    #[test]
+    fn user_directory_diagnostics_counts_entries_and_badge_bytes() {
+        let mut directory = UserDirectory::default();
+        let mut msg = message("room-1", "1", "user-1", "Alice");
+        msg.badges = vec![BadgeRef {
+            set_id: "moderator".into(),
+            id: "1".into(),
+            info: String::new(),
+            badge: crate::badgemanager::Badge {
+                set_id: "moderator".into(),
+                id: "1".into(),
+                image_url_1x: "https://static-cdn.jtvnw.net/badges/v1/mod/1".into(),
+                image_url_2x: "https://static-cdn.jtvnw.net/badges/v1/mod/2".into(),
+                image_url_4x: "https://static-cdn.jtvnw.net/badges/v1/mod/3".into(),
+                title: "Moderator".into(),
+                description: "Channel Moderator".into(),
+            },
+        }];
+        directory.observe(&ChatTimelineEntry::Chat(msg));
+
+        let stats = directory.diagnostics();
+        assert_eq!(stats.entries, 2); // broadcaster + chatter
+        assert_eq!(stats.logins, 2);
+        assert_eq!(stats.recency, 2);
+        assert_eq!(stats.badge_buckets, 1);
+        assert_eq!(stats.badge_refs, 1);
+        assert!(stats.badge_bytes > std::mem::size_of::<BadgeRef>());
+        assert!(stats.estimated_bytes > stats.badge_bytes);
     }
 }

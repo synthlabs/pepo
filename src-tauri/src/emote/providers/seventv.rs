@@ -277,6 +277,12 @@ impl EmoteProvider<MultiCache> for SeventvProvider {
         }
         MultiCache::new(caches)
     }
+
+    #[cfg(feature = "memory-diagnostics")]
+    fn cache_stats(&self) -> super::EmoteProviderCacheStats {
+        let store = self.cache.lock().unwrap();
+        super::summarize_provider_cache(&store, None)
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,41 @@ mod tests;
 
 pub const GLOBAL_SCOPE_KEY: &str = "_global";
 
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmoteProviderCacheStats {
+    pub scopes: usize,
+    pub global_emotes: usize,
+    pub user_emotes: usize,
+    pub channel_scopes: usize,
+    pub channel_emotes: usize,
+    pub total_emotes: usize,
+}
+
+#[cfg(feature = "memory-diagnostics")]
+pub(crate) fn summarize_provider_cache(
+    store: &std::collections::HashMap<String, crate::emote::cache::EmoteCache>,
+    user_scope_key: Option<&str>,
+) -> EmoteProviderCacheStats {
+    let mut stats = EmoteProviderCacheStats {
+        scopes: store.len(),
+        ..Default::default()
+    };
+    for (scope, cache) in store {
+        let len = cache.len();
+        stats.total_emotes += len;
+        if scope == GLOBAL_SCOPE_KEY {
+            stats.global_emotes += len;
+        } else if user_scope_key.is_some_and(|key| scope == key) {
+            stats.user_emotes += len;
+        } else {
+            stats.channel_scopes += 1;
+            stats.channel_emotes += len;
+        }
+    }
+    stats
+}
+
 pub trait EmoteProvider<T: EmoteCacheTrait>: Send + Sync {
     fn refresh_global<'a>(
         &'a self,
@@ -60,4 +95,8 @@ pub trait EmoteProvider<T: EmoteCacheTrait>: Send + Sync {
     fn load_user_emotes(&self) {}
     fn insert_emote(&self, _scope: String, _name: String, _emote: Emote) {}
     fn get_emote_cache(&self, scope: String) -> T;
+    #[cfg(feature = "memory-diagnostics")]
+    fn cache_stats(&self) -> EmoteProviderCacheStats {
+        EmoteProviderCacheStats::default()
+    }
 }
