@@ -21,6 +21,7 @@ use crate::types::{AppSettings, AuthState, ChannelCache};
 
 mod badgemanager;
 mod badgepersist;
+mod cache_db;
 pub mod chat;
 use chat::runtime::{
     acknowledge_chat, format_chat_timestamps, get_chat_engine_status, get_chat_feed_context,
@@ -976,6 +977,10 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
                 chat::notifications::SessionNotificationsState::default(),
             );
             let settings = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
+            app.manage(cache_db::MetadataCacheDb::open_for_app(
+                app.handle(),
+                &settings.providers,
+            ));
             app.manage(DesktopNotifications::new(
                 app.handle(),
                 settings.notifications.desktop_enabled,

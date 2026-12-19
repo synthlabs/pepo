@@ -51,6 +51,9 @@ path = "../internal/rust"
 default-features = false
 features = ["native-tls", "charset", "http2", "system-proxy", "json"]
 version = "0.13.5"
+[dependencies.rusqlite]
+features = ["bundled"]
+version = "0.44.0"
 [dependencies.serde]
 features = ["derive"]
 version = "1"
