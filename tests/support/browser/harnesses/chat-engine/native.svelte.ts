@@ -128,24 +128,28 @@ native.observe = (user: any, provider = 'twitch') => {
 	};
 	native.users.set(normalized.user_id, normalized);
 	if (native.userDirectory) {
-		const providers = native.userDirectory.obj.providers;
-		if (!providers[provider]) {
-			providers[provider] = { users: {}, logins: {} };
-		}
-		const dir = providers[provider];
-		const existing = dir.users[normalized.user_id];
+		const key = `${provider}:${normalized.user_id}`;
+		const existing = native.userDirectory.entries[key];
 		if (existing) {
-			if (
-				existing.login !== normalized.login &&
-				dir.logins[existing.login] === normalized.user_id
-			) {
-				delete dir.logins[existing.login];
+			const oldAlias = `${provider}:${existing.login}`;
+			if (existing.login !== normalized.login && native.userDirectory.aliases[oldAlias] === key) {
+				delete native.userDirectory.aliases[oldAlias];
 			}
-			Object.assign(existing, normalized);
+			Object.assign(existing, {
+				user_id: normalized.user_id,
+				login: normalized.login,
+				display_name: normalized.display_name,
+				color: normalized.color
+			});
 		} else {
-			dir.users[normalized.user_id] = normalized;
+			native.userDirectory.entries[key] = {
+				user_id: normalized.user_id,
+				login: normalized.login,
+				display_name: normalized.display_name,
+				color: normalized.color
+			};
 		}
-		dir.logins[normalized.login] = normalized.user_id;
+		native.userDirectory.aliases[`${provider}:${normalized.login}`] = key;
 		native.userDirectory.revision = (native.userDirectory.revision ?? 0) + 1;
 	}
 };
@@ -153,7 +157,12 @@ native.observe = (user: any, provider = 'twitch') => {
 native.clearUsers = () => {
 	native.users.clear();
 	if (native.userDirectory) {
-		native.userDirectory.obj.providers = { twitch: { users: {}, logins: {} } };
+		for (const key of Object.keys(native.userDirectory.entries)) {
+			delete native.userDirectory.entries[key];
+		}
+		for (const alias of Object.keys(native.userDirectory.aliases)) {
+			delete native.userDirectory.aliases[alias];
+		}
 		native.userDirectory.revision = (native.userDirectory.revision ?? 0) + 1;
 	}
 };
@@ -286,10 +295,6 @@ export class SyncedState {
 			this.obj = { latest_sequence: 0, last_read_sequence: 0, seen_sequences: [], items: [] };
 			native.notifications = this;
 		}
-		if (key === 'user_directory') {
-			this.obj = { providers: { twitch: { users: {}, logins: {} } } };
-			native.userDirectory = this;
-		}
 	}
 	async sync() {
 		this.obj = structuredClone($state.snapshot(this.obj));
@@ -326,6 +331,58 @@ export const useSyncedState = acquireSyncedState;
 
 export async function closeAllSyncedStates() {
 	sharedStores.clear();
+}
+
+const sharedMaps = new Map<string, SyncedMap>();
+
+export class SyncedMap {
+	readonly name: string;
+	readonly mode = 'onDemand' as const;
+	entries: Record<string, any> = $state({});
+	aliases: Record<string, string> = $state({});
+	ready = $state(true);
+	revision: number | undefined = $state(1);
+	initialized = Promise.resolve();
+	released = false;
+	constructor(name: string) {
+		this.name = name;
+		if (name === 'user_directory') {
+			native.userDirectory = this;
+		}
+	}
+	get(key: string) {
+		return this.entries[key];
+	}
+	resolveAlias(alias: string) {
+		return this.aliases[alias] ?? null;
+	}
+	getByAlias(alias: string) {
+		const target = this.aliases[alias];
+		return target ? this.entries[target] : undefined;
+	}
+	prefetch() {}
+	close() {
+		return Promise.resolve();
+	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedMap(key: string) {
+	let map = sharedMaps.get(key);
+	if (!map) {
+		map = new SyncedMap(key);
+		sharedMaps.set(key, map);
+	}
+	return map;
+}
+
+export const useSyncedMap = acquireSyncedMap;
+
+export async function closeAllSyncedMaps() {
+	sharedMaps.clear();
 }
 
 export const commands = {

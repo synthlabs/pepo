@@ -3,4 +3,4 @@ packages:
 
 allowBuilds:
   esbuild: true
-  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/bf1faa8ca3a12825575a44d0f0223647b52aab3c: true
+  tauri-svelte-synced-store@https://codeload.github.com/synthlabs/tauri-svelte-synced-store/tar.gz/babb77e7985c81841b856d09cc129c0c821edc92: true

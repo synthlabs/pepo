@@ -351,6 +351,10 @@ pub async fn log_memory_diagnostics(app: &AppHandle, engine: &ChatEngine) {
     let total_badge_refs = chat.history.badge_refs + chat.users.badge_refs + user_cards.badge_refs;
     let total_badge_bytes =
         chat.history.badge_bytes + chat.users.badge_bytes + user_cards.badge_bytes;
+    let user_dir_map = app
+        .try_state::<crate::StateSyncer>()
+        .and_then(|syncer| syncer.map_stats(crate::chat::users::USER_DIRECTORY_KEY))
+        .unwrap_or_default();
 
     tracing::info!(
         joined_channels = chat.joined_channels,
@@ -369,6 +373,17 @@ pub async fn log_memory_diagnostics(app: &AppHandle, engine: &ChatEngine) {
         user_dir_badge_refs = chat.users.badge_refs,
         user_dir_badge_bytes = chat.users.badge_bytes,
         user_dir_estimated_bytes = chat.users.estimated_bytes,
+        user_dir_sync_flushes = chat.user_sync.flushes,
+        user_dir_sync_changes_upserted = chat.user_sync.changes_upserted,
+        user_dir_sync_changes_removed = chat.user_sync.changes_removed,
+        user_dir_sync_changes_aliases = chat.user_sync.changes_aliases,
+        user_dir_sync_sent_frames = chat.user_sync.sent_frames,
+        user_dir_sync_sent_upserts = chat.user_sync.sent_upserts,
+        user_dir_sync_sent_removed = chat.user_sync.sent_removed,
+        user_dir_sync_sent_aliases = chat.user_sync.sent_aliases,
+        user_dir_sync_subscribers = user_dir_map.subscribers,
+        user_dir_sync_watched_keys = user_dir_map.watched_keys,
+        user_dir_sync_watched_aliases = user_dir_map.watched_aliases,
         user_cards_tracked = user_cards.tracked,
         user_cards_shown = user_cards.shown,
         user_cards_pinned = user_cards.pinned,

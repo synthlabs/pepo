@@ -42,12 +42,77 @@ pub const DELIVERY_WINDOW: usize = 128;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "memory-diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserDirectorySyncDiagnostics {
+    pub flushes: u64,
+    pub changes_upserted: u64,
+    pub changes_removed: u64,
+    pub changes_aliases: u64,
+    pub sent_frames: u64,
+    pub sent_upserts: u64,
+    pub sent_removed: u64,
+    pub sent_aliases: u64,
+}
+
+#[cfg(feature = "memory-diagnostics")]
+#[derive(Default)]
+struct UserDirectorySyncCounters {
+    flushes: AtomicU64,
+    changes_upserted: AtomicU64,
+    changes_removed: AtomicU64,
+    changes_aliases: AtomicU64,
+    sent_frames: AtomicU64,
+    sent_upserts: AtomicU64,
+    sent_removed: AtomicU64,
+    sent_aliases: AtomicU64,
+}
+
+#[cfg(feature = "memory-diagnostics")]
+impl UserDirectorySyncCounters {
+    fn record_flush(
+        &self,
+        changes: &tauri_svelte_synced_store::MapChangeSet,
+        stats: tauri_svelte_synced_store::MapNotifyStats,
+    ) {
+        self.flushes.fetch_add(1, Ordering::Relaxed);
+        self.changes_upserted
+            .fetch_add(changes.upserted.len() as u64, Ordering::Relaxed);
+        self.changes_removed
+            .fetch_add(changes.removed.len() as u64, Ordering::Relaxed);
+        self.changes_aliases
+            .fetch_add(changes.aliases.len() as u64, Ordering::Relaxed);
+        self.sent_frames
+            .fetch_add(stats.frames_sent as u64, Ordering::Relaxed);
+        self.sent_upserts
+            .fetch_add(stats.upserts_sent as u64, Ordering::Relaxed);
+        self.sent_removed
+            .fetch_add(stats.removed_sent as u64, Ordering::Relaxed);
+        self.sent_aliases
+            .fetch_add(stats.aliases_sent as u64, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> UserDirectorySyncDiagnostics {
+        UserDirectorySyncDiagnostics {
+            flushes: self.flushes.load(Ordering::Relaxed),
+            changes_upserted: self.changes_upserted.load(Ordering::Relaxed),
+            changes_removed: self.changes_removed.load(Ordering::Relaxed),
+            changes_aliases: self.changes_aliases.load(Ordering::Relaxed),
+            sent_frames: self.sent_frames.load(Ordering::Relaxed),
+            sent_upserts: self.sent_upserts.load(Ordering::Relaxed),
+            sent_removed: self.sent_removed.load(Ordering::Relaxed),
+            sent_aliases: self.sent_aliases.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[cfg(feature = "memory-diagnostics")]
 #[derive(Clone, Debug, Default)]
 pub struct ChatEngineDiagnostics {
     pub joined_channels: usize,
     pub store: StoreMetrics,
     pub history: store::HistoryDiagnostics,
     pub users: users::UserDirectoryDiagnostics,
+    pub user_sync: UserDirectorySyncDiagnostics,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -259,7 +324,15 @@ pub struct EngineState {
     visible_live_chat: Option<RoomRoute>,
 }
 
-pub type UserDirectoryPublisher = Arc<dyn Fn(users::UserDirectoryState) + Send + Sync>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserDirectoryPublishEvent {
+    Delta(tauri_svelte_synced_store::MapChangeSet),
+    Reset,
+}
+
+pub type UserDirectoryPublisher = Arc<
+    dyn Fn(UserDirectoryPublishEvent) -> tauri_svelte_synced_store::MapNotifyStats + Send + Sync,
+>;
 pub type SessionNotificationsPublisher = Arc<dyn Fn(SessionNotificationsState) + Send + Sync>;
 pub type MainWindowVisibilityProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -271,9 +344,12 @@ pub struct ChatEngine {
     changed: watch::Sender<u64>,
     timestamps: TimestampLabels,
     user_publisher: Option<UserDirectoryPublisher>,
-    users_dirty: AtomicBool,
+    users_sync_dirty: AtomicBool,
     users_changed: watch::Sender<u64>,
+    users_sync_changed: watch::Sender<u64>,
     user_publish_lock: Mutex<()>,
+    #[cfg(feature = "memory-diagnostics")]
+    user_sync_counters: UserDirectorySyncCounters,
     notification_publisher: Option<SessionNotificationsPublisher>,
     notification_publish_lock: Mutex<()>,
     main_window_visibility: Option<MainWindowVisibilityProbe>,
@@ -292,6 +368,10 @@ impl ChatEngine {
         self.users_changed.subscribe()
     }
 
+    pub fn user_sync_changes(&self) -> watch::Receiver<u64> {
+        self.users_sync_changed.subscribe()
+    }
+
     pub fn register_provider_profile_url(
         &self,
         provider: ProviderId,
@@ -306,10 +386,16 @@ impl ChatEngine {
             .set_profile_url_resolver(resolver);
     }
 
-    fn mark_users_dirty(&self) {
-        self.users_dirty.store(true, Ordering::Release);
-        self.users_changed
-            .send_modify(|value| *value = value.wrapping_add(1));
+    fn mark_users_changed(&self, change: users::ObserveChange) {
+        if change.any {
+            self.users_changed
+                .send_modify(|value| *value = value.wrapping_add(1));
+        }
+        if change.synced {
+            self.users_sync_dirty.store(true, Ordering::Release);
+            self.users_sync_changed
+                .send_modify(|value| *value = value.wrapping_add(1));
+        }
     }
 
     pub fn flush_users(&self) {
@@ -317,17 +403,83 @@ impl ChatEngine {
             return;
         };
         let _publish = self.user_publish_lock.lock().unwrap();
-        if !self.users_dirty.swap(false, Ordering::AcqRel) {
+        if !self.users_sync_dirty.swap(false, Ordering::AcqRel) {
             return;
         }
-        let snapshot = {
-            let state = self.state.lock().unwrap();
+        let changes = {
+            let mut state = self.state.lock().unwrap();
             if !state.active {
                 return;
             }
-            state.user_directory_state()
+            state.drain_user_directory_changes()
         };
-        publisher(snapshot);
+        if changes.is_empty() {
+            return;
+        }
+        #[cfg(feature = "memory-diagnostics")]
+        let stats = {
+            let stats = publisher(UserDirectoryPublishEvent::Delta(changes.clone()));
+            self.user_sync_counters.record_flush(&changes, stats);
+            stats
+        };
+        #[cfg(not(feature = "memory-diagnostics"))]
+        let _stats = publisher(UserDirectoryPublishEvent::Delta(changes));
+        #[cfg(feature = "memory-diagnostics")]
+        let _ = stats;
+    }
+
+    pub fn synced_users_many(&self, keys: &[&str]) -> HashMap<String, users::SyncedUserState> {
+        let state = self.state.lock().unwrap();
+        if !state.active {
+            return HashMap::new();
+        }
+        let mut out = HashMap::with_capacity(keys.len());
+        for &key in keys {
+            let Some((provider_name, user_id)) = users::parse_scoped_key(key) else {
+                continue;
+            };
+            let Some(directory) = state
+                .users
+                .iter()
+                .find(|(provider, _)| provider.as_str() == provider_name)
+                .map(|(_, directory)| directory)
+            else {
+                continue;
+            };
+            if let Some(user) = directory.get_synced(user_id) {
+                out.insert(key.to_owned(), user);
+            }
+        }
+        out
+    }
+
+    pub fn resolve_user_aliases(&self, aliases: &[&str]) -> HashMap<String, String> {
+        let state = self.state.lock().unwrap();
+        if !state.active {
+            return HashMap::new();
+        }
+        let mut out = HashMap::with_capacity(aliases.len());
+        for &alias in aliases {
+            let Some((provider_name, login)) = users::parse_scoped_key(alias) else {
+                continue;
+            };
+            let Some(directory) = state
+                .users
+                .iter()
+                .find(|(provider, _)| provider.as_str() == provider_name)
+                .map(|(_, directory)| directory)
+            else {
+                continue;
+            };
+            let login_lower = login.to_ascii_lowercase();
+            if let Some(user_id) = directory.resolve_login(&login_lower) {
+                out.insert(
+                    alias.to_owned(),
+                    users::format_map_key(provider_name, user_id),
+                );
+            }
+        }
+        out
     }
 
     pub fn cached_user_for(
@@ -359,7 +511,7 @@ impl ChatEngine {
         profile: users::UserProfile,
         started: u64,
     ) {
-        let changed = {
+        let change = {
             let mut state = self.state.lock().unwrap();
             if !state.active {
                 return;
@@ -370,14 +522,18 @@ impl ChatEngine {
                 .or_default()
                 .observe_profile(profile, started)
         };
-        if changed {
-            self.users_dirty.store(true, Ordering::Release);
+        if change.any {
+            self.users_changed
+                .send_modify(|value| *value = value.wrapping_add(1));
+        }
+        if change.synced {
+            self.users_sync_dirty.store(true, Ordering::Release);
             self.flush_users();
         }
     }
 
     pub fn observe_room_broadcaster_for(&self, provider: ProviderId, info: &ChatRoomInfo) {
-        let changed = {
+        let change = {
             let mut state = self.state.lock().unwrap();
             if !state.active {
                 return;
@@ -388,8 +544,12 @@ impl ChatEngine {
                 .or_default()
                 .observe_room_broadcaster(info)
         };
-        if changed {
-            self.users_dirty.store(true, Ordering::Release);
+        if change.any {
+            self.users_changed
+                .send_modify(|value| *value = value.wrapping_add(1));
+        }
+        if change.synced {
+            self.users_sync_dirty.store(true, Ordering::Release);
             self.flush_users();
         }
     }
@@ -443,6 +603,7 @@ impl ChatEngine {
     ) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         let (users_changed, _) = watch::channel(0);
+        let (users_sync_changed, _) = watch::channel(0);
         Arc::new(Self {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             timestamps: TimestampLabels::new(&settings),
@@ -467,9 +628,12 @@ impl ChatEngine {
             }),
             changed,
             user_publisher,
-            users_dirty: AtomicBool::new(false),
+            users_sync_dirty: AtomicBool::new(false),
             users_changed,
+            users_sync_changed,
             user_publish_lock: Mutex::new(()),
+            #[cfg(feature = "memory-diagnostics")]
+            user_sync_counters: UserDirectorySyncCounters::default(),
             notification_publisher,
             notification_publish_lock: Mutex::new(()),
             main_window_visibility,
@@ -637,8 +801,8 @@ impl ChatEngine {
             None => (false, None),
         };
         drop(state);
-        if users_changed {
-            self.mark_users_dirty();
+        if users_changed.any || users_changed.synced {
+            self.mark_users_changed(users_changed);
         }
         if mention_recorded {
             self.publish_notifications();
@@ -710,8 +874,8 @@ impl ChatEngine {
         let (inserted, users_changed) =
             s.insert_entry(provider, ChatTimelineEntry::System(message));
         drop(s);
-        if users_changed {
-            self.mark_users_dirty();
+        if users_changed.any || users_changed.synced {
+            self.mark_users_changed(users_changed);
         }
         if inserted {
             self.wake();
@@ -761,8 +925,8 @@ impl ChatEngine {
         let mut s = self.state.lock().unwrap();
         let (inserted, users_changed) = s.insert_entry(provider, message);
         drop(s);
-        if users_changed {
-            self.mark_users_dirty();
+        if users_changed.any || users_changed.synced {
+            self.mark_users_changed(users_changed);
         }
         if inserted {
             self.wake();
@@ -1166,6 +1330,7 @@ impl ChatEngine {
             store,
             history,
             users,
+            user_sync: self.user_sync_counters.snapshot(),
         }
     }
 
@@ -1261,14 +1426,16 @@ impl ChatEngine {
         s.owners.clear();
         s.refresh_notice_rosters();
         drop(s);
-        self.users_dirty.store(false, Ordering::Release);
+        self.users_sync_dirty.store(false, Ordering::Release);
         if let Some(publisher) = &self.user_publisher {
-            publisher(users::UserDirectoryState::default());
+            let _ = publisher(UserDirectoryPublishEvent::Reset);
         }
         if let Some(publisher) = &self.notification_publisher {
             publisher(SessionNotificationsState::default());
         }
         self.users_changed
+            .send_modify(|value| *value = value.wrapping_add(1));
+        self.users_sync_changed
             .send_modify(|value| *value = value.wrapping_add(1));
         self.wake();
     }
@@ -1307,32 +1474,28 @@ impl EngineState {
         notices.reconcile(rooms);
     }
 
-    fn user_directory_state(&self) -> users::UserDirectoryState {
-        users::UserDirectoryState {
-            providers: self
-                .users
-                .iter()
-                .map(|(provider, directory)| {
-                    (provider.as_str().to_owned(), directory.snapshot_state())
-                })
-                .collect(),
+    fn drain_user_directory_changes(&mut self) -> tauri_svelte_synced_store::MapChangeSet {
+        let mut out = tauri_svelte_synced_store::MapChangeSet::default();
+        for (provider, directory) in &mut self.users {
+            directory.drain_pending_changes(provider.as_str(), &mut out);
         }
+        out
     }
 
     fn insert_entry(
         &mut self,
         provider: ProviderId,
         mut message: ChatTimelineEntry,
-    ) -> (bool, bool) {
+    ) -> (bool, users::ObserveChange) {
         if !self.active {
-            return (false, false);
+            return (false, users::ObserveChange::default());
         }
         let room = RoomRoute::new(provider, message.login());
         message.set_index(self.cursor + 1);
         let directory = self.users.entry(provider).or_default();
         directory.enrich(&mut message);
         let Some(message) = self.repository.insert(provider, message) else {
-            return (false, false);
+            return (false, users::ObserveChange::default());
         };
         self.cursor += 1;
         if let Some(chat) = message.as_chat() {

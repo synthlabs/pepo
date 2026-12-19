@@ -23,6 +23,10 @@ export const commands = {
 	subscribeState: (name: string, channel: Channel<SyncMessage>, mode: DeliveryMode | null, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel, mode }, options)),
 	unsubscribeState: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_state", { name, subscriberId }, options)),
 	snapshotState: (name: string, subscriberId: string | null, options?: InvokeOptions) => typedError<StateSnapshot, SyncError>(__TAURI_INVOKE("snapshot_state", { name, subscriberId }, options)),
+	subscribeMap: (name: string, channel: Channel<MapMessage>, mode: MapDeliveryMode | null, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_map", { name, channel, mode }, options)),
+	unsubscribeMap: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_map", { name, subscriberId }, options)),
+	watchMapKeys: (name: string, subscriberId: string, keys: string[], aliases: string[], options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("watch_map_keys", { name, subscriberId, keys, aliases }, options)),
+	unwatchMapKeys: (name: string, subscriberId: string, keys: string[], aliases: string[], options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unwatch_map_keys", { name, subscriberId, keys, aliases }, options)),
 	updateState: (state: StateUpdate, options?: InvokeOptions) => typedError<UpdateOutcome, SyncError>(__TAURI_INVOKE("update_state", { state }, options)),
 	desktopNotificationPermission: (sendConfirmation: boolean, options?: InvokeOptions) => typedError<DesktopNotificationStatus, string>(__TAURI_INVOKE("desktop_notification_permission", { sendConfirmation }, options)),
 	openDesktopNotificationSettings: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("open_desktop_notification_settings", undefined, options)),
@@ -510,6 +514,17 @@ export type JsonValue = null | boolean | number | null | string | JsonValue[] | 
 
 export type LoginOutcome = { kind: "authorized"; token: UserToken } | { kind: "cancelled" };
 
+/**
+ *  Controls how a keyed `SyncedMap` delivers entries to a subscriber.
+ *
+ *  Designed as an extensible enum so full-map per-key delta mode can be added without breaking
+ *  the subscription command signature.
+ */
+export type MapDeliveryMode = "onDemand";
+
+/**  Message streamed from Rust to a subscribed frontend `SyncedMap` over a Tauri `Channel`. */
+export type MapMessage = { kind: "ready"; revision: number | null } | { kind: "delta"; revision: number | null; upserts?: { [key in string]: JsonValue }; removed?: string[]; aliases?: { [key in string]: string }; removedAliases?: string[] } | { kind: "reset"; revision: number | null; upserts?: { [key in string]: JsonValue }; aliases?: { [key in string]: string } };
+
 export type MentionAlertMode = "every_joined_chat" | "open_chats_only" | "only_when_unfocused";
 
 export type MentionFragment = {
@@ -616,11 +631,6 @@ export type ProviderSettings = {
 	stale_metadata_fallback: boolean,
 };
 
-export type ProviderUserDirectoryState = {
-	users: { [key in string]: UserState },
-	logins: { [key in string]: string },
-};
-
 export type ReduceMotionPreference = "system" | "on" | "off";
 
 export type SessionGoLiveNotification = {
@@ -717,6 +727,14 @@ export type SyncError = { code: "unknownKey"; message: string } | { code: "typeM
 /**  Message streamed from Rust to a subscribed frontend `SyncedState` over a Tauri `Channel`. */
 export type SyncMessage = { kind: "snapshot"; revision: number | null; value: JsonValue } | { kind: "delta"; baseRevision: number | null; revision: number | null; patch: JsonPatchOp[] };
 
+/**  Slim projection of `UserState` synced on demand to the main window via `SyncedMap`. */
+export type SyncedUserState = {
+	user_id: string,
+	login: string,
+	display_name: string,
+	color: string | null,
+};
+
 export type SystemMessage = {
 	index: number,
 	ts: string,
@@ -797,10 +815,6 @@ export type UserCardTarget = {
 	channel_id: string,
 	channel_login: string,
 	anchor: CardAnchor,
-};
-
-export type UserDirectoryState = {
-	providers: { [key in string]: ProviderUserDirectoryState },
 };
 
 export type UserHistoryTarget = {

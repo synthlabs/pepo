@@ -1,8 +1,17 @@
-import { acquireSyncedState, type SyncedStateHandle } from 'tauri-svelte-synced-store';
-import type { BadgeRef, UserDirectoryState, UserState } from '#lib/bindings.ts';
+import { acquireSyncedMap, type SyncedMapHandle } from 'tauri-svelte-synced-store';
+import type { BadgeRef, SyncedUserState, UserState } from '#lib/bindings.ts';
 import { appErrors } from '#lib/errors/controller.ts';
 
-export const DEFAULT_USER_DIRECTORY: UserDirectoryState = { providers: {} };
+export interface LocalProviderUserDirectoryState {
+	users: Record<string, UserState>;
+	logins: Record<string, string>;
+}
+
+export interface LocalUserDirectoryState {
+	providers: Record<string, LocalProviderUserDirectoryState>;
+}
+
+export const DEFAULT_USER_DIRECTORY: LocalUserDirectoryState = { providers: {} };
 
 export interface UserRefFallback {
 	userId?: string | null;
@@ -22,10 +31,20 @@ export interface UserRef {
 	badges(channelId: string): BadgeRef[] | null;
 }
 
+type ResolvedUserRecord = SyncedUserState & {
+	profile_image_url?: string | null;
+	profile_url?: string | null;
+	badges?: Record<string, BadgeRef[]>;
+};
+
 export interface UserDirectorySource {
-	readonly obj: UserDirectoryState;
 	readonly ready: boolean;
 	readonly initialized: Promise<void>;
+	lookup(
+		provider: string,
+		userId: string | null | undefined,
+		login: string
+	): ResolvedUserRecord | undefined;
 }
 
 export class UsersStore {
@@ -39,19 +58,8 @@ export class UsersStore {
 		return this.source.initialized;
 	}
 
-	private lookup(
-		provider: string,
-		userId: string | null | undefined,
-		login: string
-	): UserState | undefined {
-		const directory = this.source.obj.providers[provider];
-		if (!directory) return undefined;
-		const id = userId || directory.logins[login.toLowerCase()];
-		return id ? directory.users[id] : undefined;
-	}
-
 	ref(provider: string, fallback: UserRefFallback): UserRef {
-		const lookup = () => this.lookup(provider, fallback.userId, fallback.login);
+		const lookup = () => this.source.lookup(provider, fallback.userId, fallback.login);
 		return {
 			get userId() {
 				return lookup()?.user_id ?? fallback.userId ?? null;
@@ -73,33 +81,35 @@ export class UsersStore {
 				return lookup()?.profile_url ?? fallback.profileUrl ?? null;
 			},
 			badges(channelId: string) {
-				return lookup()?.badges[channelId] ?? null;
+				return lookup()?.badges?.[channelId] ?? null;
 			}
 		};
 	}
 }
 
-export function createLocalUsersStore(initial: UserDirectoryState = DEFAULT_USER_DIRECTORY) {
+export function createLocalUsersStore(initial: LocalUserDirectoryState = DEFAULT_USER_DIRECTORY) {
 	const state = $state({ obj: structuredClone(initial) });
 	const store = new UsersStore({
-		get obj() {
-			return state.obj;
-		},
 		ready: true,
-		initialized: Promise.resolve()
+		initialized: Promise.resolve(),
+		lookup(provider, userId, login) {
+			const directory = state.obj.providers[provider];
+			if (!directory) return undefined;
+			const id = userId || directory.logins[login.toLowerCase()];
+			return id ? directory.users[id] : undefined;
+		}
 	});
 	return { store, state };
 }
 
-let handle: SyncedStateHandle<UserDirectoryState> | undefined;
+let handle: SyncedMapHandle<SyncedUserState> | undefined;
 
-export function getUserDirectoryHandle(): SyncedStateHandle<UserDirectoryState> {
+export function getUserDirectoryHandle(): SyncedMapHandle<SyncedUserState> {
 	if (!handle) {
-		handle = acquireSyncedState<UserDirectoryState>(
-			'user_directory',
-			structuredClone(DEFAULT_USER_DIRECTORY),
-			{ mode: 'delta' }
-		);
+		handle = acquireSyncedMap<SyncedUserState>('user_directory', {
+			mode: 'onDemand',
+			maxCachedKeys: 512
+		});
 		void handle.initialized.catch((error) => {
 			appErrors.capture(error, {
 				source: 'synced-store.user_directory',
@@ -111,13 +121,20 @@ export function getUserDirectoryHandle(): SyncedStateHandle<UserDirectoryState> 
 }
 
 export const usersStore = new UsersStore({
-	get obj() {
-		return getUserDirectoryHandle().obj;
-	},
 	get ready() {
 		return getUserDirectoryHandle().ready;
 	},
 	get initialized() {
 		return getUserDirectoryHandle().initialized;
+	},
+	lookup(provider, userId, login) {
+		const map = getUserDirectoryHandle();
+		if (userId) {
+			return map.get(`${provider}:${userId}`);
+		}
+		if (!login) {
+			return undefined;
+		}
+		return map.getByAlias(`${provider}:${login.toLowerCase()}`);
 	}
 });

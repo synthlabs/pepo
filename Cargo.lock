@@ -4825,7 +4825,7 @@ dependencies = [
 [[package]]
 name = "tauri-svelte-synced-store"
 version = "0.2.0"
-source = "git+https://github.com/synthlabs/tauri-svelte-synced-store.git#bf1faa8ca3a12825575a44d0f0223647b52aab3c"
+source = "git+https://github.com/synthlabs/tauri-svelte-synced-store.git#babb77e7985c81841b856d09cc129c0c821edc92"
 dependencies = [
  "serde",
  "serde_json",

@@ -1,9 +1,10 @@
 use super::notifications::{SessionNotificationsState, SESSION_NOTIFICATIONS_KEY};
 use super::provider::{ChatProvider, ProviderAccount, ProviderRegistry, ProviderTasks};
 use super::timeline::SystemMessageInput;
-use super::users::{UserDirectoryState, USER_DIRECTORY_KEY};
+use super::users::{SyncedUserState, USER_DIRECTORY_KEY};
 use super::{
     ChatEngine, ChatFeedContext, ChatFeedRequest, EngineStatus, FeedFrame, FeedScope, ProviderId,
+    UserDirectoryPublishEvent,
 };
 use crate::types::{
     ChannelCache, ChatRoomInfo, NotificationSettings, ProviderChannelCache, TimestampStyle,
@@ -14,7 +15,51 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use synth_translate::plugin::TranslationExt;
 use tauri::{AppHandle, Manager};
-use tauri_svelte_synced_store::StateSyncer;
+use tauri_svelte_synced_store::{MapSource, StateSyncer};
+
+const USER_DIRECTORY_FLUSH_COOLDOWN: Duration = Duration::from_millis(200);
+
+pub struct AppUserDirectorySource {
+    app: AppHandle,
+}
+
+impl AppUserDirectorySource {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl MapSource for AppUserDirectorySource {
+    type Value = SyncedUserState;
+
+    fn get(&self, key: &str) -> Option<Self::Value> {
+        self.get_many(&[key]).remove(key)
+    }
+
+    fn get_many(&self, keys: &[&str]) -> HashMap<String, Self::Value> {
+        let Some(runtime) = self.app.try_state::<ChatRuntime>() else {
+            return HashMap::new();
+        };
+        let Ok(engine) = runtime.current() else {
+            return HashMap::new();
+        };
+        engine.synced_users_many(keys)
+    }
+
+    fn resolve_alias(&self, alias: &str) -> Option<String> {
+        self.resolve_aliases(&[alias]).remove(alias)
+    }
+
+    fn resolve_aliases(&self, aliases: &[&str]) -> HashMap<String, String> {
+        let Some(runtime) = self.app.try_state::<ChatRuntime>() else {
+            return HashMap::new();
+        };
+        let Ok(engine) = runtime.current() else {
+            return HashMap::new();
+        };
+        engine.resolve_user_aliases(aliases)
+    }
+}
 
 pub struct ChatRuntime {
     registry: ProviderRegistry,
@@ -111,10 +156,14 @@ impl ChatRuntime {
         let visibility_app = app.clone();
         let engine = ChatEngine::with_publishers_and_visibility(
             settings.chat,
-            Some(Arc::new(move |snapshot| {
-                publisher_app
-                    .state::<StateSyncer>()
-                    .update(USER_DIRECTORY_KEY, snapshot, true);
+            Some(Arc::new(move |event| {
+                let syncer = publisher_app.state::<StateSyncer>();
+                match event {
+                    UserDirectoryPublishEvent::Delta(changes) => {
+                        syncer.notify_map(USER_DIRECTORY_KEY, changes)
+                    }
+                    UserDirectoryPublishEvent::Reset => syncer.reset_map(USER_DIRECTORY_KEY),
+                }
             })),
             Some(Arc::new(move |snapshot| {
                 notification_app.state::<StateSyncer>().update(
@@ -214,7 +263,7 @@ impl ChatRuntime {
         let stopped = Self::take_session(app, &mut self.session.lock().unwrap());
         if stopped.is_none() {
             let syncer = app.state::<StateSyncer>();
-            syncer.update(USER_DIRECTORY_KEY, UserDirectoryState::default(), true);
+            syncer.reset_map(USER_DIRECTORY_KEY);
             syncer.update(
                 SESSION_NOTIFICATIONS_KEY,
                 SessionNotificationsState::default(),
@@ -725,13 +774,13 @@ async fn run_diagnostics_with_app(engine: Arc<ChatEngine>, app: Option<AppHandle
 }
 
 async fn run_user_directory_sync(engine: Arc<ChatEngine>) {
-    let mut rx = engine.user_changes();
+    let mut rx = engine.user_sync_changes();
     while rx.changed().await.is_ok() {
         if !engine.active() {
             break;
         }
         engine.flush_users();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(USER_DIRECTORY_FLUSH_COOLDOWN).await;
         if !engine.active() {
             break;
         }

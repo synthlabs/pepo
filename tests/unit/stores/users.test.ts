@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatTimelineEntry, UserDirectoryState } from '#lib/bindings.ts';
+import type { ChatTimelineEntry } from '#lib/bindings.ts';
 import { activeRoomUsernameLayout, hasUsernameLayoutChange } from '#lib/chat/username-layout.ts';
 import { createSyncedStoreMock, MockChannel } from '../../support/unit/synced-store-mock';
 
@@ -68,87 +68,30 @@ function chatEntry(
 describe('shared reactive usersStore', () => {
 	beforeEach(async () => {
 		if (harness.mock) {
-			const { closeAllSyncedStates } = await import('tauri-svelte-synced-store');
+			const { closeAllSyncedMaps, closeAllSyncedStates } =
+				await import('tauri-svelte-synced-store');
 			await closeAllSyncedStates();
+			await closeAllSyncedMaps();
 		}
 		vi.resetModules();
 		harness.mock = createSyncedStoreMock();
 		harness.capturedErrors = [];
 	});
 
-	it('isolates providers, handles explicit color removal vs null fallback, and isolates fine-grained $effect readers on deltas', async () => {
+	it('streams keys and login aliases on demand, isolates providers, handles explicit color removal, and isolates fine-grained $effect readers on deltas', async () => {
 		const { flushSync } = await import('svelte');
 		const { observeValues } = await import('../../support/unit/effect-observer.svelte');
 		const { usersStore, getUserDirectoryHandle } = await import('#lib/stores/users.svelte.ts');
 		const handle = getUserDirectoryHandle();
 
-		const initial: UserDirectoryState = {
-			providers: {
-				twitch: {
-					users: {
-						'1': {
-							user_id: '1',
-							login: 'maya',
-							display_name: '마야',
-							color: '#123456',
-							profile_image_url: 'https://example.com/maya.png',
-							profile_url: 'https://www.twitch.tv/maya',
-							badges: {
-								room1: [
-									{
-										set_id: 'moderator',
-										id: '1',
-										info: '',
-										badge: {
-											set_id: 'moderator',
-											id: '1',
-											image_url_1x: '',
-											image_url_2x: '',
-											image_url_4x: '',
-											title: 'Moderator',
-											description: ''
-										}
-									}
-								]
-							}
-						},
-						'2': {
-							user_id: '2',
-							login: 'bob',
-							display_name: 'Bob',
-							color: null,
-							profile_image_url: null,
-							profile_url: 'https://www.twitch.tv/bob',
-							badges: {}
-						}
-					},
-					logins: { maya: '1', bob: '2' }
-				},
-				other: {
-					users: {
-						'1': {
-							user_id: '1',
-							login: 'maya',
-							display_name: 'OtherMaya',
-							color: '#ff0000',
-							profile_image_url: null,
-							profile_url: null,
-							badges: {}
-						}
-					},
-					logins: { maya: '1' }
-				}
-			}
-		};
-
-		harness.mock!.emitSnapshot('user_directory', initial);
 		await usersStore.initialized;
 
 		const maya = usersStore.ref('twitch', {
 			userId: null,
 			login: 'MAYA',
 			displayName: 'Fallback',
-			color: '#aaaaaa'
+			color: '#aaaaaa',
+			profileUrl: 'https://www.twitch.tv/maya'
 		});
 		const otherMaya = usersStore.ref('other', { userId: '1', login: 'maya' });
 		const bob = usersStore.ref('twitch', {
@@ -158,55 +101,111 @@ describe('shared reactive usersStore', () => {
 			color: '#abcdef'
 		});
 
+		// Fine-grained $effect isolation before initial hydration (fallbacks active):
+		const mayaColor = observeValues(() => maya.color);
+		const mayaName = observeValues(() => maya.displayName);
+		const bobColor = observeValues(() => bob.color);
+		const otherMayaName = observeValues(() => otherMaya.displayName);
+
+		flushSync();
+		await vi.waitFor(() => {
+			expect(harness.mock!.mapWatchCalls).toEqual([
+				{
+					name: 'user_directory',
+					subscriberId: 'map-sub-1',
+					keys: ['twitch:2', 'other:1'],
+					aliases: ['twitch:maya']
+				}
+			]);
+		});
+		expect(mayaColor.values).toEqual(['#aaaaaa']);
+		expect(mayaName.values).toEqual(['Fallback']);
+		expect(bobColor.values).toEqual(['#abcdef']);
+
+		// Hydrate watched keys + login alias via MapMessage::Delta.
+		harness.mock!.emitMapDelta('user_directory', {
+			upserts: {
+				'twitch:1': {
+					user_id: '1',
+					login: 'maya',
+					display_name: '마야',
+					color: '#123456'
+				},
+				'twitch:2': {
+					user_id: '2',
+					login: 'bob',
+					display_name: 'Bob',
+					color: null
+				},
+				'other:1': {
+					user_id: '1',
+					login: 'maya',
+					display_name: 'OtherMaya',
+					color: '#ff0000'
+				}
+			},
+			aliases: {
+				'twitch:maya': 'twitch:1'
+			}
+		});
+		flushSync();
+
 		expect(maya.userId).toBe('1');
 		expect(maya.displayName).toBe('마야');
 		expect(maya.color).toBe('#123456');
-		expect(maya.profileImageUrl).toBe('https://example.com/maya.png');
+		// Global slim SyncedMap omits badges/avatar/profile URL (only user cards read those).
+		expect(maya.profileImageUrl).toBeNull();
 		expect(maya.profileUrl).toBe('https://www.twitch.tv/maya');
-		expect(maya.badges('room1')).toHaveLength(1);
-		expect(maya.badges('room2')).toBeNull();
+		expect(maya.badges('room1')).toBeNull();
 
 		// Separate provider with colliding ID/login stays isolated.
 		expect(otherMaya.displayName).toBe('OtherMaya');
 		expect(otherMaya.color).toBe('#ff0000');
 		expect(otherMaya.profileUrl).toBeNull();
 
-		// Null color preserves fallback color.
+		// Null color preserves fallback color (re-runs once when twitch:2 hydrates from absent).
 		expect(bob.color).toBe('#abcdef');
-
-		// Fine-grained $effect isolation on RFC 6902 deltas:
-		const mayaColor = observeValues(() => maya.color);
-		const mayaName = observeValues(() => maya.displayName);
-		const bobColor = observeValues(() => bob.color);
-
-		flushSync();
-		expect(mayaColor.values).toEqual(['#123456']);
-		expect(mayaName.values).toEqual(['마야']);
-		expect(bobColor.values).toEqual(['#abcdef']);
+		expect(mayaColor.values).toEqual(['#aaaaaa', '#123456']);
+		expect(mayaName.values).toEqual(['Fallback', '마야']);
+		expect(bobColor.values).toEqual(['#abcdef', '#abcdef']);
+		expect(otherMayaName.values).toEqual(['maya', 'OtherMaya']);
 
 		// Delta changing ONLY maya.color -> only mayaColor effect re-runs.
-		harness.mock!.emitDelta('user_directory', [
-			{ op: 'replace', path: '/providers/twitch/users/1/color', value: '' }
-		]);
+		harness.mock!.emitMapDelta('user_directory', {
+			upserts: {
+				'twitch:1': {
+					user_id: '1',
+					login: 'maya',
+					display_name: '마야',
+					color: ''
+				}
+			}
+		});
 		flushSync();
 		// Explicit "" clears fallback color.
-		expect(mayaColor.values).toEqual(['#123456', '']);
-		expect(mayaName.values).toEqual(['마야']);
-		expect(bobColor.values).toEqual(['#abcdef']);
+		expect(mayaColor.values).toEqual(['#aaaaaa', '#123456', '']);
+		expect(mayaName.values).toEqual(['Fallback', '마야']);
+		expect(bobColor.values).toEqual(['#abcdef', '#abcdef']);
 
 		// Evicting maya restores initial fallback fields.
-		harness.mock!.emitDelta('user_directory', [
-			{ op: 'remove', path: '/providers/twitch/users/1' },
-			{ op: 'remove', path: '/providers/twitch/logins/maya' }
-		]);
+		harness.mock!.emitMapDelta('user_directory', {
+			removed: ['twitch:1'],
+			removedAliases: ['twitch:maya']
+		});
 		flushSync();
 		expect(maya.userId).toBeNull();
 		expect(maya.displayName).toBe('Fallback');
 		expect(maya.color).toBe('#aaaaaa');
 
+		// Reset clears remaining cached entries back to fallback.
+		harness.mock!.emitMapReset('user_directory');
+		flushSync();
+		expect(otherMaya.displayName).toBe('maya');
+
 		mayaColor.stop();
 		mayaName.stop();
 		bobColor.stop();
+		otherMayaName.stop();
 		await handle.release();
 	});
 

@@ -251,8 +251,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<types::ChannelStatus>()
         .typ::<types::AppSettings>()
         .typ::<chat::users::UserState>()
-        .typ::<chat::users::ProviderUserDirectoryState>()
-        .typ::<chat::users::UserDirectoryState>()
+        .typ::<chat::users::SyncedUserState>()
         .typ::<chat::notifications::SessionMentionNotification>()
         .typ::<chat::notifications::SessionGoLiveNotification>()
         .typ::<chat::notifications::SessionNotification>()
@@ -274,6 +273,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tauri_svelte_synced_store::commands::subscribe_state,
             tauri_svelte_synced_store::commands::unsubscribe_state,
             tauri_svelte_synced_store::commands::snapshot_state,
+            tauri_svelte_synced_store::commands::subscribe_map,
+            tauri_svelte_synced_store::commands::unsubscribe_map,
+            tauri_svelte_synced_store::commands::watch_map_keys,
+            tauri_svelte_synced_store::commands::unwatch_map_keys,
             update_state,
             desktop_notifications::desktop_notification_permission,
             desktop_notifications::open_desktop_notification_settings,
@@ -961,9 +964,12 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
                 state_syncer.update("auth_state", sanitized_auth, true);
             }
             state_syncer.set("channel_cache", ChannelCache::default());
-            state_syncer.set(
+            app.manage(ChatRuntime::default());
+            state_syncer.register_map(
                 chat::users::USER_DIRECTORY_KEY,
-                chat::users::UserDirectoryState::default(),
+                Arc::new(chat::runtime::AppUserDirectorySource::new(
+                    app.handle().clone(),
+                )),
             );
             state_syncer.set(
                 chat::notifications::SESSION_NOTIFICATIONS_KEY,
@@ -1047,7 +1053,6 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
 
             info!("made client");
 
-            app.manage(ChatRuntime::default());
             let emote_usage = EmoteUsageTracker::for_app(app.handle().clone());
             if !settings.emotes.track_usage {
                 if let Err(err) = emote_usage.clear_all() {
@@ -1094,6 +1099,10 @@ mod tests {
         assert!(generated.contains("\"subscribe_state\""));
         assert!(generated.contains("\"unsubscribe_state\""));
         assert!(generated.contains("\"snapshot_state\""));
+        assert!(generated.contains("\"subscribe_map\""));
+        assert!(generated.contains("\"unsubscribe_map\""));
+        assert!(generated.contains("\"watch_map_keys\""));
+        assert!(generated.contains("\"unwatch_map_keys\""));
         assert!(generated.contains("\"update_state\""));
         assert!(generated.contains("\"cancel_login\""));
         assert!(generated.contains("\"relaunch_after_update\""));
@@ -1107,8 +1116,11 @@ mod tests {
         assert!(generated.contains("typedError<LoginOutcome, string>"));
         assert!(generated.contains("ChannelCacheLoadState"));
         assert!(generated.contains("UserState"));
-        assert!(generated.contains("ProviderUserDirectoryState"));
-        assert!(generated.contains("UserDirectoryState"));
+        assert!(generated.contains("SyncedUserState"));
+        assert!(generated.contains("MapDeliveryMode"));
+        assert!(generated.contains("MapMessage"));
+        assert!(!generated.contains("ProviderUserDirectoryState"));
+        assert!(!generated.contains("UserDirectoryState"));
         assert!(!generated.contains("ObservedUser"));
         assert!(!generated.contains("UserDirectoryUpdate"));
         assert!(!generated.contains("get_followed_channels"));

@@ -1,6 +1,8 @@
 import type {
 	DeliveryMode,
 	JsonPatchOp,
+	MapDeliveryMode,
+	MapMessage,
 	StateSnapshot,
 	StateUpdatePayload,
 	SyncMessage,
@@ -77,8 +79,61 @@ export function createSyncedStoreMock() {
 	const unsubscribeCalls: { name: string; subscriberId: string }[] = [];
 	const snapshotCalls: { name: string; subscriberId?: string }[] = [];
 	const updateCalls: RecordedUpdate[] = [];
+	const mapChannels = new Map<string, Map<string, MockChannelSink<MapMessage>>>();
+	const mapRevisions = new Map<string, number>();
+	const mapWatchCalls: {
+		name: string;
+		subscriberId: string;
+		keys: string[];
+		aliases: string[];
+	}[] = [];
+	const mapUnwatchCalls: {
+		name: string;
+		subscriberId: string;
+		keys: string[];
+		aliases: string[];
+	}[] = [];
 	let subscribeError: unknown = null;
 	let updateHandler: MockUpdateHandler | null = null;
+
+	function broadcastMap(name: string, message: MapMessage) {
+		for (const channel of mapChannels.get(name)?.values() ?? []) {
+			channel.onmessage(structuredClone(message));
+		}
+	}
+
+	function emitMapDelta(
+		name: string,
+		delta: {
+			upserts?: Record<string, unknown>;
+			removed?: string[];
+			aliases?: Record<string, string>;
+			removedAliases?: string[];
+		}
+	): number {
+		const nextRevision = (mapRevisions.get(name) ?? 0) + 1;
+		mapRevisions.set(name, nextRevision);
+		broadcastMap(name, {
+			kind: 'delta',
+			revision: nextRevision,
+			...delta
+		});
+		return nextRevision;
+	}
+
+	function emitMapReset(
+		name: string,
+		payload: { upserts?: Record<string, unknown>; aliases?: Record<string, string> } = {}
+	): number {
+		const nextRevision = (mapRevisions.get(name) ?? 0) + 1;
+		mapRevisions.set(name, nextRevision);
+		broadcastMap(name, {
+			kind: 'reset',
+			revision: nextRevision,
+			...payload
+		});
+		return nextRevision;
+	}
 
 	function ensureEntry(name: string) {
 		let entry = entries.get(name);
@@ -139,22 +194,56 @@ export function createSyncedStoreMock() {
 		args: {
 			name?: string;
 			subscriberId?: string;
-			mode?: DeliveryMode;
-			channel?: MockChannelSink;
+			mode?: DeliveryMode | MapDeliveryMode;
+			channel?: MockChannelSink<SyncMessage> | MockChannelSink<MapMessage>;
+			keys?: string[];
+			aliases?: string[];
 			state?: StateUpdatePayload;
 		} = {}
 	): Promise<unknown> {
+		if (command === 'subscribe_map' && args.name && args.channel) {
+			if (subscribeError) throw subscribeError;
+			const subscriberId = `map-sub-${nextSubscriberId++}`;
+			const map = mapChannels.get(args.name) ?? new Map<string, MockChannelSink<MapMessage>>();
+			map.set(subscriberId, args.channel as MockChannelSink<MapMessage>);
+			mapChannels.set(args.name, map);
+			const revision = mapRevisions.get(args.name) ?? 0;
+			(args.channel as MockChannelSink<MapMessage>).onmessage({ kind: 'ready', revision });
+			return subscriberId;
+		}
+		if (command === 'unsubscribe_map' && args.name && args.subscriberId) {
+			return mapChannels.get(args.name)?.delete(args.subscriberId) ?? false;
+		}
+		if (command === 'watch_map_keys' && args.name && args.subscriberId) {
+			mapWatchCalls.push({
+				name: args.name,
+				subscriberId: args.subscriberId,
+				keys: [...(args.keys ?? [])],
+				aliases: [...(args.aliases ?? [])]
+			});
+			return true;
+		}
+		if (command === 'unwatch_map_keys' && args.name && args.subscriberId) {
+			mapUnwatchCalls.push({
+				name: args.name,
+				subscriberId: args.subscriberId,
+				keys: [...(args.keys ?? [])],
+				aliases: [...(args.aliases ?? [])]
+			});
+			return true;
+		}
 		if (command === 'subscribe_state' && args.name && args.channel) {
 			if (subscribeError) throw subscribeError;
 			const subscriberId = `sub-${nextSubscriberId++}`;
+			const stateChannel = args.channel as MockChannelSink<SyncMessage>;
 			const map = channels.get(args.name) ?? new Map<string, MockChannelSink>();
-			map.set(subscriberId, args.channel);
+			map.set(subscriberId, stateChannel);
 			channels.set(args.name, map);
 			subscribeCalls.push({
 				name: args.name,
 				subscriberId,
-				mode: args.mode,
-				channel: args.channel
+				mode: args.mode as DeliveryMode | undefined,
+				channel: stateChannel
 			});
 			return subscriberId;
 		}
@@ -242,20 +331,27 @@ export function createSyncedStoreMock() {
 		nextSubscriberId = 1;
 		entries.clear();
 		channels.clear();
+		mapChannels.clear();
+		mapRevisions.clear();
 		subscribeCalls.length = 0;
 		unsubscribeCalls.length = 0;
 		snapshotCalls.length = 0;
 		updateCalls.length = 0;
+		mapWatchCalls.length = 0;
+		mapUnwatchCalls.length = 0;
 		subscribeError = null;
 		updateHandler = null;
 	}
 
 	return {
 		channels,
+		mapChannels,
 		subscribeCalls,
 		unsubscribeCalls,
 		snapshotCalls,
 		updateCalls,
+		mapWatchCalls,
+		mapUnwatchCalls,
 		get subscribeError() {
 			return subscribeError;
 		},
@@ -270,6 +366,8 @@ export function createSyncedStoreMock() {
 		},
 		emitSnapshot,
 		emitDelta,
+		emitMapDelta,
+		emitMapReset,
 		setSeedValue,
 		getEntry,
 		invoke,

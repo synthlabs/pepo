@@ -108,6 +108,56 @@ export async function closeAllSyncedStates() {
 	sharedStores.clear();
 }
 
+const sharedMaps = new Map<string, SyncedMap>();
+
+export class SyncedMap {
+	readonly name: string;
+	readonly mode = 'onDemand' as const;
+	entries: Record<string, any> = $state({});
+	aliases: Record<string, string> = $state({});
+	ready = $state(true);
+	revision: number | undefined = $state(1);
+	initialized = Promise.resolve();
+	released = false;
+	constructor(name: string) {
+		this.name = name;
+	}
+	get(key: string) {
+		return this.entries[key];
+	}
+	resolveAlias(alias: string) {
+		return this.aliases[alias] ?? null;
+	}
+	getByAlias(alias: string) {
+		const target = this.aliases[alias];
+		return target ? this.entries[target] : undefined;
+	}
+	prefetch() {}
+	close() {
+		return Promise.resolve();
+	}
+	release() {
+		this.released = true;
+		return Promise.resolve();
+	}
+}
+
+export function acquireSyncedMap(key: string) {
+	if (!subscribedStores.includes(key)) subscribedStores.push(key);
+	let map = sharedMaps.get(key);
+	if (!map) {
+		map = new SyncedMap(key);
+		sharedMaps.set(key, map);
+	}
+	return map;
+}
+
+export const useSyncedMap = acquireSyncedMap;
+
+export async function closeAllSyncedMaps() {
+	sharedMaps.clear();
+}
+
 function makeChatMessage(index: number, id: string, text: string, extra: Record<string, any> = {}) {
 	return {
 		kind: 'chat',

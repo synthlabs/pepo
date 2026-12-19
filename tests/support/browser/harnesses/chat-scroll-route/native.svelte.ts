@@ -56,6 +56,25 @@ export const useSyncedState = acquireSyncedState;
 export async function closeAllSyncedStates() {
 	for (const key of Object.keys(sharedStores)) delete sharedStores[key];
 }
+
+export function acquireSyncedMap(key: string) {
+	return {
+		name: key,
+		mode: 'onDemand' as const,
+		ready: true,
+		revision: 1,
+		initialized: Promise.resolve(),
+		released: false,
+		get: () => undefined,
+		resolveAlias: () => null,
+		getByAlias: () => undefined,
+		prefetch: () => {},
+		release: () => Promise.resolve()
+	};
+}
+
+export const useSyncedMap = acquireSyncedMap;
+export async function closeAllSyncedMaps() {}
 export class Channel {
 	onmessage: (message: any) => void;
 	constructor(callback: (message: any) => void) {
