@@ -133,7 +133,7 @@ fn native_usercard_focus_and_initial_sizing() {
                 let builder = if chrome == UserCardChrome::Native {
                     crate::window_chrome::configure(builder)
                 } else {
-                    builder
+                    crate::window_chrome::configure_compact(builder)
                 };
                 let card = builder.build().unwrap();
                 if chrome == UserCardChrome::Native {

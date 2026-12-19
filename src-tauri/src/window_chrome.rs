@@ -2,9 +2,22 @@ use tauri::{Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
 
 pub const BACKGROUND_COLOR: tauri::webview::Color = tauri::webview::Color(20, 26, 39, 255);
 
+// Preserve wry's default WebView2 flags and share one renderer process per origin across windows.
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_ADDITIONAL_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --process-per-site";
+
+fn configure_webview<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(WINDOWS_ADDITIONAL_BROWSER_ARGS);
+    builder
+}
+
 pub fn configure<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
+    let builder = configure_webview(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.theme(Some(tauri::Theme::Dark));
     #[cfg(target_os = "macos")]
@@ -17,6 +30,7 @@ pub fn configure<'a, R: Runtime, M: Manager<R>>(
 pub fn configure_compact<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
+    let builder = configure_webview(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.theme(Some(tauri::Theme::Dark));
     #[cfg(target_os = "macos")]
@@ -143,5 +157,44 @@ pub fn apply_compact(_window: &WebviewWindow) {
                 std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::WebviewUrl;
+
+    #[test]
+    fn windows_browser_args_preserve_wry_defaults_and_share_site_renderer() {
+        let flags: Vec<&str> = WINDOWS_ADDITIONAL_BROWSER_ARGS.split_whitespace().collect();
+        assert!(flags.contains(&"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(flags.contains(&"--autoplay-policy=no-user-gesture-required"));
+        assert!(flags.contains(&"--process-per-site"));
+    }
+
+    #[test]
+    fn configure_and_configure_compact_build_mock_windows() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock tauri app");
+
+        let standard = configure(WebviewWindowBuilder::new(
+            &app,
+            "main",
+            WebviewUrl::default(),
+        ))
+        .build()
+        .expect("build standard window");
+        let compact = configure_compact(WebviewWindowBuilder::new(
+            &app,
+            "card",
+            WebviewUrl::default(),
+        ))
+        .build()
+        .expect("build compact window");
+
+        assert_eq!(standard.label(), "main");
+        assert_eq!(compact.label(), "card");
     }
 }
