@@ -12,16 +12,16 @@ use crate::emote::{usage::ChannelEmoteUsage, Emote};
 pub struct EmoteCache {
     pub scope: String,
     pub provider: String,
-    store: Arc<RwLock<HashMap<String, Emote>>>,
+    store: Arc<RwLock<HashMap<String, Arc<Emote>>>>,
 }
 
 pub trait EmoteCacheTrait {
     fn name(&self) -> String;
     fn providers(&self) -> Vec<String>;
     fn set_emote(&self, name: String, emote: Emote);
-    fn get_emote(&self, name: String) -> Option<Emote>;
-    fn has_emote(&self, name: String) -> bool;
-    fn search_emotes(&self, query: &str, limit: usize) -> Vec<Emote>;
+    fn get_emote(&self, name: &str) -> Option<Arc<Emote>>;
+    fn has_emote(&self, name: &str) -> bool;
+    fn search_emotes(&self, query: &str, limit: usize) -> Vec<Arc<Emote>>;
 }
 
 impl EmoteCache {
@@ -36,7 +36,10 @@ impl EmoteCache {
     pub fn from_emotes(scope: String, provider: String, emotes: Vec<Emote>) -> Self {
         let store = emotes
             .into_iter()
-            .map(|emote| (emote.name.clone(), emote))
+            .map(|emote| {
+                let name = emote.name.clone();
+                (name, crate::intern::intern_emote(emote))
+            })
             .collect();
         EmoteCache {
             scope,
@@ -45,7 +48,7 @@ impl EmoteCache {
         }
     }
 
-    pub fn emotes(&self) -> Vec<Emote> {
+    pub fn emotes(&self) -> Vec<Arc<Emote>> {
         self.store.read().unwrap().values().cloned().collect()
     }
 
@@ -58,7 +61,7 @@ impl EmoteCache {
         query_lower: &str,
         prefix_only: bool,
         seen: &mut HashSet<String>,
-        out: &mut Vec<Emote>,
+        out: &mut Vec<Arc<Emote>>,
         limit: usize,
     ) {
         if out.len() >= limit {
@@ -80,7 +83,7 @@ impl EmoteCache {
                 }
             };
             if matched && seen.insert(emote.name.clone()) {
-                out.push(emote.clone());
+                out.push(Arc::clone(emote));
             }
         }
     }
@@ -90,8 +93,8 @@ impl EmoteCache {
         query_lower: &str,
         cache_index: usize,
         seen: &mut HashSet<String>,
-        prefix_out: &mut Vec<(usize, String, Emote)>,
-        substring_out: &mut Vec<(usize, String, Emote)>,
+        prefix_out: &mut Vec<(usize, String, Arc<Emote>)>,
+        substring_out: &mut Vec<(usize, String, Arc<Emote>)>,
     ) {
         let store = self.store.read().unwrap();
         for (name, emote) in store.iter() {
@@ -104,7 +107,7 @@ impl EmoteCache {
                 } else {
                     &mut *substring_out
                 };
-                target.push((cache_index, name_lower, emote.clone()));
+                target.push((cache_index, name_lower, Arc::clone(emote)));
             }
         }
     }
@@ -116,6 +119,7 @@ impl EmoteCacheTrait for EmoteCache {
     }
 
     fn set_emote(&self, name: String, emote: Emote) {
+        let emote = crate::intern::intern_emote(emote);
         let mut store = self.store.write().unwrap();
         trace!(
             scope = self.scope.clone(),
@@ -127,34 +131,34 @@ impl EmoteCacheTrait for EmoteCache {
         store.insert(name, emote);
     }
 
-    fn get_emote(&self, name: String) -> Option<Emote> {
+    fn get_emote(&self, name: &str) -> Option<Arc<Emote>> {
         let store = self.store.read().unwrap();
         trace!(
             scope = self.name(),
-            name = name.clone(),
+            name,
             cache_size = store.len(),
             "get_emote"
         );
-        store.get(&name).cloned()
+        store.get(name).cloned()
     }
 
     fn providers(&self) -> Vec<String> {
         vec![self.provider.clone()]
     }
 
-    fn has_emote(&self, name: String) -> bool {
+    fn has_emote(&self, name: &str) -> bool {
         let store = self.store.read().unwrap();
         trace!(
             scope = self.name(),
-            name = name.clone(),
+            name,
             cache_size = store.len(),
             "has_emote"
         );
 
-        store.contains_key(&name)
+        store.contains_key(name)
     }
 
-    fn search_emotes(&self, query: &str, limit: usize) -> Vec<Emote> {
+    fn search_emotes(&self, query: &str, limit: usize) -> Vec<Arc<Emote>> {
         if limit == 0 {
             return Vec::new();
         }
@@ -192,7 +196,7 @@ impl MultiCache {
         query: &str,
         limit: usize,
         usage: &ChannelEmoteUsage,
-    ) -> Vec<Emote> {
+    ) -> Vec<Arc<Emote>> {
         if limit == 0 {
             return Vec::new();
         }
@@ -210,7 +214,7 @@ impl MultiCache {
             );
         }
 
-        let sort_tier = |items: &mut Vec<(usize, String, Emote)>| {
+        let sort_tier = |items: &mut Vec<(usize, String, Arc<Emote>)>| {
             items.sort_by(|(a_cache, a_lower, a_emote), (b_cache, b_lower, b_emote)| {
                 let (a_ch, a_gl, a_ch_last, a_gl_last) = usage.score_for(&a_emote.name);
                 let (b_ch, b_gl, b_ch_last, b_gl_last) = usage.score_for(&b_emote.name);
@@ -236,7 +240,7 @@ impl MultiCache {
         };
 
         sort_tier(&mut prefix);
-        let mut out: Vec<Emote> = prefix
+        let mut out: Vec<Arc<Emote>> = prefix
             .into_iter()
             .take(limit)
             .map(|(_, _, emote)| emote)
@@ -271,20 +275,20 @@ impl EmoteCacheTrait for MultiCache {
         }
     }
 
-    fn get_emote(&self, name: String) -> Option<Emote> {
+    fn get_emote(&self, name: &str) -> Option<Arc<Emote>> {
         for cache in &self.caches {
-            if let Some(emote) = cache.get_emote(name.clone()) {
+            if let Some(emote) = cache.get_emote(name) {
                 return Some(emote);
             }
         }
         None
     }
 
-    fn has_emote(&self, name: String) -> bool {
-        self.caches.iter().any(|c| c.has_emote(name.clone()))
+    fn has_emote(&self, name: &str) -> bool {
+        self.caches.iter().any(|c| c.has_emote(name))
     }
 
-    fn search_emotes(&self, query: &str, limit: usize) -> Vec<Emote> {
+    fn search_emotes(&self, query: &str, limit: usize) -> Vec<Arc<Emote>> {
         // Earlier caches win on name collisions (mirrors `get_emote`'s first-hit semantics).
         // Across all caches, prefix matches precede non-prefix substring matches while
         // preserving each cache's HashMap iteration order within a tier.
@@ -335,15 +339,15 @@ mod tests {
     #[test]
     fn emote_cache_set_get_round_trip() {
         let c = cache_with("scope", "TestProvider", &["LUL"]);
-        assert_eq!(c.get_emote("LUL".to_string()), Some(emote("LUL")));
+        assert_eq!(c.get_emote("LUL").as_deref(), Some(&emote("LUL")));
     }
 
     #[test]
     fn emote_cache_has_emote_distinguishes_present_and_absent() {
         let c = cache_with("scope", "TestProvider", &["LUL"]);
-        assert!(c.has_emote("LUL".to_string()));
-        assert!(!c.has_emote("KEKW".to_string()));
-        assert!(c.get_emote("KEKW".to_string()).is_none());
+        assert!(c.has_emote("LUL"));
+        assert!(!c.has_emote("KEKW"));
+        assert!(c.get_emote("KEKW").is_none());
     }
 
     #[test]
@@ -368,15 +372,64 @@ mod tests {
     #[test]
     fn emote_cache_snapshot_restore_round_trip() {
         let c = cache_with("scope", "TestProvider", &["LUL", "Kappa"]);
+        let raw: Vec<Emote> = c.emotes().into_iter().map(|e| (*e).clone()).collect();
         let restored =
-            EmoteCache::from_emotes("scope".to_string(), "TestProvider".to_string(), c.emotes());
+            EmoteCache::from_emotes("scope".to_string(), "TestProvider".to_string(), raw);
 
         assert_eq!(restored.len(), 2);
-        assert_eq!(restored.get_emote("LUL".to_string()), Some(emote("LUL")));
+        assert_eq!(restored.get_emote("LUL").as_deref(), Some(&emote("LUL")));
         assert_eq!(
-            restored.get_emote("Kappa".to_string()),
-            Some(emote("Kappa"))
+            restored.get_emote("Kappa").as_deref(),
+            Some(&emote("Kappa"))
         );
+        assert!(Arc::ptr_eq(
+            &c.get_emote("LUL").unwrap(),
+            &restored.get_emote("LUL").unwrap()
+        ));
+    }
+
+    #[test]
+    fn identical_emotes_across_channel_caches_share_one_arc_while_aliases_stay_distinct() {
+        let chan_a = EmoteCache::from_emotes(
+            "chan-a".into(),
+            "7TV".into(),
+            vec![Emote {
+                id: "01HSHARED".into(),
+                name: "KEKW".into(),
+                url: "https://cdn.7tv.app/emote/01HSHARED/4x.webp".into(),
+                provider: "7TV".into(),
+                scope: "Channel".into(),
+                ..Default::default()
+            }],
+        );
+        let chan_b = EmoteCache::from_emotes(
+            "chan-b".into(),
+            "7TV".into(),
+            vec![
+                Emote {
+                    id: "01HSHARED".into(),
+                    name: "KEKW".into(),
+                    url: "https://cdn.7tv.app/emote/01HSHARED/4x.webp".into(),
+                    provider: "7TV".into(),
+                    scope: "Channel".into(),
+                    ..Default::default()
+                },
+                Emote {
+                    id: "01HSHARED".into(),
+                    name: "KEKWAlias".into(),
+                    url: "https://cdn.7tv.app/emote/01HSHARED/4x.webp".into(),
+                    provider: "7TV".into(),
+                    scope: "Channel".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+
+        let a = chan_a.get_emote("KEKW").unwrap();
+        let b = chan_b.get_emote("KEKW").unwrap();
+        let alias = chan_b.get_emote("KEKWAlias").unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &alias));
     }
 
     #[test]
@@ -387,8 +440,8 @@ mod tests {
         // Both have id "id-LUL" though, so equality by id won't help here -
         // assert provider-membership by reading the chain order instead.
         let multi = MultiCache::new(vec![a, b]);
-        assert!(multi.has_emote("LUL".to_string()));
-        assert!(multi.get_emote("LUL".to_string()).is_some());
+        assert!(multi.has_emote("LUL"));
+        assert!(multi.get_emote("LUL").is_some());
     }
 
     #[test]
@@ -441,7 +494,7 @@ mod tests {
         let results: Vec<String> = c
             .search_emotes("ka", 10)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(results.len(), 4);
         let mut prefixes = results[..2].to_vec();
@@ -454,7 +507,7 @@ mod tests {
         let limited: Vec<String> = c
             .search_emotes("ka", 2)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert!(limited
             .iter()
@@ -513,8 +566,10 @@ mod tests {
 
         let multi = MultiCache::new(vec![twitch, bttv]);
         let results = multi.search_emotes("ka", 10);
-        let pairs: Vec<(String, String)> =
-            results.into_iter().map(|e| (e.provider, e.name)).collect();
+        let pairs: Vec<(String, String)> = results
+            .into_iter()
+            .map(|e| (e.provider.clone(), e.name.clone()))
+            .collect();
         assert_eq!(
             pairs,
             vec![
@@ -577,7 +632,7 @@ mod tests {
         let names: Vec<String> = multi
             .search_emotes_ranked("", 10, &usage)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(
             names,
@@ -637,14 +692,14 @@ mod tests {
         let all: Vec<String> = multi
             .search_emotes_ranked("ka", 10, &usage)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(all, vec!["kawaii", "Kapow", "Kappa", "monkaS"]);
 
         let top_one: Vec<String> = multi
             .search_emotes_ranked("ka", 1, &usage)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(top_one, vec!["kawaii"]);
     }

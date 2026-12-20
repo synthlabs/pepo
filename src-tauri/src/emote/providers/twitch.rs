@@ -185,7 +185,7 @@ impl EmoteProvider<MultiCache> for TwitchProvider {
                 .clone()
         };
 
-        if !cache.has_emote(name.clone()) {
+        if !cache.has_emote(&name) {
             cache.set_emote(name, emote);
         }
     }

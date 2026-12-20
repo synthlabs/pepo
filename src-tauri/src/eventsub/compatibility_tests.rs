@@ -235,7 +235,7 @@ fn decoded_badges_and_structured_mentions_reach_the_shared_pipeline() {
         image_url_4x: "https://example.invalid/subscriber.png".into(),
         ..Default::default()
     };
-    for resolved in [None, Some(badge)] {
+    for resolved in [None, Some(std::sync::Arc::new(badge))] {
         let engine = ChatEngine::new(ChatSettings::default());
         let ingress = ChatIngress::new(
             &engine,

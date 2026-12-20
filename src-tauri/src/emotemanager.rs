@@ -311,7 +311,7 @@ impl EmoteManager {
         broadcaster_id: &str,
         limit: usize,
         emote_settings: &EmoteSettings,
-    ) -> Vec<Emote> {
+    ) -> Vec<Arc<Emote>> {
         let cache = self.get_emote_cache(broadcaster_id.to_owned(), emote_settings);
         if emote_settings.track_usage
             && emote_settings.search_sort_order == EmoteSearchSortOrder::MostUsed
@@ -468,11 +468,11 @@ mod tests {
         manager.register_ephemeral_channel(first, "1234".into(), vec![emote("First")]);
         manager.register_ephemeral_channel(second, "1234".into(), vec![emote("Second")]);
         let cache = manager.get_ephemeral_cache(first, "1234").unwrap();
-        assert!(cache.has_emote("First".into()));
-        assert!(!cache.has_emote("Second".into()));
+        assert!(cache.has_emote("First"));
+        assert!(!cache.has_emote("Second"));
         assert!(!manager
             .get_emote_cache("1234".into(), &EmoteSettings::default())
-            .has_emote("First".into()));
+            .has_emote("First"));
         manager.clear_ephemeral();
         assert!(manager.get_ephemeral_cache(first, "1234").is_none());
         assert!(manager.get_ephemeral_cache(second, "1234").is_none());
@@ -518,7 +518,7 @@ mod tests {
         manager.ensure_providers(&settings);
 
         let cache = manager.get_emote_cache("1234".to_string(), &settings);
-        assert!(cache.has_emote("CachedBTTV".to_string()));
+        assert!(cache.has_emote("CachedBTTV"));
     }
 
     #[test]
@@ -542,8 +542,8 @@ mod tests {
         manager.preload("1234", &settings, &ProviderSettings::default());
 
         let cache = manager.get_emote_cache("1234".to_string(), &settings);
-        assert!(cache.has_emote("CachedGlobalBTTV".to_string()));
-        assert!(cache.has_emote("CachedChannelBTTV".to_string()));
+        assert!(cache.has_emote("CachedGlobalBTTV"));
+        assert!(cache.has_emote("CachedChannelBTTV"));
     }
 
     #[test]
@@ -564,14 +564,14 @@ mod tests {
         let chan_a_results: Vec<String> = manager
             .search_emotes("", "chan-a", 10, &settings)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(chan_a_results, vec!["Gamma", "Alpha", "Beta"]);
 
         let chan_b_before: Vec<String> = manager
             .search_emotes("", "chan-b", 10, &settings)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(chan_b_before, vec!["Gamma", "Alpha", "Beta"]);
 
@@ -580,7 +580,7 @@ mod tests {
         let chan_b_after: Vec<String> = manager
             .search_emotes("", "chan-b", 10, &settings)
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect();
         assert_eq!(chan_b_after, vec!["Beta", "Gamma", "Alpha"]);
 
@@ -659,8 +659,8 @@ mod tests {
 
         // Global scope remains while evicted channel emotes are absent from memory.
         let after_evict = manager.get_emote_cache("chan-a".into(), &emote_settings);
-        assert!(after_evict.has_emote("GlobalOne".into()));
-        assert!(!after_evict.has_emote("ChanOne".into()));
+        assert!(after_evict.has_emote("GlobalOne"));
+        assert!(!after_evict.has_emote("ChanOne"));
 
         // Persisted scope stays intact and re-hydrates on preload.
         assert!(persistence
@@ -668,6 +668,6 @@ mod tests {
             .is_some());
         manager.preload("chan-a", &emote_settings, &provider_settings);
         let rehydrated = manager.get_emote_cache("chan-a".into(), &emote_settings);
-        assert!(rehydrated.has_emote("ChanOne".into()));
+        assert!(rehydrated.has_emote("ChanOne"));
     }
 }

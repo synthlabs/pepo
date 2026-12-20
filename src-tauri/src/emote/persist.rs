@@ -376,7 +376,12 @@ impl EmoteMetadataStore for MemoryEmoteMetadataStore {
         _provider_settings: &ProviderSettings,
     ) {
         let now = *self.now_unix_secs.lock().unwrap();
-        self.insert(provider_id, scope_key, cache.emotes(), now);
+        self.insert(
+            provider_id,
+            scope_key,
+            cache.emotes().into_iter().map(|e| (*e).clone()).collect(),
+            now,
+        );
     }
 }
 
@@ -455,7 +460,7 @@ mod tests {
                 .unwrap();
             assert_eq!(hydrated.count(), 1);
             assert_eq!(hydrated.age_seconds(), 15);
-            assert!(hydrated.cache.has_emote(emote_name.to_string()));
+            assert!(hydrated.cache.has_emote(emote_name));
         }
     }
 

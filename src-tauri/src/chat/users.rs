@@ -71,7 +71,7 @@ pub struct UserState {
     pub color: Option<String>,
     pub profile_image_url: Option<String>,
     pub profile_url: Option<String>,
-    pub badges: HashMap<String, Vec<BadgeRef>>,
+    pub badges: HashMap<String, Vec<Arc<BadgeRef>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
@@ -219,7 +219,7 @@ impl UserDirectory {
                 + entry.channels.capacity()
                     * (std::mem::size_of::<String>() + std::mem::size_of::<u64>())
                 + user.badges.capacity()
-                    * (std::mem::size_of::<String>() + std::mem::size_of::<Vec<BadgeRef>>());
+                    * (std::mem::size_of::<String>() + std::mem::size_of::<Vec<Arc<BadgeRef>>>());
             stats.channel_entries += entry.channels.len();
             for channel_id in entry.channels.keys() {
                 estimated += channel_id.capacity();
@@ -227,8 +227,7 @@ impl UserDirectory {
             stats.badge_buckets += user.badges.len();
             for (channel_id, badges) in &user.badges {
                 estimated += channel_id.capacity();
-                let badge_bytes =
-                    super::store::estimated_badge_vec_bytes(badges, badges.capacity());
+                let badge_bytes = super::store::estimated_badge_vec_bytes(badges.capacity());
                 stats.badge_refs += badges.len();
                 stats.badge_bytes += badge_bytes;
                 estimated += badge_bytes;
@@ -671,12 +670,12 @@ mod tests {
     fn badge_observations_are_channel_scoped_and_replace_the_complete_previous_set() {
         let mut directory = UserDirectory::default();
         let mut first = message("a", "one", "1", "Maya");
-        first.badges = vec![BadgeRef {
+        first.badges = vec![Arc::new(BadgeRef {
             set_id: "moderator".into(),
             id: "1".into(),
             info: String::new(),
             badge: Default::default(),
-        }];
+        })];
         let initial = directory.observe(&ChatTimelineEntry::Chat(first.clone()));
         assert!(initial.any);
         assert!(initial.synced);
@@ -1154,11 +1153,11 @@ mod tests {
     fn user_directory_diagnostics_counts_entries_and_badge_bytes() {
         let mut directory = UserDirectory::default();
         let mut msg = message("room-1", "1", "user-1", "Alice");
-        msg.badges = vec![BadgeRef {
+        msg.badges = vec![Arc::new(BadgeRef {
             set_id: "moderator".into(),
             id: "1".into(),
             info: String::new(),
-            badge: crate::badgemanager::Badge {
+            badge: Arc::new(crate::badgemanager::Badge {
                 set_id: "moderator".into(),
                 id: "1".into(),
                 image_url_1x: "https://static-cdn.jtvnw.net/badges/v1/mod/1".into(),
@@ -1166,8 +1165,8 @@ mod tests {
                 image_url_4x: "https://static-cdn.jtvnw.net/badges/v1/mod/3".into(),
                 title: "Moderator".into(),
                 description: "Channel Moderator".into(),
-            },
-        }];
+            }),
+        })];
         directory.observe(&ChatTimelineEntry::Chat(msg));
 
         let stats = directory.diagnostics();
@@ -1176,7 +1175,7 @@ mod tests {
         assert_eq!(stats.recency, 2);
         assert_eq!(stats.badge_buckets, 1);
         assert_eq!(stats.badge_refs, 1);
-        assert!(stats.badge_bytes > std::mem::size_of::<BadgeRef>());
+        assert_eq!(stats.badge_bytes, std::mem::size_of::<Arc<BadgeRef>>());
         assert!(stats.estimated_bytes > stats.badge_bytes);
     }
 }

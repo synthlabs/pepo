@@ -212,13 +212,13 @@ async fn missing_channel_responses_are_debug_only_and_preserve_existing_caches()
                 );
 
                 let cache = provider.get_emote_cache(CHANNEL.to_owned());
-                assert!(cache.has_emote("CachedGlobal".to_owned()));
-                assert_eq!(cache.has_emote("CachedChannel".to_owned()), cached_channel);
+                assert!(cache.has_emote("CachedGlobal"));
+                assert_eq!(cache.has_emote("CachedChannel"), cached_channel);
                 let persisted =
                     persistence.load_cache(case.id, CHANNEL, &provider.get_name(), &settings);
                 assert_eq!(persisted.is_some(), cached_channel);
                 if let Some(persisted) = persisted {
-                    assert!(persisted.cache.has_emote("CachedChannel".to_owned()));
+                    assert!(persisted.cache.has_emote("CachedChannel"));
                     assert_eq!(persisted.saved_at_unix_secs, NOW);
                 }
                 mock.assert();
@@ -245,7 +245,7 @@ async fn global_not_found_responses_remain_errors() {
         case.assert_error(&events, "404 Not Found");
         assert!(provider
             .get_emote_cache(CHANNEL.to_owned())
-            .has_emote("CachedGlobal".to_owned()));
+            .has_emote("CachedGlobal"));
         mock.assert();
         mock.delete();
     }
@@ -273,7 +273,7 @@ async fn other_channel_statuses_remain_errors_even_with_a_missing_user_body() {
             case.assert_error(&events, &format!("status={status}"));
             assert!(provider
                 .get_emote_cache(CHANNEL.to_owned())
-                .has_emote("CachedChannel".to_owned()));
+                .has_emote("CachedChannel"));
             mock.assert();
             mock.delete();
         }
@@ -335,14 +335,14 @@ async fn malformed_successful_channel_responses_remain_errors() {
                     );
                 }
                 let cache = provider.get_emote_cache(CHANNEL.to_owned());
-                assert!(cache.has_emote("CachedGlobal".to_owned()));
-                assert_eq!(cache.has_emote("CachedChannel".to_owned()), cached_channel);
+                assert!(cache.has_emote("CachedGlobal"));
+                assert_eq!(cache.has_emote("CachedChannel"), cached_channel);
                 let persisted =
                     persistence.load_cache(case.id, CHANNEL, &provider.get_name(), &settings);
                 assert_eq!(persisted.is_some(), cached_channel);
                 if let Some(persisted) = persisted {
                     assert_eq!(persisted.cache.len(), 1);
-                    assert!(persisted.cache.has_emote("CachedChannel".to_owned()));
+                    assert!(persisted.cache.has_emote("CachedChannel"));
                     assert_eq!(persisted.saved_at_unix_secs, NOW);
                 }
                 mock.assert();
@@ -440,22 +440,19 @@ async fn successful_channel_loads_replace_channel_cache_and_preserve_global_emot
                     cache.search_emotes("", usize::MAX).len(),
                     1 + usize::from(populated)
                 );
-                assert!(cache.has_emote("CachedGlobal".to_owned()));
-                assert!(!cache.has_emote("CachedChannel".to_owned()));
-                assert_eq!(cache.has_emote("FreshEmote".to_owned()), populated);
+                assert!(cache.has_emote("CachedGlobal"));
+                assert!(!cache.has_emote("CachedChannel"));
+                assert_eq!(cache.has_emote("FreshEmote"), populated);
                 let persisted = persistence
                     .load_cache(case.id, CHANNEL, &provider.get_name(), &settings)
                     .unwrap();
                 assert_eq!(persisted.cache.len(), usize::from(populated));
-                assert_eq!(
-                    persisted.cache.has_emote("FreshEmote".to_owned()),
-                    populated
-                );
+                assert_eq!(persisted.cache.has_emote("FreshEmote"), populated);
                 let global = persistence
                     .load_cache(case.id, GLOBAL_SCOPE_KEY, &provider.get_name(), &settings)
                     .unwrap();
                 assert_eq!(global.cache.len(), 1);
-                assert!(global.cache.has_emote("CachedGlobal".to_owned()));
+                assert!(global.cache.has_emote("CachedGlobal"));
                 assert_eq!(global.saved_at_unix_secs, NOW);
 
                 let reloaded = case.provider(persistence, server.base_url());
@@ -465,9 +462,9 @@ async fn successful_channel_loads_replace_channel_cache_and_preserve_global_emot
                     reloaded_cache.search_emotes("", usize::MAX).len(),
                     1 + usize::from(populated)
                 );
-                assert!(reloaded_cache.has_emote("CachedGlobal".to_owned()));
-                assert!(!reloaded_cache.has_emote("CachedChannel".to_owned()));
-                assert_eq!(reloaded_cache.has_emote("FreshEmote".to_owned()), populated);
+                assert!(reloaded_cache.has_emote("CachedGlobal"));
+                assert!(!reloaded_cache.has_emote("CachedChannel"));
+                assert_eq!(reloaded_cache.has_emote("FreshEmote"), populated);
                 mock.assert();
                 mock.delete();
             }

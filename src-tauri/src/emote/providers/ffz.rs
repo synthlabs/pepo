@@ -327,7 +327,7 @@ mod tests {
         provider.load_global_emotes(&reqwest::Client::new(), &ProviderSettings::default());
 
         let cache = provider.get_emote_cache(GLOBAL_SCOPE_KEY.to_string());
-        assert!(cache.has_emote("CachedFFZ".to_string()));
+        assert!(cache.has_emote("CachedFFZ"));
         mock.assert();
     }
 }

@@ -802,6 +802,7 @@ async fn run_diagnostics_with_app(engine: Arc<ChatEngine>, app: Option<AppHandle
                 if let Some(app) = &app {
                     evict_unjoined_channels(&engine, app).await;
                 }
+                crate::intern::prune_all();
                 let metrics = engine.metrics();
                 let joined: usize = engine.state.lock().unwrap().providers.values().map(|rooms| rooms.status.joined).sum();
                 let estimated_history_gb = metrics.estimated_history_bytes as f64 / 1_000_000_000.0;

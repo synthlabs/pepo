@@ -384,13 +384,13 @@ mod tests {
     fn badge_set(set_id: &str, version_id: &str) -> BadgeSet {
         BadgeSet {
             set_id: set_id.to_string(),
-            versions: vec![Badge {
+            versions: vec![Arc::new(Badge {
                 set_id: set_id.to_string(),
                 id: version_id.to_string(),
                 image_url_4x: format!("https://example.com/{set_id}-{version_id}.png"),
                 title: set_id.to_string(),
                 ..Default::default()
-            }],
+            })],
         }
     }
 

@@ -337,7 +337,7 @@ mod tests {
         provider.load_global_emotes(&reqwest::Client::new(), &ProviderSettings::default());
 
         let cache = provider.get_emote_cache(GLOBAL_SCOPE_KEY.to_string());
-        assert!(cache.has_emote("Cached7TV".to_string()));
+        assert!(cache.has_emote("Cached7TV"));
         mock.assert();
     }
 
@@ -364,7 +364,7 @@ mod tests {
         );
 
         let cache = provider.get_emote_cache("1234".to_string());
-        assert!(cache.has_emote("CachedChannel7TV".to_string()));
+        assert!(cache.has_emote("CachedChannel7TV"));
         mock.assert();
     }
 
@@ -400,8 +400,8 @@ mod tests {
         provider.load_global_emotes(&reqwest::Client::new(), &ProviderSettings::default());
 
         let cache = provider.get_emote_cache(GLOBAL_SCOPE_KEY.to_string());
-        assert!(cache.has_emote("Fresh7TV".to_string()));
-        assert!(!cache.has_emote("Stale7TV".to_string()));
+        assert!(cache.has_emote("Fresh7TV"));
+        assert!(!cache.has_emote("Stale7TV"));
 
         let persisted = persistence
             .load_cache(
@@ -411,8 +411,8 @@ mod tests {
                 &ProviderSettings::default(),
             )
             .unwrap();
-        assert!(persisted.cache.has_emote("Fresh7TV".to_string()));
-        assert!(!persisted.cache.has_emote("Stale7TV".to_string()));
+        assert!(persisted.cache.has_emote("Fresh7TV"));
+        assert!(!persisted.cache.has_emote("Stale7TV"));
         mock.assert();
     }
 }

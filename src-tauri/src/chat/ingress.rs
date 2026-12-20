@@ -83,7 +83,7 @@ pub(crate) trait IngressContext: Send + Sync {
         parts: &[MessagePart],
         settings: &EmoteSettings,
     ) -> Box<dyn EmoteCacheTrait>;
-    fn resolve_badge(&self, room: &ChatRoomInfo, badge: &IncomingBadge) -> Option<Badge>;
+    fn resolve_badge(&self, room: &ChatRoomInfo, badge: &IncomingBadge) -> Option<Arc<Badge>>;
     fn mention_recipient(&self) -> Option<&MentionRecipient>;
     fn room_is_joined(&self, room: &ChatRoomInfo) -> bool;
 }
@@ -181,13 +181,13 @@ impl ChatIngress {
 }
 
 impl IncomingBadge {
-    fn into_ref(self, badge: Option<Badge>) -> BadgeRef {
-        BadgeRef {
+    fn into_ref(self, badge: Option<Arc<Badge>>) -> Arc<BadgeRef> {
+        crate::intern::intern_badge_ref(BadgeRef {
             set_id: self.set_id,
             id: self.id,
             info: self.info,
-            badge: badge.unwrap_or_default(),
-        }
+            badge: badge.unwrap_or_else(|| crate::intern::intern_badge(Badge::default())),
+        })
     }
 }
 

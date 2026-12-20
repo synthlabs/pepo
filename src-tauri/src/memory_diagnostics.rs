@@ -411,6 +411,9 @@ pub async fn log_memory_diagnostics(app: &AppHandle, engine: &ChatEngine) {
     } else {
         BadgeManagerDiagnostics::default()
     };
+    let intern_badges = crate::intern::badge_stats();
+    let intern_badge_refs = crate::intern::badge_ref_stats();
+    let intern_emotes = crate::intern::emote_stats();
 
     tracing::info!(
         twitch_scopes = emotes.twitch.scopes,
@@ -445,6 +448,15 @@ pub async fn log_memory_diagnostics(app: &AppHandle, engine: &ChatEngine) {
         badge_ephemeral_scopes = badges.ephemeral_scopes,
         badge_ephemeral_sets = badges.ephemeral_sets,
         badge_ephemeral_versions = badges.ephemeral_versions,
+        intern_badges_live = intern_badges.live_entries,
+        intern_badges_buckets = intern_badges.buckets,
+        intern_badges_bytes = intern_badges.live_bytes,
+        intern_badge_refs_live = intern_badge_refs.live_entries,
+        intern_badge_refs_buckets = intern_badge_refs.buckets,
+        intern_badge_refs_bytes = intern_badge_refs.live_bytes,
+        intern_emotes_live = intern_emotes.live_entries,
+        intern_emotes_buckets = intern_emotes.buckets,
+        intern_emotes_bytes = intern_emotes.live_bytes,
         "memory diagnostics caches"
     );
 }

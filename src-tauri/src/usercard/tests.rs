@@ -304,12 +304,12 @@ fn apply_cached_user_populates_channel_scoped_metadata_and_detects_changes() {
         native_frame: false,
         revision: 0,
     };
-    let badge = BadgeRef {
+    let badge = Arc::new(BadgeRef {
         set_id: "moderator".into(),
         id: "1".into(),
         info: String::new(),
         badge: Default::default(),
-    };
+    });
     let mut badges = HashMap::new();
     badges.insert("room-a".into(), vec![badge.clone()]);
     let cached = UserState {
@@ -357,12 +357,12 @@ fn user_card_runtime_diagnostics_tracks_cards_standby_and_badges() {
         let card = registry.cards.get_mut("user-card-1").unwrap();
         card.shown = true;
         card.state.pinned = true;
-        card.state.badges = Some(vec![BadgeRef {
+        card.state.badges = Some(vec![Arc::new(BadgeRef {
             set_id: "moderator".into(),
             id: "1".into(),
             info: String::new(),
             badge: Default::default(),
-        }]);
+        })]);
         let gen = registry.begin_standby_schedule().unwrap();
         assert!(registry.begin_standby_build(gen, "user-card-2".into(), UserCardChrome::Compact));
         assert!(registry.finish_standby_build(gen, "user-card-2"));
@@ -376,7 +376,7 @@ fn user_card_runtime_diagnostics_tracks_cards_standby_and_badges() {
     assert!(stats.standby_ready);
     assert_eq!(stats.flights, 0);
     assert_eq!(stats.badge_refs, 1);
-    assert!(stats.badge_bytes >= std::mem::size_of::<BadgeRef>());
+    assert_eq!(stats.badge_bytes, std::mem::size_of::<Arc<BadgeRef>>());
 }
 
 #[test]

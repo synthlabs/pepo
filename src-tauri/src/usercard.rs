@@ -65,7 +65,7 @@ pub struct UserCardState {
     pub color: Option<String>,
     pub profile_image_url: Option<String>,
     pub profile_url: Option<String>,
-    pub badges: Option<Vec<BadgeRef>>,
+    pub badges: Option<Vec<Arc<BadgeRef>>>,
     pub channel_id: String,
     pub channel_login: String,
     pub profile_status: ProfileStatus,
@@ -372,7 +372,7 @@ impl UserCardRuntime {
             if let Some(badges) = &card.state.badges {
                 stats.badge_refs += badges.len();
                 stats.badge_bytes +=
-                    crate::chat::store::estimated_badge_vec_bytes(badges, badges.capacity());
+                    crate::chat::store::estimated_badge_vec_bytes(badges.capacity());
             }
         }
         drop(registry);

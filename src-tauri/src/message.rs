@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tracing::trace;
@@ -31,7 +32,7 @@ pub struct TextFragment {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, specta::Type)]
 pub struct EmoteFragment {
     pub index: u64,
-    pub emote: Emote,
+    pub emote: Arc<Emote>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, specta::Type)]
@@ -209,7 +210,7 @@ impl Parser {
             if word.is_empty() {
                 return;
             }
-            if let Some(emote) = cache.get_emote(word.clone()) {
+            if let Some(emote) = cache.get_emote(word.as_str()) {
                 trace!("found emote: {}", word);
                 if !current.is_empty() {
                     parsed.fragments.push(Fragment::Text(TextFragment {
@@ -282,16 +283,16 @@ mod tests {
             warn!(name, "setting a value in none cache");
         }
 
-        fn get_emote(&self, name: String) -> Option<Emote> {
+        fn get_emote(&self, name: &str) -> Option<Arc<Emote>> {
             warn!(name, "getting value in a none cache");
             None
         }
 
-        fn has_emote(&self, _name: String) -> bool {
+        fn has_emote(&self, _name: &str) -> bool {
             false
         }
 
-        fn search_emotes(&self, _query: &str, _limit: usize) -> Vec<Emote> {
+        fn search_emotes(&self, _query: &str, _limit: usize) -> Vec<Arc<Emote>> {
             vec![]
         }
     }
@@ -344,7 +345,7 @@ mod tests {
             Parser::parse(msg.clone(), &emote_cache),
             vec![Fragment::Emote(EmoteFragment {
                 index: 0,
-                emote: emote.clone()
+                emote: Arc::new(emote.clone())
             })]
         );
     }
@@ -374,7 +375,7 @@ mod tests {
                 }),
                 Fragment::Emote(EmoteFragment {
                     index: 1,
-                    emote: emote.clone()
+                    emote: Arc::new(emote.clone())
                 }),
                 Fragment::Text(TextFragment {
                     index: 2,
@@ -384,15 +385,16 @@ mod tests {
         );
     }
 
-    fn cache_with(name: &str) -> (EmoteCache, Emote) {
+    fn cache_with(name: &str) -> (EmoteCache, Arc<Emote>) {
         let cache = EmoteCache::new("test".to_string(), "TestProvider".to_string());
         let emote = Emote {
             id: format!("id-{}", name),
             name: name.to_string(),
             ..Default::default()
         };
-        cache.set_emote(emote.name.clone(), emote.clone());
-        (cache, emote)
+        cache.set_emote(emote.name.clone(), emote);
+        let shared = cache.get_emote(name).unwrap();
+        (cache, shared)
     }
 
     #[test]

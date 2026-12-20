@@ -10,6 +10,7 @@ use crate::types::{
     ChannelMessageType, ChatRoomInfo, EmoteProviderId, EmoteSettings, NotificationSettings,
 };
 use crate::{app_settings, StateSyncer};
+use std::sync::Arc;
 use twitch_api::eventsub::channel::chat::{message::MessageType, Fragment};
 use twitch_api::eventsub::{Event, Message, Payload};
 
@@ -41,7 +42,7 @@ impl IngressContext for TwitchIngressContext {
                 let MessagePart::Emote { text, emote } = part else {
                     continue;
                 };
-                if !cache.has_emote(text.clone()) {
+                if !cache.has_emote(text.as_str()) {
                     self.emotes.insert_twitch_fragment_emote(
                         scope.clone(),
                         text.clone(),
@@ -56,10 +57,9 @@ impl IngressContext for TwitchIngressContext {
         Box::new(cache)
     }
 
-    fn resolve_badge(&self, room: &ChatRoomInfo, badge: &IncomingBadge) -> Option<Badge> {
+    fn resolve_badge(&self, room: &ChatRoomInfo, badge: &IncomingBadge) -> Option<Arc<Badge>> {
         self.badges
-            .get_sync(&badge.set_id, &room.broadcaster_id)
-            .and_then(|set| set.version(badge.id.clone()))
+            .resolve_version(&badge.set_id, &badge.id, &room.broadcaster_id)
     }
 
     fn mention_recipient(&self) -> Option<&MentionRecipient> {

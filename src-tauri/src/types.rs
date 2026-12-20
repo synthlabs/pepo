@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use twitch_oauth2::TwitchToken;
 
@@ -1194,7 +1195,7 @@ impl From<twitch_api::helix::channels::ChannelInformation> for ChatRoomInfo {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Type, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Type, PartialEq, Eq, Hash)]
 pub struct BadgeRef {
     /// An ID that identifies this set of chat badges. For example, Bits or Subscriber.
     pub set_id: String,
@@ -1205,7 +1206,7 @@ pub struct BadgeRef {
     /// Currently, this tag contains metadata only for subscriber badges, to indicate the number of months the user has been a subscriber.
     pub info: String,
     /// The info for displaying the badge
-    pub badge: Badge,
+    pub badge: Arc<Badge>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
@@ -1268,7 +1269,7 @@ pub struct ChannelMessage {
     /// The type of message.
     pub message_type: ChannelMessageType,
     /// List of chat badges.
-    pub badges: Vec<BadgeRef>,
+    pub badges: Vec<Arc<BadgeRef>>,
     /// Metadata if this message is a cheer.
     // pub cheer: Option<Cheer>,
     /// The color of the user's name in the chat room.
@@ -1429,10 +1430,10 @@ mod tests {
             }),
             message::Fragment::Emote(message::EmoteFragment {
                 index: 1,
-                emote: crate::emote::Emote {
+                emote: Arc::new(crate::emote::Emote {
                     name: "LUL".to_owned(),
                     ..Default::default()
-                },
+                }),
             }),
             message::Fragment::Text(message::TextFragment {
                 index: 2,
@@ -1448,10 +1449,10 @@ mod tests {
         let input =
             translation_input_from_fragments(&[message::Fragment::Emote(message::EmoteFragment {
                 index: 0,
-                emote: crate::emote::Emote {
+                emote: Arc::new(crate::emote::Emote {
                     name: "LUL".to_owned(),
                     ..Default::default()
-                },
+                }),
             })]);
 
         assert_eq!(input, None);

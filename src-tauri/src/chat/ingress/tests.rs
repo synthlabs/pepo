@@ -10,7 +10,7 @@ use crate::types::{ChatSettings, MentionAlertMode, NotificationSettings};
 pub(crate) struct FixtureContext {
     pub settings: std::sync::Mutex<NotificationSettings>,
     pub caches: Vec<EmoteCache>,
-    pub badge: Option<Badge>,
+    pub badge: Option<Arc<Badge>>,
     pub recipient: Option<MentionRecipient>,
     pub joined: bool,
 }
@@ -44,7 +44,7 @@ impl IngressContext for FixtureContext {
         Box::new(MultiCache::new(self.caches.clone()))
     }
 
-    fn resolve_badge(&self, _: &ChatRoomInfo, _: &IncomingBadge) -> Option<Badge> {
+    fn resolve_badge(&self, _: &ChatRoomInfo, _: &IncomingBadge) -> Option<Arc<Badge>> {
         self.badge.clone()
     }
 
@@ -309,7 +309,7 @@ fn ingress_stamps_mentions_current_user_using_match_rules_and_keeps_retained_val
             Box::new(MultiCache::new(self.caches.clone()))
         }
 
-        fn resolve_badge(&self, _: &ChatRoomInfo, _: &IncomingBadge) -> Option<Badge> {
+        fn resolve_badge(&self, _: &ChatRoomInfo, _: &IncomingBadge) -> Option<Arc<Badge>> {
             None
         }
 
@@ -469,4 +469,99 @@ fn ingress_stamps_mentions_current_user_using_match_rules_and_keeps_retained_val
         })
         .collect();
     assert_eq!(snapshot_flags, user_live_flags);
+}
+
+#[test]
+fn ingress_shares_interned_badges_and_emotes_across_messages_and_users_with_flat_json() {
+    let shared_badge = crate::intern::intern_badge(Badge {
+        set_id: "subscriber".into(),
+        id: "12".into(),
+        image_url_1x: "https://static-cdn.jtvnw.net/badges/v1/shared-sub/1".into(),
+        image_url_2x: "https://static-cdn.jtvnw.net/badges/v1/shared-sub/2".into(),
+        image_url_4x: "https://static-cdn.jtvnw.net/badges/v1/shared-sub/3".into(),
+        title: "1-Year Subscriber".into(),
+        description: "Subscribed for 12 months".into(),
+    });
+    let cache = EmoteCache::from_emotes(
+        "room-id".into(),
+        "7TV".into(),
+        vec![crate::emote::Emote {
+            id: "01HSHAREDTEST".into(),
+            name: "KEKW".into(),
+            url: "https://cdn.7tv.app/emote/01HSHAREDTEST/4x.webp".into(),
+            provider: "7TV".into(),
+            scope: "Channel".into(),
+            ..Default::default()
+        }],
+    );
+    let cached_emote = cache.get_emote("KEKW").unwrap();
+
+    let engine = ChatEngine::new(ChatSettings::default());
+    let ingress = ChatIngress::new(
+        &engine,
+        ProviderId::TWITCH,
+        FixtureContext {
+            caches: vec![cache],
+            badge: Some(Arc::clone(&shared_badge)),
+            ..Default::default()
+        },
+    );
+
+    for (id, author_id, author_login) in [("m1", "u1", "alice"), ("m2", "u2", "bob")] {
+        let mut incoming = message(id, author_login);
+        incoming.author_id = author_id.into();
+        incoming.author_login = author_login.into();
+        incoming.text = "KEKW hello".into();
+        incoming.badges = vec![IncomingBadge {
+            set_id: "subscriber".into(),
+            id: "12".into(),
+            info: "12".into(),
+        }];
+        assert!(matches!(
+            ingress.submit(IncomingChatEvent::Message(incoming)),
+            IngestOutcome::Accepted(_)
+        ));
+    }
+
+    let snapshot = engine.subscribe(FeedScope::Channel("room".into())).poll();
+    let FeedEvent::Snapshot { messages } = &snapshot[0].event else {
+        panic!("expected snapshot");
+    };
+    let m1 = messages[0].as_chat().unwrap();
+    let m2 = messages[1].as_chat().unwrap();
+
+    // Badges share both Arc<BadgeRef> and Arc<Badge> across messages and UserDirectory.
+    assert!(Arc::ptr_eq(&m1.badges[0], &m2.badges[0]));
+    assert!(Arc::ptr_eq(&m1.badges[0].badge, &shared_badge));
+    let alice = engine
+        .cached_user_for(ProviderId::TWITCH, Some("u1"), "alice")
+        .unwrap();
+    let bob = engine
+        .cached_user_for(ProviderId::TWITCH, Some("u2"), "bob")
+        .unwrap();
+    assert!(Arc::ptr_eq(&alice.badges["room-id"][0], &m1.badges[0]));
+    assert!(Arc::ptr_eq(&bob.badges["room-id"][0], &m1.badges[0]));
+
+    // Emote fragments share the exact Arc<Emote> from EmoteCache.
+    let crate::message::Fragment::Emote(e1) = &m1.fragments[0] else {
+        panic!("expected emote fragment");
+    };
+    let crate::message::Fragment::Emote(e2) = &m2.fragments[0] else {
+        panic!("expected emote fragment");
+    };
+    assert!(Arc::ptr_eq(&e1.emote, &cached_emote));
+    assert!(Arc::ptr_eq(&e1.emote, &e2.emote));
+
+    // JSON wire shape remains flat (identical to owned structs).
+    let json = serde_json::to_value(m1).unwrap();
+    assert_eq!(json["badges"][0]["set_id"], "subscriber");
+    assert_eq!(
+        json["badges"][0]["badge"]["image_url_4x"],
+        "https://static-cdn.jtvnw.net/badges/v1/shared-sub/3"
+    );
+    assert_eq!(json["fragments"][0]["Emote"]["emote"]["name"], "KEKW");
+    assert_eq!(
+        json["fragments"][0]["Emote"]["emote"]["url"],
+        "https://cdn.7tv.app/emote/01HSHAREDTEST/4x.webp"
+    );
 }

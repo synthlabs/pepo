@@ -55,7 +55,7 @@ version = "0.13.5"
 features = ["bundled"]
 version = "0.44.0"
 [dependencies.serde]
-features = ["derive"]
+features = ["derive", "rc"]
 version = "1"
 [dependencies.specta]
 features = ["derive"]

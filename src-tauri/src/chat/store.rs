@@ -2,6 +2,7 @@ use super::timeline::{ChatTimelineEntry, SystemMessageSegment};
 use super::ProviderId;
 use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, specta::Type)]
 pub struct UserHistoryTarget {
@@ -492,8 +493,7 @@ impl MessageRepository for MemoryRepository {
                 for entry in room {
                     if let Some(chat) = entry.message.as_chat() {
                         stats.badge_refs += chat.badges.len();
-                        stats.badge_bytes +=
-                            estimated_badge_vec_bytes(&chat.badges, chat.badges.capacity());
+                        stats.badge_bytes += estimated_badge_vec_bytes(chat.badges.capacity());
                     }
                 }
             }
@@ -544,35 +544,8 @@ pub fn estimated_entry_bytes(entry: &ChatTimelineEntry) -> usize {
 fn strings(values: &[&String]) -> usize {
     values.iter().map(|s| s.capacity()).sum()
 }
-fn string_vec(values: &Vec<String>) -> usize {
-    values.capacity() * std::mem::size_of::<String>()
-        + values.iter().map(String::capacity).sum::<usize>()
-}
-pub(crate) fn estimated_badge_ref_owned_bytes(badge: &crate::types::BadgeRef) -> usize {
-    let b = &badge.badge;
-    strings(&[
-        &badge.set_id,
-        &badge.id,
-        &badge.info,
-        &b.set_id,
-        &b.id,
-        &b.image_url_1x,
-        &b.image_url_2x,
-        &b.image_url_4x,
-        &b.title,
-        &b.description,
-    ])
-}
-
-pub(crate) fn estimated_badge_vec_bytes(
-    badges: &[crate::types::BadgeRef],
-    capacity: usize,
-) -> usize {
-    capacity * std::mem::size_of::<crate::types::BadgeRef>()
-        + badges
-            .iter()
-            .map(estimated_badge_ref_owned_bytes)
-            .sum::<usize>()
+pub(crate) fn estimated_badge_vec_bytes(capacity: usize) -> usize {
+    capacity * std::mem::size_of::<Arc<crate::types::BadgeRef>>()
 }
 
 pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
@@ -592,7 +565,7 @@ pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
             &m.color,
         ])
         + m.fragments.capacity() * std::mem::size_of::<Fragment>()
-        + estimated_badge_vec_bytes(&m.badges, m.badges.capacity());
+        + estimated_badge_vec_bytes(m.badges.capacity());
     for fragment in &m.fragments {
         bytes += match fragment {
             Fragment::Text(f) => f.text.capacity(),
@@ -602,21 +575,7 @@ pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
                     + f.user_id.as_ref().map_or(0, String::capacity)
                     + f.display_name.as_ref().map_or(0, String::capacity)
             }
-            Fragment::Emote(f) => {
-                let e = &f.emote;
-                strings(&[
-                    &e.id,
-                    &e.name,
-                    &e.tier,
-                    &e.emote_type,
-                    &e.emote_set_id,
-                    &e.url,
-                    &e.provider,
-                    &e.scope,
-                ]) + string_vec(&e.format)
-                    + string_vec(&e.scale)
-                    + string_vec(&e.theme_mode)
-            }
+            Fragment::Emote(_) => 0,
         };
     }
     if let Some(t) = &m.translation {
@@ -717,7 +676,7 @@ mod diagnostics_tests {
         broadcaster_id: &str,
         login: &str,
         id: &str,
-        badges: Vec<BadgeRef>,
+        badges: Vec<Arc<BadgeRef>>,
     ) -> ChatTimelineEntry {
         let mut msg: ChannelMessage = serde_json::from_value(serde_json::json!({
             "ts": "2026-12-19T00:00:00Z",
@@ -745,11 +704,11 @@ mod diagnostics_tests {
     #[test]
     fn memory_repository_diagnostics_reports_unjoined_history_and_badges() {
         let mut repo = MemoryRepository::new(10);
-        let badge = BadgeRef {
+        let badge = Arc::new(BadgeRef {
             set_id: "subscriber".into(),
             id: "12".into(),
             info: "12".into(),
-            badge: Badge {
+            badge: Arc::new(Badge {
                 set_id: "subscriber".into(),
                 id: "12".into(),
                 image_url_1x: "https://static-cdn.jtvnw.net/badges/v1/sub/1".into(),
@@ -757,8 +716,8 @@ mod diagnostics_tests {
                 image_url_4x: "https://static-cdn.jtvnw.net/badges/v1/sub/3".into(),
                 title: "1-Year Subscriber".into(),
                 description: "Subscribed for 12 months".into(),
-            },
-        };
+            }),
+        });
         repo.insert(
             ProviderId::TWITCH,
             chat_entry("b1", "joined_room", "m1", vec![badge.clone()]),
@@ -777,6 +736,6 @@ mod diagnostics_tests {
         assert_eq!(stats.unjoined_channels, 1);
         assert_eq!(stats.unjoined_messages, 2);
         assert_eq!(stats.badge_refs, 3);
-        assert!(stats.badge_bytes > 3 * std::mem::size_of::<BadgeRef>());
+        assert_eq!(stats.badge_bytes, 3 * std::mem::size_of::<Arc<BadgeRef>>());
     }
 }

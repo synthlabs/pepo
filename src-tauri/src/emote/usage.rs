@@ -102,9 +102,9 @@ impl EmoteUsageTracker {
         let mut seen = HashSet::new();
         let mut matched = Vec::new();
         for token in message.split_whitespace() {
-            if let Some(emote) = cache.get_emote(token.to_owned()) {
+            if let Some(emote) = cache.get_emote(token) {
                 if seen.insert(emote.name.clone()) {
-                    matched.push(emote.name);
+                    matched.push(emote.name.clone());
                 }
             }
         }

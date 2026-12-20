@@ -18,22 +18,27 @@ type SharedMap<V> = Arc<Mutex<HashMap<String, V>>>;
 type Scope<T> = HashMap<String, T>;
 type EphemeralBadges = HashMap<ProviderId, HashMap<String, Scope<BadgeSet>>>;
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
 pub struct BadgeSet {
     /// An ID that identifies this set of chat badges. For example, Bits or Subscriber.
     pub set_id: String,
     /// Contains chat badge objects for the set.
-    pub versions: Vec<Badge>,
+    pub versions: Vec<Arc<Badge>>,
 }
 
 impl BadgeSet {
-    pub fn version(self, version: String) -> Option<Badge> {
-        for b in self.versions {
-            if b.id == version {
-                return Some(b.clone());
-            }
+    pub fn version(&self, version: &str) -> Option<Arc<Badge>> {
+        self.versions
+            .iter()
+            .find(|b| b.id == version)
+            .map(Arc::clone)
+    }
+
+    fn intern(mut self) -> Self {
+        for badge in &mut self.versions {
+            *badge = crate::intern::intern_badge_arc(Arc::clone(badge));
         }
-        None
+        self
     }
 }
 
@@ -44,21 +49,23 @@ impl From<twitch_api::helix::chat::BadgeSet> for BadgeSet {
             versions: value
                 .versions
                 .iter()
-                .map(|b| Badge {
-                    set_id: value.set_id.to_string(),
-                    id: b.id.to_string(),
-                    image_url_1x: b.image_url_1x.clone(),
-                    image_url_2x: b.image_url_2x.clone(),
-                    image_url_4x: b.image_url_4x.clone(),
-                    title: b.title.clone(),
-                    description: b.description.clone(),
+                .map(|b| {
+                    crate::intern::intern_badge(Badge {
+                        set_id: value.set_id.to_string(),
+                        id: b.id.to_string(),
+                        image_url_1x: b.image_url_1x.clone(),
+                        image_url_2x: b.image_url_2x.clone(),
+                        image_url_4x: b.image_url_4x.clone(),
+                        title: b.title.clone(),
+                        description: b.description.clone(),
+                    })
                 })
                 .collect(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Default, PartialEq, Eq, Hash)]
 pub struct Badge {
     /// An ID that identifies this set of chat badges. For example, Bits or Subscriber.
     pub set_id: String,
@@ -267,6 +274,30 @@ impl BadgeManager {
             });
     }
 
+    pub fn resolve_version(
+        &self,
+        set_id: &str,
+        version_id: &str,
+        channel: &str,
+    ) -> Option<Arc<Badge>> {
+        if let Some(badge) = self
+            .scoped_badges
+            .lock()
+            .unwrap()
+            .get(channel)
+            .and_then(|scope| scope.get(set_id))
+            .and_then(|set| set.version(version_id))
+        {
+            return Some(badge);
+        }
+        self.global_badges
+            .lock()
+            .unwrap()
+            .get(set_id)
+            .and_then(|set| set.version(version_id))
+    }
+
+    #[cfg(test)]
     pub fn get_sync(&self, set_id: &str, channel: &str) -> Option<BadgeSet> {
         if let Some(badge_set) = self
             .scoped_badges
@@ -385,7 +416,10 @@ impl BadgeManager {
 fn badge_sets_to_scope(badge_sets: Vec<BadgeSet>) -> Scope<BadgeSet> {
     badge_sets
         .into_iter()
-        .map(|badge_set| (badge_set.set_id.clone(), badge_set))
+        .map(|badge_set| {
+            let badge_set = badge_set.intern();
+            (badge_set.set_id.clone(), badge_set)
+        })
         .collect()
 }
 
@@ -399,13 +433,13 @@ mod tests {
     fn badge_set(set_id: &str, version_id: &str, url: &str) -> BadgeSet {
         BadgeSet {
             set_id: set_id.to_string(),
-            versions: vec![Badge {
+            versions: vec![Arc::new(Badge {
                 set_id: set_id.to_string(),
                 id: version_id.to_string(),
                 image_url_4x: url.to_string(),
                 title: set_id.to_string(),
                 ..Default::default()
-            }],
+            })],
         }
     }
 
@@ -421,8 +455,7 @@ mod tests {
 
         manager.hydrate_global(&ProviderSettings::default());
 
-        let badge_set = manager.get_sync("moderator", "1234").unwrap();
-        let badge = badge_set.version("1".to_string()).unwrap();
+        let badge = manager.resolve_version("moderator", "1", "1234").unwrap();
         assert_eq!(badge.image_url_4x, "https://example.com/mod.png");
     }
 
@@ -442,8 +475,7 @@ mod tests {
 
         manager.hydrate_channel("1234", &ProviderSettings::default());
 
-        let badge_set = manager.get_sync("subscriber", "1234").unwrap();
-        let badge = badge_set.version("12".to_string()).unwrap();
+        let badge = manager.resolve_version("subscriber", "12", "1234").unwrap();
         assert_eq!(badge.image_url_4x, "https://example.com/sub-12.png");
     }
 
@@ -468,8 +500,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.category, "authentication");
 
-        let badge_set = manager.get_sync("subscriber", "1234").unwrap();
-        let badge = badge_set.version("12".to_string()).unwrap();
+        let badge = manager.resolve_version("subscriber", "12", "1234").unwrap();
         assert_eq!(badge.image_url_4x, "https://example.com/cached-sub.png");
     }
 
@@ -517,7 +548,7 @@ mod tests {
             manager
                 .get_ephemeral_sync(second, "same", "1234")
                 .unwrap()
-                .version("1".into())
+                .version("1")
                 .unwrap()
                 .image_url_4x,
             "second"
@@ -545,16 +576,16 @@ mod tests {
             vec![BadgeSet {
                 set_id: "subscriber".into(),
                 versions: vec![
-                    Badge {
+                    Arc::new(Badge {
                         set_id: "subscriber".into(),
                         id: "0".into(),
                         ..Default::default()
-                    },
-                    Badge {
+                    }),
+                    Arc::new(Badge {
                         set_id: "subscriber".into(),
                         id: "12".into(),
                         ..Default::default()
-                    },
+                    }),
                 ],
             }],
             NOW,
@@ -615,5 +646,40 @@ mod tests {
         assert!(persistence.load_scope("chan-1", &settings).is_some());
         manager.hydrate_channel("chan-1", &settings);
         assert!(manager.get_sync("subscriber", "chan-1").is_some());
+    }
+
+    #[test]
+    fn identical_badges_across_channels_share_one_arc() {
+        let persistence = MemoryBadgeMetadataStore::new(NOW);
+        persistence.insert(
+            "chan-a",
+            vec![badge_set(
+                "subscriber",
+                "0",
+                "https://example.com/shared-sub.png",
+            )],
+            NOW,
+        );
+        persistence.insert(
+            "chan-b",
+            vec![badge_set(
+                "subscriber",
+                "0",
+                "https://example.com/shared-sub.png",
+            )],
+            NOW,
+        );
+        let manager = BadgeManager::with_persistence_for_test(persistence);
+        let settings = ProviderSettings::default();
+        manager.hydrate_channel("chan-a", &settings);
+        manager.hydrate_channel("chan-b", &settings);
+
+        let a = manager
+            .resolve_version("subscriber", "0", "chan-a")
+            .unwrap();
+        let b = manager
+            .resolve_version("subscriber", "0", "chan-b")
+            .unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
     }
 }

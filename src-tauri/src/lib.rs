@@ -33,6 +33,7 @@ use desktop_notifications::DesktopNotifications;
 mod emote;
 mod emotemanager;
 mod eventsub;
+pub(crate) mod intern;
 mod internal;
 mod logging;
 #[cfg(feature = "memory-diagnostics")]
@@ -356,7 +357,7 @@ async fn search_emotes(
     limit: Option<usize>,
     emote_manager_ref: State<'_, SharedEmoteManager>,
     state_syncer: State<'_, StateSyncer>,
-) -> Result<Vec<emote::Emote>, String> {
+) -> Result<Vec<Arc<emote::Emote>>, String> {
     let emote_manager = emote_manager_ref.lock().await.clone();
     let settings = app_settings(state_syncer.inner());
     Ok(emote_manager.search_emotes(

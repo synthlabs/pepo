@@ -5,7 +5,7 @@ pub mod persist;
 pub mod providers;
 pub mod usage;
 
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Default, PartialEq, Eq, Hash)]
 pub struct Emote {
     /// ID of the emote.
     pub id: String,
