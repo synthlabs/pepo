@@ -23,7 +23,7 @@
 	import Username from '#lib/components/chat/username.svelte';
 	import { showDividerAfter, type HistoryBoundary } from '#lib/chat/history-boundary.ts';
 	import {
-		getPrependHistoryOriginSpacer,
+		getHistoryOriginSpacer,
 		measurePrefixHistoryOriginSpacer
 	} from '#lib/chat/history-origin.ts';
 	import { MessageHistoryScheduler } from '#lib/chat/message-history.ts';
@@ -48,12 +48,16 @@
 		hasUsernameLayoutChange,
 		type UsernameLayoutSnapshot
 	} from '#lib/chat/username-layout.ts';
+	import {
+		ChatVirtualizer,
+		type VirtualItem,
+		type VirtualSelectionKeys
+	} from '#lib/chat/virtualizer.ts';
 	import { usersStore, type UsersStore } from '#lib/stores/users.svelte.ts';
 	import { cn } from '#lib/utils.ts';
 
 	const CHAT_MESSAGE_SELECTOR = '[data-chat-message-index]';
-	const MIN_HISTORY_ROW_HEIGHT_PX = 16;
-	const HISTORY_RENDER_BATCHES = [24, 24, 24, 48, 96, 192, 384, 768] as const;
+	const HISTORY_DIVIDER_SELECTOR = '[data-chat-history-divider]';
 	const RESUME_TRIM_CHUNK_SIZE = 64;
 
 	let {
@@ -66,7 +70,7 @@
 		showAuthor = true,
 		showBadges = true,
 		showHistoryDivider = true,
-		stageInitialHistory = false,
+		virtualize = false,
 		alternateByPosition = false,
 		centerSystemMessages,
 		ignoreUnknownTranslations = false,
@@ -90,7 +94,7 @@
 		showAuthor?: boolean;
 		showBadges?: boolean;
 		showHistoryDivider?: boolean;
-		stageInitialHistory?: boolean;
+		virtualize?: boolean;
 		alternateByPosition?: boolean;
 		centerSystemMessages?: boolean;
 		ignoreUnknownTranslations?: boolean;
@@ -117,23 +121,35 @@
 	let initialHistoryLoaded = $state(false);
 	let atLiveEdge = $derived(initialHistoryLoaded && autoScrollPinned);
 	let msgs: ChatTimelineEntry[] = $state.raw([]);
-	let historyStart = $state(0);
-	let historyRenderQueued = false;
-	let historyScheduleGeneration = 0;
-	let historyFrame: number | undefined;
-	let historyBatchTimer: ReturnType<typeof setTimeout> | undefined;
-	let historyBatchIndex = 0;
+	let virtualStart = $state(0);
+	let virtualEnd = $state(0);
+	let virtualTopSpacerHeight = $state(0);
+	let virtualBottomSpacerHeight = $state(0);
+	let virtualOriginPhasePx = $state(0);
 	let resumeTrimActive = false;
 	let resumeTrimGeneration = 0;
 	let resumeTrimFrame: number | undefined;
 	let resumeTrimTimer: ReturnType<typeof setTimeout> | undefined;
-	let renderedMessages = $derived(historyStart === 0 ? msgs : msgs.slice(historyStart));
+	let renderedMessages = $derived(virtualize ? msgs.slice(virtualStart, virtualEnd) : msgs);
+	let renderOffset = $derived(virtualize ? virtualStart : 0);
+	let effectiveHistorySpacerHeight = $derived(
+		virtualize ? virtualOriginPhasePx : historySpacerHeight
+	);
 	let effectiveSystemCentered = $derived(
 		centerSystemMessages ?? chatSettings.center_system_messages
 	);
 	let effectiveTranslationLayout = $derived<ChatTranslationLayout>(
 		!showAuthor && translationLayout === 'message_text' ? 'language_tag' : translationLayout
 	);
+
+	const virtualizer = new ChatVirtualizer();
+	let rowResizeObserver: ResizeObserver | undefined;
+	const observedRowEls = new SvelteSet<HTMLElement>();
+	let observedDividerEl: HTMLElement | undefined;
+	let selectionPin: VirtualSelectionKeys | null = null;
+	let pendingVirtualPrependAnchor: { key: string; topOffset: number } | null = null;
+	let lastViewportWidth = 0;
+	let lastViewportHeight = 0;
 
 	const pendingTranslations: PendingTranslations = new SvelteMap();
 	const historyTranslations = new HistoryTranslationBuffer();
@@ -163,6 +179,7 @@
 		onPinnedChange: (pinned) => {
 			autoScrollPinned = pinned;
 			if (!pinned) cancelResumeTrim();
+			if (virtualize && pinned) syncVirtualRange(true);
 		},
 		onClearUnread: () => {
 			unreadMessageCount = 0;
@@ -171,16 +188,15 @@
 			if (!autoScrollPinned || scrollController.interacting) cancelResumeTrim();
 			messageHistory.update();
 			scheduleHistoryTranslations();
-			scheduleOlderHistory();
 		},
 		onResume: () => {
 			cancelResumeTrim();
 			resumeTrimActive = true;
 			messageHistory.resume({ deferGc: true });
+			if (virtualize) syncVirtualRange(true);
 			if (msgs.length > chatSettings.message_limit) scheduleResumeTrim();
 			else resumeTrimActive = false;
 			scheduleHistoryTranslations();
-			scheduleOlderHistory();
 		}
 	});
 
@@ -218,6 +234,46 @@
 		});
 	});
 
+	const layoutKey = $derived(
+		virtualize
+			? [
+					chatSettings.show_timestamps,
+					chatSettings.timestamp_style,
+					chatSettings.show_badges,
+					chatSettings.inline_badge_px,
+					chatSettings.show_emotes,
+					emoteSettings.inline_emote_px,
+					effectiveTranslationLayout,
+					chatSettings.show_login_for_different_display_name,
+					chatSettings.use_display_names_in_mentions,
+					chatSettings.bold_mentions,
+					chatSettings.show_history_divider
+				].join('|')
+			: ''
+	);
+	let previousLayoutKey: string | undefined;
+	$effect(() => {
+		if (!virtualize) return;
+		const next = layoutKey;
+		untrack(() => {
+			const previous = previousLayoutKey;
+			previousLayoutKey = next;
+			if (previous === undefined || previous === next) return;
+			virtualizer.invalidateAllHeights();
+			syncVirtualizerItems(true);
+		});
+	});
+
+	$effect(() => {
+		if (!virtualize) return;
+		void renderedMessages;
+		void historyBoundary;
+		void chatSettings.show_history_divider;
+		untrack(() => {
+			observeAndMeasureMountedRows();
+		});
+	});
+
 	onMount(() => {
 		scrollController.attach(chatDIV, messageListDIV);
 		window.addEventListener('focus', timestamps.checkTimeZone);
@@ -226,18 +282,31 @@
 				root: chatDIV
 			});
 		}
+		if (virtualize) {
+			lastViewportWidth = chatDIV?.clientWidth ?? 0;
+			lastViewportHeight = chatDIV?.clientHeight ?? 0;
+			if (typeof ResizeObserver !== 'undefined') {
+				rowResizeObserver = new ResizeObserver(handleRowResizes);
+				if (chatDIV) rowResizeObserver.observe(chatDIV);
+			}
+			document.addEventListener('selectionchange', handleSelectionChange);
+			syncVirtualRange(true);
+		}
 	});
 
 	onDestroy(() => {
 		destroyed = true;
 		window.removeEventListener('focus', timestamps.checkTimeZone);
+		document.removeEventListener('selectionchange', handleSelectionChange);
 		timestamps.dispose();
-		cancelOlderHistory();
 		cancelResumeTrim();
 		if (historyTranslationFrame !== undefined) cancelAnimationFrame(historyTranslationFrame);
 		clearTimeout(historyTranslationTimer);
 		historyTranslationObserver?.disconnect();
 		observedHistoryRows.clear();
+		rowResizeObserver?.disconnect();
+		observedRowEls.clear();
+		observedDividerEl = undefined;
 		historyTranslations.clear();
 		messageHistory.dispose();
 		scrollController.dispose();
@@ -309,82 +378,224 @@
 		}
 	}
 
-	function cancelOlderHistory(): void {
-		historyScheduleGeneration += 1;
-		historyRenderQueued = false;
-		if (historyFrame !== undefined) cancelAnimationFrame(historyFrame);
-		clearTimeout(historyBatchTimer);
-		historyFrame = undefined;
-		historyBatchTimer = undefined;
-		historyStart = 0;
-		historyBatchIndex = 0;
+	function toVirtualItems(entries: readonly ChatTimelineEntry[]): VirtualItem[] {
+		return entries.map((entry) => ({
+			index: entry.index,
+			hasTranslation: entry.kind === 'chat' && Boolean(entry.translation)
+		}));
 	}
 
-	function scheduleOlderHistory(): void {
-		if (
-			destroyed ||
-			historyStart === 0 ||
-			historyRenderQueued ||
-			historyFrame !== undefined ||
-			historyBatchTimer !== undefined ||
-			scrollController.interacting
-		)
-			return;
-		const generation = historyScheduleGeneration;
-		historyRenderQueued = true;
-		void tick().then(() => {
-			if (generation !== historyScheduleGeneration) return;
-			historyRenderQueued = false;
-			if (destroyed || historyStart === 0 || scrollController.interacting) return;
-			historyFrame = requestAnimationFrame(() => {
-				historyFrame = undefined;
-				if (
-					generation !== historyScheduleGeneration ||
-					destroyed ||
-					historyStart === 0 ||
-					scrollController.interacting
-				)
-					return;
-				// Apply prepends between frames so scroll restoration precedes the next paint.
-				historyBatchTimer = setTimeout(prependOlderHistory, 0);
-			});
-		});
+	function findDividerAfterPosition(entries: readonly ChatTimelineEntry[]): number | null {
+		if (!showHistoryDivider || !chatSettings.show_history_divider || !historyBoundary?.hasHistory)
+			return null;
+		for (let i = 0; i < entries.length; i++) {
+			if (showDividerAfter(entries, i, historyBoundary, true)) return i;
+		}
+		return null;
 	}
 
-	function prependOlderHistory(): void {
-		historyBatchTimer = undefined;
-		if (destroyed || historyStart === 0 || scrollController.interacting) return;
-		const shouldRestore = scrollController.beforeContentChange('prepend');
-		const list = messageListDIV;
-		const anchorRow = list?.querySelector<HTMLElement>(CHAT_MESSAGE_SELECTOR) ?? null;
-		const beforeSpacer = historySpacerDIV?.getBoundingClientRect().height ?? 0;
-		const beforeAnchorOffset =
-			list && anchorRow
-				? anchorRow.getBoundingClientRect().top - list.getBoundingClientRect().top
-				: null;
+	function applyVirtualSpacers(): void {
+		virtualTopSpacerHeight = virtualizer.topSpacerPx;
+		virtualBottomSpacerHeight = virtualizer.bottomSpacerPx;
+	}
 
-		flushSync(() => {
-			historyStart = Math.max(0, historyStart - HISTORY_RENDER_BATCHES[historyBatchIndex]);
-			historyBatchIndex = Math.min(historyBatchIndex + 1, HISTORY_RENDER_BATCHES.length - 1);
-		});
-
-		if (list && anchorRow && beforeAnchorOffset !== null && anchorRow.isConnected) {
-			const addedHeightPx =
-				anchorRow.getBoundingClientRect().top -
-				list.getBoundingClientRect().top -
-				beforeAnchorOffset;
-			if (addedHeightPx > 0) {
-				historySpacerHeight = getPrependHistoryOriginSpacer(
-					beforeSpacer,
-					addedHeightPx,
-					window.devicePixelRatio
-				);
+	function captureFirstVisibleRowAnchor(): { key: string; topOffset: number } | null {
+		if (!chatDIV || !messageListDIV) return null;
+		const viewportTop = chatDIV.getBoundingClientRect().top;
+		const rows = messageListDIV.querySelectorAll<HTMLElement>(CHAT_MESSAGE_SELECTOR);
+		for (const row of rows) {
+			const rect = row.getBoundingClientRect();
+			if (rect.bottom > viewportTop) {
+				const key = row.dataset.chatMessageIndex;
+				if (key) return { key, topOffset: rect.top - viewportTop };
 			}
 		}
+		return null;
+	}
 
-		if (shouldRestore) scrollController.afterContentChange();
-		scheduleHistoryTranslations();
-		if (historyStart > 0) scheduleOlderHistory();
+	function syncVirtualRange(
+		force = false,
+		scrollTopOverride?: number,
+		pinnedOverride?: boolean
+	): void {
+		if (!virtualize) return;
+		const prevStart = virtualStart;
+		const effectivePinned = pinnedOverride ?? autoScrollPinned;
+		const result = virtualizer.computeRange({
+			scrollTop: scrollTopOverride ?? chatDIV?.scrollTop ?? 0,
+			viewportHeight: chatDIV?.clientHeight ?? 0,
+			pinned: effectivePinned,
+			selectionKeys: selectionPin,
+			force
+		});
+		if (!effectivePinned && result.start < prevStart && !pendingVirtualPrependAnchor) {
+			pendingVirtualPrependAnchor = captureFirstVisibleRowAnchor();
+		} else if (effectivePinned) {
+			pendingVirtualPrependAnchor = null;
+		}
+		virtualStart = result.start;
+		virtualEnd = result.end;
+		virtualTopSpacerHeight = result.topSpacerPx;
+		virtualBottomSpacerHeight = result.bottomSpacerPx;
+	}
+
+	function syncVirtualizerItems(
+		force = false,
+		scrollTopOverride?: number,
+		pinnedOverride?: boolean
+	): void {
+		if (!virtualize) return;
+		virtualizer.syncItems(toVirtualItems(msgs), findDividerAfterPosition(msgs));
+		syncVirtualRange(force, scrollTopOverride, pinnedOverride);
+	}
+
+	function measureMountedElements(elements: Iterable<HTMLElement>): void {
+		if (!virtualize || destroyed || !chatDIV) return;
+		let changed = false;
+
+		for (const el of elements) {
+			if (!el.isConnected) continue;
+			const height = el.getBoundingClientRect().height;
+			if (height <= 0) continue;
+
+			if (el === observedDividerEl || el.hasAttribute('data-chat-history-divider')) {
+				if (virtualizer.recordDividerHeight(height) !== 0) changed = true;
+				continue;
+			}
+
+			const key = Number(el.dataset.chatMessageIndex);
+			if (!Number.isFinite(key)) continue;
+			if (virtualizer.recordHeight(key, height) !== 0) changed = true;
+		}
+
+		if (changed) applyVirtualSpacers();
+	}
+
+	function restoreVirtualPrependAnchor(): void {
+		const anchor = pendingVirtualPrependAnchor;
+		pendingVirtualPrependAnchor = null;
+		if (!anchor || autoScrollPinned || !chatDIV || !messageListDIV) return;
+		const el = messageListDIV.querySelector<HTMLElement>(
+			`[data-chat-message-index="${anchor.key}"]`
+		);
+		if (!el) return;
+		const drift =
+			el.getBoundingClientRect().top - chatDIV.getBoundingClientRect().top - anchor.topOffset;
+		if (Math.abs(drift) >= 0.01) {
+			chatDIV.scrollTop = Math.max(0, chatDIV.scrollTop + drift);
+		}
+	}
+
+	function observeAndMeasureMountedRows(): void {
+		if (!virtualize || destroyed || !messageListDIV) return;
+		const mountedRows = new SvelteSet<HTMLElement>();
+		for (const el of messageListDIV.querySelectorAll<HTMLElement>(CHAT_MESSAGE_SELECTOR)) {
+			const key = Number(el.dataset.chatMessageIndex);
+			if (Number.isFinite(key)) mountedRows.add(el);
+		}
+		for (const el of observedRowEls) {
+			if (mountedRows.has(el)) continue;
+			rowResizeObserver?.unobserve(el);
+			observedRowEls.delete(el);
+		}
+		const newlyMounted: HTMLElement[] = [];
+		for (const el of mountedRows) {
+			if (observedRowEls.has(el)) continue;
+			observedRowEls.add(el);
+			rowResizeObserver?.observe(el);
+			newlyMounted.push(el);
+		}
+
+		const dividerEl =
+			messageListDIV.querySelector<HTMLElement>(HISTORY_DIVIDER_SELECTOR) ?? undefined;
+		if (observedDividerEl && observedDividerEl !== dividerEl) {
+			rowResizeObserver?.unobserve(observedDividerEl);
+			observedDividerEl = undefined;
+		}
+		if (dividerEl && observedDividerEl !== dividerEl) {
+			observedDividerEl = dividerEl;
+			rowResizeObserver?.observe(dividerEl);
+			newlyMounted.push(dividerEl);
+		}
+
+		if (newlyMounted.length > 0) measureMountedElements(newlyMounted);
+		restoreVirtualPrependAnchor();
+	}
+
+	function handleRowResizes(entries: ResizeObserverEntry[]): void {
+		if (!virtualize || destroyed) return;
+		const targets: HTMLElement[] = [];
+		let viewportWidthChanged = false;
+		let viewportHeightChanged = false;
+
+		for (const entry of entries) {
+			if (entry.target === chatDIV && chatDIV) {
+				const width = chatDIV.clientWidth;
+				const height = chatDIV.clientHeight;
+				if (width > 0 && lastViewportWidth > 0 && Math.abs(width - lastViewportWidth) >= 1) {
+					viewportWidthChanged = true;
+				}
+				if (height > 0 && Math.abs(height - lastViewportHeight) >= 1) {
+					viewportHeightChanged = true;
+				}
+				if (width > 0) lastViewportWidth = width;
+				if (height > 0) lastViewportHeight = height;
+				continue;
+			}
+			if (entry.target instanceof HTMLElement) targets.push(entry.target);
+		}
+
+		if (viewportWidthChanged) {
+			virtualizer.invalidateAllHeights();
+			flushSync(() => {
+				measureMountedElements(observedRowEls);
+				if (observedDividerEl) measureMountedElements([observedDividerEl]);
+				syncVirtualRange(true);
+			});
+			if (autoScrollPinned && !scrollController.interacting && chatDIV) {
+				chatDIV.scrollTop = chatDIV.scrollHeight;
+			}
+			return;
+		}
+
+		if (targets.length > 0 || viewportHeightChanged) {
+			flushSync(() => {
+				if (targets.length > 0) measureMountedElements(targets);
+				if (viewportHeightChanged) syncVirtualRange(true);
+			});
+			if (autoScrollPinned && !scrollController.interacting && chatDIV) {
+				chatDIV.scrollTop = chatDIV.scrollHeight;
+			}
+		}
+	}
+
+	function readSelectionKeys(): VirtualSelectionKeys | null {
+		const list = messageListDIV;
+		if (!list) return null;
+		const selection = window.getSelection();
+		if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+		const rowIndexOf = (node: Node | null): number | null => {
+			const el = node instanceof Element ? node : (node?.parentElement ?? null);
+			const row = el?.closest<HTMLElement>(CHAT_MESSAGE_SELECTOR);
+			if (!row || !list.contains(row)) return null;
+			const parsed = Number(row.dataset.chatMessageIndex);
+			return Number.isFinite(parsed) ? parsed : null;
+		};
+		const anchorIdx = rowIndexOf(selection.anchorNode);
+		const focusIdx = rowIndexOf(selection.focusNode);
+		if (anchorIdx === null && focusIdx === null) return null;
+		const a = anchorIdx ?? focusIdx!;
+		const b = focusIdx ?? anchorIdx!;
+		return { min: Math.min(a, b), max: Math.max(a, b) };
+	}
+
+	function handleSelectionChange(): void {
+		if (!virtualize || destroyed) return;
+		const next = readSelectionKeys();
+		const same = selectionPin?.min === next?.min && selectionPin?.max === next?.max;
+		if (same) return;
+		selectionPin = next;
+		syncVirtualRange(next === null);
 	}
 
 	export function applyFrame(frame: FeedFrame): void {
@@ -393,25 +604,18 @@
 			case 'reset': {
 				messageHistory.reset();
 				pendingTranslations.clear();
-				cancelOlderHistory();
 				cancelResumeTrim();
 				timestamps.reset();
 				timestamps.receive(frame.timestamp_format, frame.event.messages);
-				const stageHistory = stageInitialHistory && !initialHistoryLoaded;
 				if (!initialHistoryLoaded) {
 					historyBoundary = { cursor: frame.cursor, hasHistory: frame.event.messages.length > 0 };
 					initialHistoryLoaded = true;
 				}
 				const wasPinned = scrollController.beforeReset();
 				msgs = historyTranslations.reset(msgs, frame.event.messages, frame.cursor);
-				if (stageHistory) {
-					historySpacerHeight = 0;
-					const initialRows = Math.max(
-						chatSettings.initial_history_rows,
-						Math.ceil((chatDIV?.clientHeight ?? 0) / MIN_HISTORY_ROW_HEIGHT_PX)
-					);
-					historyStart = Math.max(0, msgs.length - initialRows);
-					scheduleOlderHistory();
+				if (virtualize) {
+					virtualOriginPhasePx = 0;
+					syncVirtualizerItems(true, undefined, wasPinned);
 				}
 				scrollController.afterReset(wasPinned);
 				scheduleHistoryTranslations();
@@ -429,7 +633,6 @@
 	}
 
 	export function clear(): void {
-		cancelOlderHistory();
 		cancelResumeTrim();
 		timestamps.reset();
 		messageHistory.reset();
@@ -439,7 +642,16 @@
 		initialHistoryLoaded = false;
 		unreadMessageCount = 0;
 		historySpacerHeight = 0;
+		virtualOriginPhasePx = 0;
+		selectionPin = null;
 		msgs = [];
+		if (virtualize) {
+			virtualizer.reset();
+			virtualStart = 0;
+			virtualEnd = 0;
+			virtualTopSpacerHeight = 0;
+			virtualBottomSpacerHeight = 0;
+		}
 		scrollController.resumeToBottom();
 		onContentChange?.(0);
 	}
@@ -459,6 +671,7 @@
 			attachPendingTranslation(message, pendingTranslations)
 		);
 		msgs = [...msgs, ...appended];
+		if (virtualize) syncVirtualizerItems(false);
 
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
@@ -467,18 +680,28 @@
 
 	const trimMessageHistory = (count: number) => {
 		const shouldRestore = scrollController.beforeContentChange('trim');
-		const renderedRemoved = Math.max(0, count - historyStart);
-		if (renderedRemoved > 0) {
+		let adjustedScrollTop: number | undefined;
+		if (virtualize) {
+			const removedHeight = virtualizer.measurePrefixHeight(count);
+			virtualOriginPhasePx = getHistoryOriginSpacer(
+				virtualOriginPhasePx,
+				[removedHeight],
+				window.devicePixelRatio
+			);
+			if (!autoScrollPinned && chatDIV) {
+				adjustedScrollTop = Math.max(0, chatDIV.scrollTop - removedHeight);
+			}
+		} else {
 			historySpacerHeight = measurePrefixHistoryOriginSpacer(
 				historySpacerDIV,
 				messageListDIV?.querySelectorAll<HTMLElement>(CHAT_MESSAGE_SELECTOR) ?? [],
-				renderedRemoved,
+				count,
 				window.devicePixelRatio
 			);
 		}
 		msgs = msgs.slice(count);
-		historyStart = Math.max(0, historyStart - count);
 		historyTranslations.retain(msgs);
+		if (virtualize) syncVirtualizerItems(true, adjustedScrollTop);
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
 		onContentChange?.(msgs.length);
@@ -500,6 +723,10 @@
 		const shouldRestore = scrollController.beforeContentChange('translation');
 
 		msgs = result.messages;
+		if (virtualize && message) {
+			virtualizer.invalidateHeight(message.index);
+			syncVirtualizerItems(false);
+		}
 		if (shouldRestore) scrollController.afterContentChange();
 		onContentChange?.(msgs.length);
 	};
@@ -534,17 +761,28 @@
 		if (scrollController.interacting) return;
 
 		const viewport = chatDIV.getBoundingClientRect();
+		const mountedIndexes = new Set(rows.map((row) => row.dataset.chatMessageIndex ?? ''));
 		const offscreen = new Set(
 			[...pendingRows]
 				.filter((row) => isRowOutsideViewport(row.getBoundingClientRect(), viewport))
 				.map((row) => row.dataset.chatMessageIndex)
 		);
-		const result = historyTranslations.flush(msgs, (message) =>
-			offscreen.has(String(message.index))
-		);
+		const flushedIndexes: number[] = [];
+		const result = historyTranslations.flush(msgs, (message) => {
+			const key = String(message.index);
+			const canReveal = (virtualize && !mountedIndexes.has(key)) || offscreen.has(key);
+			if (canReveal) flushedIndexes.push(message.index);
+			return canReveal;
+		});
 		if (result.changed) {
 			const shouldRestore = scrollController.beforeContentChange('translation');
 			msgs = result.messages;
+			if (virtualize) {
+				for (const index of flushedIndexes) {
+					if (!mountedIndexes.has(String(index))) virtualizer.invalidateHeight(index);
+				}
+				syncVirtualizerItems(false);
+			}
 			if (shouldRestore) scrollController.afterContentChange();
 			onContentChange?.(msgs.length);
 		}
@@ -578,6 +816,7 @@
 
 	const handleChatScroll = () => {
 		scrollController.refreshScrollState();
+		if (virtualize) syncVirtualRange(false);
 		scheduleHistoryTranslations();
 	};
 
@@ -638,6 +877,7 @@
 
 <div
 	data-chat-timeline
+	data-chat-retained-count={msgs.length}
 	class={cn(
 		'h-full overflow-x-hidden [overflow-anchor:none]',
 		hideScrollbar ? 'overflow-y-hidden' : 'overflow-y-auto'
@@ -658,8 +898,15 @@
 			aria-hidden="true"
 			data-chat-history-spacer
 			bind:this={historySpacerDIV}
-			style="height: {historySpacerHeight}px;"
+			style="height: {effectiveHistorySpacerHeight}px;"
 		></div>
+		{#if virtualize && virtualTopSpacerHeight > 0}
+			<div
+				aria-hidden="true"
+				data-chat-virtual-top-spacer
+				style="height: {virtualTopSpacerHeight}px;"
+			></div>
+		{/if}
 		{#if msgs.length === 0 && empty}
 			{@render empty()}
 		{:else}
@@ -687,7 +934,7 @@
 						color: msg.color
 					})}
 					{@const altEven = alternateByPosition
-						? (messagePosition + historyStart) % 2 === 0
+						? (renderOffset + messagePosition) % 2 === 0
 						: msg.channel_sequence % 2 === 0}
 					{@const mentionHighlighted =
 						chatSettings.highlight_mentions && Boolean(msg.mentions_current_user)}
@@ -759,10 +1006,17 @@
 						{/if}
 					</div>
 				{/if}
-				{#if showHistoryDivider && showDividerAfter(renderedMessages, messagePosition, historyBoundary, chatSettings.show_history_divider)}
+				{#if showHistoryDivider && showDividerAfter(msgs, renderOffset + messagePosition, historyBoundary, chatSettings.show_history_divider)}
 					<HistoryDivider />
 				{/if}
 			{/each}
+			{#if virtualize && virtualBottomSpacerHeight > 0}
+				<div
+					aria-hidden="true"
+					data-chat-virtual-bottom-spacer
+					style="height: {virtualBottomSpacerHeight}px;"
+				></div>
+			{/if}
 		{/if}
 	</div>
 </div>

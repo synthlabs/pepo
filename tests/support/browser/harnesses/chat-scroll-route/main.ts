@@ -122,16 +122,18 @@ async function createRouteFixture(geometry: ReturnType<typeof trackResizeGeometr
 			native.feed.onmessage({ cursor: message.index, event: { type: 'message', message } });
 		}
 	};
+	const retainedCount = () => Number(feed.dataset.chatRetainedCount ?? rows().length);
 	const waitCount = async (count: number) => {
 		for (let i = 0; i < 2000; i++) {
 			await tick();
-			if (rows().length === count) return;
+			if (retainedCount() === count) return;
 			await new Promise((resolve) => setTimeout(resolve, 5));
 		}
-		throw new Error('Timed out waiting for ' + count + ' rows; got ' + rows().length);
+		throw new Error('Timed out waiting for ' + count + ' rows; got ' + retainedCount());
 	};
 	const metadata = () => ({
-		count: rows().length,
+		count: retainedCount(),
+		mountedCount: rows().length,
 		first: rows()[0]?.dataset.chatMessageIndex,
 		last: rows().at(-1)?.dataset.chatMessageIndex,
 		spacer: spacer(),

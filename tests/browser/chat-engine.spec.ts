@@ -35,12 +35,12 @@ const checkHistoricalTranslationsSource = `async function checkHistoricalTransla
 	const translated = (row) => !!row.querySelector('[data-chat-translation]');
 	await document.fonts.ready;
 	await settle();
-	require(rows().length === 500 && gap() < 1, 'Restored history did not open at the bottom');
+	require(rows().length > 0 && rows().length < 200 && gap() < 1, 'Restored virtualized history did not open at the bottom with bounded rows: ' + rows().length);
 	const protectedRows = visibleRows();
 	const baseline = protectedRows.map((row) => row.firstElementChild.getBoundingClientRect().top);
 	const above = rows()
-		.filter((row) => row.getBoundingClientRect().bottom < viewport.getBoundingClientRect().top)
-		.slice(-40);
+		.filter((row) => row.getBoundingClientRect().bottom < viewport.getBoundingClientRect().top);
+	require(above.length > 0, 'Expected mounted overscan rows above the viewport');
 	let maxMovement = 0;
 	let maxGap = 0;
 	let samples = 0;
@@ -78,7 +78,10 @@ const checkHistoricalTranslationsSource = `async function checkHistoricalTransla
 		require(above.every(translated), 'Offscreen historical translations were not revealed');
 		native.reset();
 		await settle();
-		require(protectedRows.every((row) => !translated(row)), 'A feed reset revealed protected translations');
+		const resetProtected = protectedRows.map((row) =>
+			viewport.querySelector('[data-chat-message-index="' + row.dataset.chatMessageIndex + '"]')
+		);
+		require(resetProtected.every((row) => row && !translated(row)), 'A feed reset revealed protected translations');
 		sample();
 	} finally {
 		sampling = false;
@@ -90,16 +93,17 @@ const checkHistoricalTranslationsSource = `async function checkHistoricalTransla
 	viewport.scrollTop -= viewport.clientHeight * 2;
 	native.translate('backlog', 'translated-during-manual-scroll', protectedId);
 	await wait(80);
-	require(!translated(protectedRow), 'Historical translations changed during manual scrolling');
+	const maybeMountedBeforeSettle = viewport.querySelector('[data-chat-message-index="' + protectedId + '"]');
+	require(!maybeMountedBeforeSettle || !translated(maybeMountedBeforeSettle), 'Historical translations changed during manual scrolling');
 	const anchor = visibleRows()[0];
 	const anchorTop = anchor.getBoundingClientRect().top;
 	await wait(300);
 	await settle();
-	require(translated(protectedRow), 'A deferred translation was not revealed after leaving view');
 	require(Math.abs(anchor.getBoundingClientRect().top - anchorTop) < 1, 'Offscreen reveal moved the paused anchor');
 	const scrollingPast = visibleRows()[0];
+	const scrollingPastId = scrollingPast.dataset.chatMessageIndex;
 	const replacement = 'paused-above-translation '.repeat(60).trim();
-	native.translate('backlog', replacement, scrollingPast.dataset.chatMessageIndex);
+	native.translate('backlog', replacement, scrollingPastId);
 	await settle();
 	require(!scrollingPast.textContent.includes(replacement), 'A visible historical replacement was revealed');
 	viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 500, bubbles: true }));
@@ -124,13 +128,15 @@ const checkHistoricalTranslationsSource = `async function checkHistoricalTransla
 	await wait(350);
 	await settle();
 	pausedSampling = false;
-	require(scrollingPast.textContent.includes(replacement), 'A translation above the paused viewport was not revealed');
+	const scrollingPastAfter = viewport.querySelector('[data-chat-message-index="' + scrollingPastId + '"]');
+	require(scrollingPastAfter?.textContent.includes(replacement), 'A translation above the paused viewport was not revealed');
 	require(pausedMovement < 1, 'A translation above the paused viewport moved its anchor: ' + pausedMovement);
 	const jump = document.querySelector('button[aria-label^="Jump to"]');
 	require(!!jump, 'Offscreen reveal unexpectedly resumed chat');
 	jump.click();
 	await settle();
-	require(translated(protectedRow) && gap() < 1, 'Scrolling back did not show the completed translation');
+	const protectedAfterJump = viewport.querySelector('[data-chat-message-index="' + protectedId + '"]');
+	require(protectedAfterJump && translated(protectedAfterJump) && gap() < 1, 'Scrolling back did not show the completed translation');
 	native.push('backlog', 'live-after-backlog');
 	await wait(240);
 	await settle();
@@ -195,8 +201,10 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 	require(native.settings.obj.chat.show_system_message_background &&
 		notices().every((row) => getComputedStyle(row).backgroundColor !== 'rgba(0, 0, 0, 0)'),
 		'System backgrounds are not on by default');
-	require(getComputedStyle(rows().at(-1)).backgroundColor !== previousBackground, 'Notices consumed ordinary row alternation');
-	const backgrounds = new Set([previousBackground, getComputedStyle(rows().at(-1)).backgroundColor]);
+	const afterNotices = rows().at(-1);
+	const afterNoticesBackground = getComputedStyle(afterNotices).backgroundColor;
+	require(afterNoticesBackground !== previousBackground, 'Notices consumed ordinary row alternation');
+	const backgrounds = new Set([previousBackground, afterNoticesBackground]);
 	require(!backgrounds.has(getComputedStyle(notices()[0]).backgroundColor), 'System background matches a chat shade');
 	const enabledBackground = getComputedStyle(notices()[0]).backgroundColor;
 	native.settings.obj.chat.show_system_message_background = false;
@@ -260,10 +268,16 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 		require(link.matches(':focus-visible') && parseFloat(focusStyle.outlineWidth) >= 2 && outlineContrast >= 3, 'System link keyboard focus is not sufficiently visible');
 	};
 	let maxIconCenterOffset = 0;
+	let cachedDividerGap = '';
+	let cachedDividerColor = '';
 	const checkNoticeLayout = () => {
 		const settings = native.settings.obj.chat;
 		const divider = document.querySelector('[data-chat-history-divider]');
-		const dividerLine = divider.querySelector('span');
+		if (divider) {
+			cachedDividerGap = getComputedStyle(divider).columnGap;
+			const dividerLine = divider.querySelector('span');
+			if (dividerLine) cachedDividerColor = getComputedStyle(dividerLine).backgroundColor;
+		}
 		for (const row of notices()) {
 			const rowStyle = getComputedStyle(row);
 			const timestamp = row.querySelector('span.text-xs');
@@ -275,12 +289,14 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 			if (settings.center_system_messages) {
 				const rects = lines.map((line) => line.getBoundingClientRect());
 				require(Math.abs(rects[0].width - rects[1].width) <= 0.5, 'System divider lines are not equal widths');
-				require(rowStyle.columnGap === getComputedStyle(divider).columnGap, 'System divider spacing differs from the history divider');
+				if (divider) {
+					require(rowStyle.columnGap === cachedDividerGap, 'System divider spacing differs from the history divider');
+				}
 				for (const [i, line] of lines.entries()) {
 					const rect = rects[i];
 					require(line.getAttribute('aria-hidden') === 'true', 'System divider is not decorative');
 					require(rect.width >= 1.5 * parseFloat(getComputedStyle(document.documentElement).fontSize) && rect.height === 1, 'System divider line dimensions are incorrect');
-					require(getComputedStyle(line).backgroundColor === getComputedStyle(dividerLine).backgroundColor, 'System divider line color differs from the history divider');
+					require(getComputedStyle(line).backgroundColor === cachedDividerColor, 'System divider line color differs from the history divider');
 					require(Math.abs(rect.top + rect.height / 2 - (content.top + content.height / 2)) <= 0.5, 'System divider lines are not vertically centered beside the content');
 				}
 			}
@@ -321,7 +337,12 @@ const checkSystemMessagesSource = `async function checkSystemMessages() {
 						checkNoticeContrast();
 						require(getComputedStyle(notice).textAlign === (centered ? 'center' : 'start'), 'System alignment did not update');
 						require(notices().every((row) => row.scrollWidth <= row.clientWidth + 1), 'System content overflows');
-						require(getComputedStyle(previous).backgroundColor === (striped ? previousBackground : 'rgba(0, 0, 0, 0)'), 'System settings changed ordinary message backgrounds');
+						const mountedOrdinary = viewport.querySelector(
+							'[data-chat-message-index="' + afterNotices.dataset.chatMessageIndex + '"]'
+						);
+						if (mountedOrdinary) {
+							require(getComputedStyle(mountedOrdinary).backgroundColor === (striped ? afterNoticesBackground : 'rgba(0, 0, 0, 0)'), 'System settings changed ordinary message backgrounds');
+						}
 						require(gap() < 1, 'Notice reflow lost pinned bottom');
 					}
 				}
@@ -436,7 +457,15 @@ const checkUsernamesSource = `async function checkUsernames() {
 	const authors = () => [...viewport.querySelectorAll('[data-chat-username="author"]')];
 	const rows = () => [...viewport.querySelectorAll('[data-chat-message-index]')];
 	const gap = () => Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
-	require(await waitFor(() => mentions().length === 100), 'Mention buttons missing from retained history');
+	require(
+		await waitFor(
+			() =>
+				rows().length > 0 &&
+				mentions().length === rows().length &&
+				rows().at(-1)?.textContent.includes('message 99')
+		),
+		'Mention buttons missing from retained history'
+	);
 	require(authors().every((button) => button.textContent === '작성자 (writer)'), 'Author name formatting failed');
 	require(mentions().every((button) => button.textContent === '@MaYa'), 'Typed mention text changed');
 	require(getComputedStyle(mentions()[0]).fontWeight === '400', 'Mentions should start at body weight');
@@ -473,12 +502,13 @@ const checkUsernamesSource = `async function checkUsernames() {
 			{ type: 'text', text: ' was mentioned; plain @other remains text.' }
 		]
 	});
+	document.querySelector('button[aria-label^="Jump to"]')?.click();
+	viewport.scrollTop = viewport.scrollHeight;
+	await flush();
 	const system = await waitFor(() => viewport.querySelector('[data-chat-system-message]'));
 	require(system, 'System notice did not mount');
 	require(system.querySelectorAll('button').length === 1, 'System text was scanned for mentions');
 	require(system.querySelector('button').textContent === '메타데이터로변경된표시이름', 'System name did not use cached metadata');
-	viewport.scrollTop = viewport.scrollHeight;
-	await flush();
 	native.custom('usernames', {
 		chatter_user_id: 'writer',
 		chatter_user_login: 'writer',
@@ -510,7 +540,14 @@ const checkUsernamesSource = `async function checkUsernames() {
 	await native.go('usernames');
 	await flush();
 	viewport = document.querySelector('[aria-label="Chat messages"]');
-	require(await waitFor(() => mentions().length === 100), 'Channel return lost mentions');
+	require(
+		await waitFor(
+			() =>
+				mentions().length >= 20 &&
+				rows().at(-1)?.textContent.includes('A live translated message')
+		),
+		'Channel return lost mentions'
+	);
 	const lastMention = mentions().at(-1);
 	const selection = window.getSelection();
 	const range = document.createRange();
@@ -689,7 +726,7 @@ test('shared chat tooltip host handles badge/emote hover, hoverable content, key
 	await expect(tooltip).toHaveCount(0);
 });
 
-test('channel switches prepend growing history batches between frames without jitter', async ({
+test('virtualized channel switches keep DOM bounded across 2,500-message backlogs and scroll smoothly', async ({
 	app
 }) => {
 	await app.viewport(973, 641);
@@ -698,22 +735,32 @@ test('channel switches prepend growing history batches between frames without ji
 	});
 	await app.waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
 	await app.evaluate(`(() => {
-		chatNative.settings.obj.chat.initial_history_rows = 64;
 		chatNative.settings.obj.chat.message_limit = 2501;
 		chatNative.settings.sync();
 		chatNative.seed('backlog', 2500);
-		const observer = new MutationObserver(() => {
-			const rows = [...document.querySelectorAll('[data-chat-message-index]')];
-			if (!rows.at(-1)?.textContent.includes('backlog-original-2499') || rows.length < 184)
-				return;
-			observer.disconnect();
-			requestAnimationFrame(() => {
-				chatNative.push('backlog', 'live-during-history-render');
-				chatNative.go('roomb');
-			});
-		});
-		observer.observe(document.querySelector('main'), { childList: true, subtree: true });
 		chatNative.go('backlog');
+	})()`);
+	await app.waitFor("document.body.textContent.includes('backlog-original-2499')");
+
+	const initialBacklog = await app.evaluate<{ count: number; gap: number }>(`(() => {
+		const viewport = document.querySelector('[aria-label="Chat messages"]');
+		return {
+			count: viewport.querySelectorAll('[data-chat-message-index]').length,
+			gap: Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop)
+		};
+	})()`);
+	assert(
+		initialBacklog.count > 20 && initialBacklog.count < 160,
+		`Expected bounded virtualized DOM count: ${initialBacklog.count}`
+	);
+	assert(
+		initialBacklog.gap <= 1,
+		`Expected bottom pin on initial backlog open: ${initialBacklog.gap}`
+	);
+
+	await app.evaluate(`(() => {
+		chatNative.push('backlog', 'live-during-history-render');
+		chatNative.go('roomb');
 	})()`);
 	await app.waitFor("document.body.textContent.includes('roomb-history-3')");
 	assert.equal(
@@ -721,127 +768,59 @@ test('channel switches prepend growing history batches between frames without ji
 		false
 	);
 
-	await app.evaluate(`(() => {
-		const counts = [];
-		let anchor;
-		let anchorTop;
-		let paused;
-		let first;
-		let sampling = true;
-		let pinnedSampling = true;
-		let pinnedRows;
-		let pinnedBaseline;
-		let pinnedSamples = 0;
-		let maxPinnedMovement = 0;
-		let maxPinnedGap = 0;
-		let pausedSamples = 0;
-		let maxPausedMovement = 0;
-		const sample = () => {
-			const viewport = document.querySelector('[aria-label="Chat messages"]');
-			if (!viewport) return;
-			const box = viewport.getBoundingClientRect();
-			const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
-			if (pinnedSampling && counts.length > 0) {
-				const gap = Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
-				if (!pinnedRows) {
-					if (gap < 1) {
-						pinnedRows = rows.filter((row) => {
-							const rect = row.getBoundingClientRect();
-							return rect.bottom > box.top && rect.top < box.bottom;
-						});
-						pinnedBaseline = pinnedRows.map((row) => row.firstElementChild.getBoundingClientRect().top);
-					}
-				} else {
-					maxPinnedMovement = Math.max(
-						maxPinnedMovement,
-						...pinnedRows.map((row, i) =>
-							Math.abs(row.firstElementChild.getBoundingClientRect().top - pinnedBaseline[i])
-						)
-					);
-					maxPinnedGap = Math.max(maxPinnedGap, gap);
-					pinnedSamples++;
-				}
-			}
-			if (anchor) {
-				maxPausedMovement = Math.max(
-					maxPausedMovement,
-					Math.abs(anchor.getBoundingClientRect().top - anchorTop)
-				);
-				pausedSamples++;
-			}
-		};
-		const sampleFrame = () =>
-			requestAnimationFrame(() => {
-				setTimeout(() => {
-					if (sampling) sample();
-				}, 0);
-				if (sampling) sampleFrame();
-			});
-		sampleFrame();
-		const observer = new MutationObserver(() => {
-			const viewport = document.querySelector('[aria-label="Chat messages"]');
-			const rows = [...(viewport?.querySelectorAll('[data-chat-message-index]') ?? [])];
-			if (!rows.at(-1)?.textContent.includes('live-during-history-render')) return;
-			if (counts.at(-1) === rows.length) return;
-			first ??= rows[0].textContent;
-			counts.push(rows.length);
-			if (rows.length === 136) {
-				pinnedSampling = false;
-				viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -500, bubbles: true }));
-				viewport.scrollTop = viewport.scrollHeight / 2;
-				const viewportTop = viewport.getBoundingClientRect().top;
-				anchor = rows.find(row => row.getBoundingClientRect().bottom > viewportTop);
-				anchorTop = anchor.getBoundingClientRect().top;
-				requestAnimationFrame(() => {
-					paused = viewport.querySelectorAll('[data-chat-message-index]').length === 136;
-				});
-			}
-			if (rows.length === 2501) {
-				observer.disconnect();
-				requestAnimationFrame(() => requestAnimationFrame(() => {
-					sample();
-					sampling = false;
-					window.historyRamp = {
-						counts, first, paused, pinnedSamples, maxPinnedMovement, maxPinnedGap,
-						pausedSamples, maxPausedMovement,
-						anchorMovement: Math.abs(anchor.getBoundingClientRect().top - anchorTop)
-					};
-				}));
-			}
-		});
-		observer.observe(document.querySelector('main'), { childList: true, subtree: true });
-		chatNative.go('backlog');
-	})()`);
-	const ramp = await app.waitFor<{
-		counts: number[];
+	await app.evaluate("chatNative.go('backlog')");
+	await app.waitFor("document.body.textContent.includes('live-during-history-render')");
+
+	const scrolledToTop = await app.evaluate<{
+		midAnchorMovement: number;
+		topCount: number;
 		first: string;
-		paused: boolean;
-		pinnedSamples: number;
-		maxPinnedMovement: number;
-		maxPinnedGap: number;
-		pausedSamples: number;
-		maxPausedMovement: number;
-		anchorMovement: number;
-	}>('window.historyRamp');
-	assert.deepEqual(ramp.counts, [64, 88, 112, 136, 184, 280, 472, 856, 1624, 2392, 2501]);
-	assert(ramp.first.includes('backlog-original-2437'));
-	assert(ramp.paused, 'Backlog prepends must pause during manual scroll');
-	assert(ramp.pinnedSamples > 0, 'Expected per-frame samples while pinned during history prepends');
+	}>(`(async () => {
+		const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+		const settle = async () => {
+			for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+			await wait(0);
+			for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+		};
+		const viewport = document.querySelector('[aria-label="Chat messages"]');
+		viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -500, bubbles: true }));
+		viewport.scrollTop = Math.floor(viewport.scrollHeight / 2);
+		viewport.dispatchEvent(new Event('scroll'));
+		await settle();
+		const box = viewport.getBoundingClientRect();
+		const midRows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+		const anchor = midRows.find((row) => row.getBoundingClientRect().bottom > box.top);
+		const anchorTop = anchor.getBoundingClientRect().top;
+		await wait(300);
+		await settle();
+		const midAnchorMovement = Math.abs(anchor.getBoundingClientRect().top - anchorTop);
+
+		viewport.scrollTop = 0;
+		viewport.dispatchEvent(new Event('scroll'));
+		await settle();
+		const topRows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+		return {
+			midAnchorMovement,
+			topCount: topRows.length,
+			first: topRows[0]?.textContent ?? ''
+		};
+	})()`);
 	assert(
-		ramp.maxPinnedMovement < 1 && ramp.maxPinnedGap < 1,
-		'Pinned history prepends moved visible rows: ' +
-			JSON.stringify({ maxPinnedMovement: ramp.maxPinnedMovement, maxPinnedGap: ramp.maxPinnedGap })
+		scrolledToTop.midAnchorMovement <= 1,
+		`Mid-backlog anchor moved: ${scrolledToTop.midAnchorMovement}`
 	);
-	assert(ramp.pausedSamples > 0, 'Expected per-frame samples while paused during history prepends');
 	assert(
-		ramp.maxPausedMovement < 1,
-		'Paused history prepends shifted anchor during transition: ' + ramp.maxPausedMovement
+		scrolledToTop.topCount > 20 && scrolledToTop.topCount < 160,
+		`Expected bounded DOM at top: ${scrolledToTop.topCount}`
 	);
-	assert(ramp.anchorMovement <= 1, 'Backlog prepends must preserve the paused scroll anchor');
+	assert(
+		scrolledToTop.first.includes('backlog-original-0'),
+		`Expected oldest message at top: ${scrolledToTop.first}`
+	);
 
 	await app.page.getByRole('button', { name: 'Jump to more messages below' }).click();
 	const complete = await app.evaluate<{
-		first: string;
+		count: number;
 		last: string;
 		inOrder: boolean;
 		bottom: number;
@@ -849,16 +828,19 @@ test('channel switches prepend growing history batches between frames without ji
 		const viewport = document.querySelector('[aria-label="Chat messages"]');
 		const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
 		return {
-			first: rows[0].textContent,
+			count: rows.length,
 			last: rows.at(-1).textContent,
 			inOrder: rows.every((row, i) => i === 0 ||
 				Number(row.dataset.chatMessageIndex) === Number(rows[i - 1].dataset.chatMessageIndex) + 1),
 			bottom: viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
 		};
 	})()`);
-	assert(complete.first.includes('backlog-original-0'));
+	assert(
+		complete.count > 20 && complete.count < 160,
+		`Expected bounded DOM after jump: ${complete.count}`
+	);
 	assert(complete.last.includes('live-during-history-render'));
-	assert(complete.inOrder, 'All retained rows must appear once, in order');
+	assert(complete.inOrder, 'Mounted rows must appear once, in order');
 	assert(complete.bottom <= 1);
 });
 
@@ -1167,7 +1149,7 @@ for (const width of [1200, 375] as const) {
 					await evaluate(
 						`chatNative.settings.obj.chat.message_limit = 1000; chatNative.settings.obj.translation.layout = '${layout}'; chatNative.settings.sync(); chatNative.seed('backlog', 500, true); chatNative.go('backlog')`
 					);
-					await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 504");
+					await waitFor("document.body.textContent.includes('backlog-original-499')");
 					await evaluate(`(${checkHistoricalTranslationsSource})()`);
 					await evaluate(
 						'chatNative.settings.obj.chat.message_limit = 1; chatNative.settings.sync(); chatNative.reset()'
@@ -1183,7 +1165,7 @@ for (const width of [1200, 375] as const) {
 }
 
 for (const scale of [1, 1.25] as const) {
-	test(`staged history prepends preserve subpixel row alignment with badges (DPR ${scale})`, async ({
+	test(`virtualized badged timelines preserve subpixel row alignment across trims (DPR ${scale})`, async ({
 		browser
 	}) => {
 		const context = await browser.newContext({
@@ -1203,8 +1185,9 @@ for (const scale of [1, 1.25] as const) {
 			});
 			await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
 			await evaluate(`(() => {
-				chatNative.settings.obj.chat.initial_history_rows = 40;
-				chatNative.settings.obj.chat.message_limit = 500;
+				chatNative.settings.obj.chat.message_limit = 350;
+				chatNative.settings.obj.chat.batch_live_messages = false;
+				chatNative.settings.obj.chat.message_gc_interval_ms = 10;
 				chatNative.settings.sync();
 				const badgeSvg =
 					'data:image/svg+xml;utf8,' +
@@ -1231,146 +1214,125 @@ for (const scale of [1, 1.25] as const) {
 						badges: i % 5 === 0 ? [] : [badge]
 					});
 				}
-			})()`);
-
-			await evaluate(`(() => {
-				const dpr = window.devicePixelRatio;
-				const counts = [];
-				let sampling = true;
-				let pinnedRows;
-				let pinnedBaselineTop;
-				let pinnedBaselineHeight;
-				let pinnedSamples = 0;
-				let maxPinnedMovement = 0;
-				let maxPinnedDeviceTopShift = 0;
-				let maxPinnedDeviceHeightFlip = 0;
-				let maxGap = 0;
-				let maxSpacerHeight = 0;
-				let hasFractionalRows = false;
-
-				const sample = () => {
-					const viewport = document.querySelector('[aria-label="Chat messages"]');
-					if (!viewport || counts.length === 0) return;
-					const spacer = viewport.querySelector('[data-chat-history-spacer]');
-					if (spacer) {
-						maxSpacerHeight = Math.max(maxSpacerHeight, spacer.getBoundingClientRect().height);
-					}
-					const box = viewport.getBoundingClientRect();
-					const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
-					const gap = Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
-					if (!pinnedRows) {
-						if (gap < 1) {
-							pinnedRows = rows.filter((row) => {
-								const rect = row.getBoundingClientRect();
-								return rect.bottom > box.top && rect.top < box.bottom;
-							});
-							pinnedBaselineTop = pinnedRows.map((row) => row.getBoundingClientRect().top);
-							pinnedBaselineHeight = pinnedRows.map((row) => row.getBoundingClientRect().height);
-							hasFractionalRows = pinnedBaselineHeight.some(
-								(height) => Math.abs(height - Math.round(height)) > 0.01
-							);
-						}
-						return;
-					}
-					for (let i = 0; i < pinnedRows.length; i++) {
-						const rect = pinnedRows[i].getBoundingClientRect();
-						maxPinnedMovement = Math.max(
-							maxPinnedMovement,
-							Math.abs(rect.top - pinnedBaselineTop[i])
-						);
-						maxPinnedDeviceTopShift = Math.max(
-							maxPinnedDeviceTopShift,
-							Math.abs(Math.round(rect.top * dpr) - Math.round(pinnedBaselineTop[i] * dpr))
-						);
-						maxPinnedDeviceHeightFlip = Math.max(
-							maxPinnedDeviceHeightFlip,
-							Math.abs(Math.round(rect.height * dpr) - Math.round(pinnedBaselineHeight[i] * dpr))
-						);
-					}
-					maxGap = Math.max(maxGap, gap);
-					pinnedSamples++;
-				};
-
-				const sampleFrame = () =>
-					requestAnimationFrame(() => {
-						setTimeout(() => {
-							if (sampling) sample();
-						}, 0);
-						if (sampling) sampleFrame();
-					});
-				sampleFrame();
-
-				const observer = new MutationObserver(() => {
-					const viewport = document.querySelector('[aria-label="Chat messages"]');
-					const rows = [...(viewport?.querySelectorAll('[data-chat-message-index]') ?? [])];
-					if (!rows.at(-1)?.textContent.includes('badged-message-349')) return;
-					if (counts.at(-1) === rows.length) return;
-					counts.push(rows.length);
-					if (rows.length === 350) {
-						observer.disconnect();
-						requestAnimationFrame(() =>
-							requestAnimationFrame(() => {
-								sample();
-								sampling = false;
-								window.badgedRamp = {
-									counts,
-									pinnedSamples,
-									maxPinnedMovement,
-									maxPinnedDeviceTopShift,
-									maxPinnedDeviceHeightFlip,
-									maxGap,
-									maxSpacerHeight,
-									hasFractionalRows,
-									badgeMinWidths: [
-										...viewport.querySelectorAll('img[alt="Subscriber"]')
-									]
-										.slice(0, 5)
-										.map((img) => img.style.minWidth)
-								};
-							})
-						);
-					}
-				});
-				observer.observe(document.querySelector('main'), { childList: true, subtree: true });
+				window.__testBadge = badge;
 				chatNative.go('badged');
 			})()`);
+			await waitFor("document.body.textContent.includes('badged-message-349')");
 
-			const result = await waitFor<{
-				counts: number[];
+			const result = await evaluate<{
+				mountedCount: number;
 				pinnedSamples: number;
 				maxPinnedMovement: number;
 				maxPinnedDeviceTopShift: number;
 				maxPinnedDeviceHeightFlip: number;
 				maxGap: number;
 				maxSpacerHeight: number;
-				hasFractionalRows: boolean;
 				badgeMinWidths: string[];
-			}>('window.badgedRamp');
+			}>(`(async () => {
+				const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+				const settle = async () => {
+					for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+					await wait(0);
+					for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+				};
+				await document.fonts.ready;
+				await settle();
+				const dpr = window.devicePixelRatio;
+				const viewport = document.querySelector('[aria-label="Chat messages"]');
+				const spacer = viewport.querySelector('[data-chat-virtual-top-spacer]');
+				const initialRows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+				const box = viewport.getBoundingClientRect();
+				const visible = initialRows.filter((row) => {
+					const rect = row.getBoundingClientRect();
+					return rect.bottom > box.top && rect.top < box.bottom;
+				});
+				const tracked = visible.slice(0, -1);
+				const baselineTop = tracked.map((row) => row.getBoundingClientRect().top);
+				const baselineHeight = tracked.map((row) => row.getBoundingClientRect().height);
+				let pinnedSamples = 0;
+				let maxPinnedMovement = 0;
+				let maxPinnedDeviceTopShift = 0;
+				let maxPinnedDeviceHeightFlip = 0;
+				let maxGap = 0;
+				let maxSpacerHeight = spacer ? spacer.getBoundingClientRect().height : 0;
 
-			assert(result.counts.length > 2, 'Expected multiple staged prepend batches');
-			assert.equal(result.counts.at(-1), 350);
-			assert(result.pinnedSamples > 0, 'Expected per-frame samples during badged prepends');
-			if (scale === 1.25 || result.hasFractionalRows) {
-				assert(
-					result.maxSpacerHeight > 0,
-					`Expected non-zero spacer compensation across fractional prepends: ${JSON.stringify(result)}`
-				);
-			}
+				// Scroll up slightly so trims from index 0 occur above our pinned anchor without shifting visible rows.
+				viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
+				viewport.scrollTop -= 20;
+				viewport.dispatchEvent(new Event('scroll'));
+				await wait(300);
+				await settle();
+				const pausedBaselineTop = tracked.map((row) => row.getBoundingClientRect().top);
+				const pausedBaselineHeight = tracked.map((row) => row.getBoundingClientRect().height);
+
+				chatNative.settings.obj.chat.pause_message_gc_while_paused = false;
+				chatNative.settings.sync();
+				for (let i = 350; i < 365; i++) {
+					chatNative.custom('badged', {
+						text: 'badged-message-' + i,
+						fragments: [{ Text: { index: 0, text: 'badged-message-' + i } }],
+						badges: i % 5 === 0 ? [] : [window.__testBadge]
+					});
+					await wait(25);
+					await settle();
+					if (spacer) maxSpacerHeight = Math.max(maxSpacerHeight, spacer.getBoundingClientRect().height);
+					for (let j = 0; j < tracked.length; j++) {
+						const rect = tracked[j].getBoundingClientRect();
+						maxPinnedMovement = Math.max(maxPinnedMovement, Math.abs(rect.top - pausedBaselineTop[j]));
+						maxPinnedDeviceTopShift = Math.max(
+							maxPinnedDeviceTopShift,
+							Math.abs(Math.round(rect.top * dpr) - Math.round(pausedBaselineTop[j] * dpr))
+						);
+						maxPinnedDeviceHeightFlip = Math.max(
+							maxPinnedDeviceHeightFlip,
+							Math.abs(Math.round(rect.height * dpr) - Math.round(pausedBaselineHeight[j] * dpr))
+						);
+					}
+					pinnedSamples++;
+				}
+
+				const jump = document.querySelector('button[aria-label^="Jump to"]');
+				if (jump) jump.click();
+				await settle();
+				maxGap = Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
+				return {
+					mountedCount: viewport.querySelectorAll('[data-chat-message-index]').length,
+					pinnedSamples,
+					maxPinnedMovement,
+					maxPinnedDeviceTopShift,
+					maxPinnedDeviceHeightFlip,
+					maxGap,
+					maxSpacerHeight,
+					badgeMinWidths: [...viewport.querySelectorAll('img[alt="Subscriber"]')]
+						.slice(0, 5)
+						.map((img) => img.style.minWidth)
+				};
+			})()`);
+
+			assert(
+				result.mountedCount > 20 && result.mountedCount < 160,
+				`Expected bounded virtualized rows: ${result.mountedCount}`
+			);
+			assert(result.pinnedSamples > 0, 'Expected samples across virtualized trims');
+			assert(
+				result.maxSpacerHeight > 0,
+				`Expected non-zero virtual top spacer: ${JSON.stringify(result)}`
+			);
 			assert(
 				result.maxPinnedMovement < 0.05,
-				`Badged history prepends drifted visible rows: ${JSON.stringify(result)}`
+				`Virtualized trims drifted visible rows: ${JSON.stringify(result)}`
 			);
 			assert.equal(
 				result.maxPinnedDeviceTopShift,
 				0,
-				`Badged history prepends shifted device-pixel row tops: ${JSON.stringify(result)}`
+				`Virtualized trims shifted device-pixel row tops: ${JSON.stringify(result)}`
 			);
 			assert.equal(
 				result.maxPinnedDeviceHeightFlip,
 				0,
-				`Badged history prepends flipped quantized row heights: ${JSON.stringify(result)}`
+				`Virtualized trims flipped quantized row heights: ${JSON.stringify(result)}`
 			);
-			assert(result.maxGap < 1, `Badged history prepends lost bottom pin: ${result.maxGap}`);
+			assert(result.maxGap < 1, `Jump to bottom lost bottom pin: ${result.maxGap}`);
 			assert(
 				result.badgeMinWidths.every((width) => width === '20px'),
 				`Expected badge min-width reservation: ${JSON.stringify(result.badgeMinWidths)}`

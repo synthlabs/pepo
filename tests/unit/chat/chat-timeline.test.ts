@@ -197,121 +197,110 @@ describe('shared ChatTimeline component', () => {
 		expect(onContentChange).toHaveBeenLastCalledWith(0);
 	});
 
-	it('schedules staged history prepends between frames and cancels cleanly across resets', async () => {
-		vi.useFakeTimers();
-		const frames = new Map<number, FrameRequestCallback>();
-		let nextFrame = 0;
-		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-			frames.set(++nextFrame, callback);
-			return nextFrame;
-		});
-		vi.stubGlobal('cancelAnimationFrame', (id: number) => {
-			frames.delete(id);
-		});
-		const flushFrame = () => {
-			const pending = [...frames];
-			for (const [id, callback] of pending) {
-				if (!frames.delete(id)) continue;
-				callback(performance.now());
+	it('virtualizes large snapshots to visible rows plus overscan, shifts on scroll, pins active selections, and guards history divider boundaries', () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const instance = mount(ChatTimeline, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
+				chatSettings: { ...DEFAULT_APP_SETTINGS.chat, batch_live_messages: false },
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'language_tag',
+				showBadges: false,
+				virtualize: true
 			}
-		};
+		});
+		mounted = instance;
 
-		try {
-			const target = document.createElement('div');
-			document.body.appendChild(target);
-			const instance = mount(ChatTimeline, {
-				target,
-				props: {
-					provider: 'twitch',
-					users: createLocalUsersStore().store,
-					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, initial_history_rows: 10 },
-					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
-					translationLayout: 'language_tag',
-					showBadges: false,
-					stageInitialHistory: true
+		const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+		let scrollTop = 0;
+		Object.defineProperties(viewport, {
+			clientHeight: { configurable: true, value: 500 },
+			scrollHeight: { configurable: true, get: () => 500 * 28 },
+			scrollTop: {
+				configurable: true,
+				get: () => scrollTop,
+				set: (value: number) => {
+					scrollTop = Math.max(0, value);
 				}
-			});
-			mounted = instance;
+			}
+		});
 
-			const history = Array.from({ length: 60 }, (_, index) =>
-				chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
-			);
-			flushSync(() =>
-				instance.applyFrame({
-					cursor: 60,
-					event: { type: 'snapshot', messages: history }
-				})
-			);
-			const rows = () => target.querySelectorAll('[data-chat-message-index]');
+		const history = Array.from({ length: 500 }, (_, index) =>
+			chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
+		);
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 500,
+				event: { type: 'snapshot', messages: history }
+			})
+		);
 
-			expect(rows()).toHaveLength(10);
-			await tick();
-			expect(frames.size).toBeGreaterThan(0);
+		const rows = () => [...target.querySelectorAll<HTMLElement>('[data-chat-message-index]')];
+		const topSpacer = () => target.querySelector<HTMLElement>('[data-chat-virtual-top-spacer]');
+		const bottomSpacer = () =>
+			target.querySelector<HTMLElement>('[data-chat-virtual-bottom-spacer]');
 
-			// rAF only arms the between-frame task; rows stay unchanged during the frame itself.
-			flushFrame();
-			flushSync();
-			expect(rows()).toHaveLength(10);
+		// Only the bottom viewport + ~1 viewport overscan is mounted instead of all 500 rows.
+		const initialRows = rows();
+		expect(initialRows.length).toBeGreaterThan(20);
+		expect(initialRows.length).toBeLessThan(80);
+		expect(initialRows.at(-1)?.dataset.chatMessageIndex).toBe('500');
+		expect(topSpacer()).not.toBeNull();
+		expect(parseFloat(topSpacer()!.style.height)).toBeGreaterThan(0);
+		expect(bottomSpacer()).toBeNull();
 
-			// The between-frame macrotask commits the first 24-row prepend without any 50ms delay.
-			await vi.advanceTimersByTimeAsync(0);
-			flushSync();
-			expect(rows()).toHaveLength(34);
-			await tick();
-			expect(frames.size).toBeGreaterThan(0);
+		// Add a live message so the history divider belongs only after index 500.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 501,
+				event: { type: 'message', message: chatEntry(501, 'm-501', 'live message', 500) }
+			})
+		);
+		expect(target.querySelectorAll('[data-chat-history-divider]')).toHaveLength(1);
 
-			// Clearing while a frame is queued invalidates pending callbacks and prevents stale prepends.
-			flushSync(() => instance.clear());
-			expect(rows()).toHaveLength(0);
-			flushFrame();
-			await vi.advanceTimersByTimeAsync(100);
-			flushSync();
-			expect(rows()).toHaveLength(0);
+		// Scrolling up to the top shifts the slice to oldest rows and does NOT render a bogus divider at the slice edge.
+		viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -500, bubbles: true }));
+		scrollTop = 0;
+		flushSync(() => viewport.dispatchEvent(new Event('scroll')));
+		const topRows = rows();
+		expect(topRows[0]?.dataset.chatMessageIndex).toBe('1');
+		expect(topRows.length).toBeLessThan(80);
+		expect(bottomSpacer()).not.toBeNull();
+		expect(parseFloat(bottomSpacer()!.style.height)).toBeGreaterThan(0);
+		expect(target.querySelectorAll('[data-chat-history-divider]')).toHaveLength(0);
 
-			// Replacing with a smaller snapshot while tick() is still queued does not leak prior state.
-			flushSync(() =>
-				instance.applyFrame({
-					cursor: 60,
-					event: { type: 'snapshot', messages: history }
-				})
-			);
-			expect(rows()).toHaveLength(10);
-			flushSync(() =>
-				instance.applyFrame({
-					cursor: 5,
-					event: { type: 'reset', messages: history.slice(-5) }
-				})
-			);
-			await tick();
-			flushFrame();
-			await vi.advanceTimersByTimeAsync(100);
-			flushSync();
-			expect(rows()).toHaveLength(5);
-		} finally {
-			vi.unstubAllGlobals();
-			vi.useRealTimers();
-		}
+		// Pinning an active text selection on row 5 keeps row 5 mounted even when scrolled back to bottom.
+		const row5 = target.querySelector<HTMLElement>('[data-chat-message-index="5"]')!;
+		const selection = window.getSelection()!;
+		const range = document.createRange();
+		range.selectNodeContents(row5);
+		selection.removeAllRanges();
+		selection.addRange(range);
+		flushSync(() => document.dispatchEvent(new Event('selectionchange')));
+
+		const jumpButton = target.querySelector<HTMLButtonElement>('button[aria-label^="Jump to"]')!;
+		flushSync(() => jumpButton.click());
+		expect(target.querySelector('[data-chat-message-index="5"]')).not.toBeNull();
+		expect(rows().at(-1)?.dataset.chatMessageIndex).toBe('501');
+
+		// Clearing selection unmounts the pinned far-above rows again.
+		selection.removeAllRanges();
+		flushSync(() => document.dispatchEvent(new Event('selectionchange')));
+		expect(target.querySelector('[data-chat-message-index="5"]')).toBeNull();
+		expect(rows().length).toBeLessThan(80);
+
+		// Clearing resets spacers and rows cleanly.
+		flushSync(() => instance.clear());
+		expect(rows()).toHaveLength(0);
+		expect(topSpacer()).toBeNull();
+		expect(bottomSpacer()).toBeNull();
 	});
 
-	it('compensates history spacer height across fractional-height staged prepends', async () => {
+	it('preserves subpixel row alignment across virtualized trims of fractional-height rows', async () => {
 		vi.useFakeTimers();
-		const frames = new Map<number, FrameRequestCallback>();
-		let nextFrame = 0;
-		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-			frames.set(++nextFrame, callback);
-			return nextFrame;
-		});
-		vi.stubGlobal('cancelAnimationFrame', (id: number) => {
-			frames.delete(id);
-		});
-		const flushFrame = () => {
-			const pending = [...frames];
-			for (const [id, callback] of pending) {
-				if (!frames.delete(id)) continue;
-				callback(performance.now());
-			}
-		};
-
 		try {
 			const target = document.createElement('div');
 			document.body.appendChild(target);
@@ -320,79 +309,81 @@ describe('shared ChatTimeline component', () => {
 				props: {
 					provider: 'twitch',
 					users: createLocalUsersStore().store,
-					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, initial_history_rows: 10 },
+					chatSettings: {
+						...DEFAULT_APP_SETTINGS.chat,
+						message_limit: 25,
+						batch_live_messages: false,
+						message_gc_interval_ms: 10
+					},
 					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
 					translationLayout: 'language_tag',
 					showBadges: false,
-					stageInitialHistory: true
+					virtualize: true
 				}
 			});
 			mounted = instance;
 
-			const history = Array.from({ length: 58 }, (_, index) =>
+			const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+			Object.defineProperties(viewport, {
+				clientHeight: { configurable: true, value: 400 },
+				scrollHeight: { configurable: true, get: () => 2000 }
+			});
+
+			// Seed 25 rows (all mounted within overscan so rows 1..3 measure at fractional 30.25px).
+			const initial = Array.from({ length: 25 }, (_, index) =>
 				chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
 			);
-			flushSync(() =>
-				instance.applyFrame({
-					cursor: 58,
-					event: { type: 'snapshot', messages: history }
-				})
-			);
+			const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+			const spy = vi
+				.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+				.mockImplementation(function (this: HTMLElement) {
+					if (this.hasAttribute('data-chat-message-index')) {
+						return {
+							top: 0,
+							bottom: 30.25,
+							height: 30.25,
+							left: 0,
+							right: 400,
+							width: 400
+						} as DOMRect;
+					}
+					return origGetRect.call(this);
+				});
 
-			const spacer = target.querySelector<HTMLElement>('[data-chat-history-spacer]')!;
-			const list = spacer.parentElement!;
-			// Simulate fractional 30.25px rows where spacer height is quantized to Blink LayoutUnit (1/64px).
-			const quantize = (px: number) => Math.round(px * 64) / 64;
-			const spacerHeight = () => quantize(parseFloat(spacer.style.height) || 0);
-			list.getBoundingClientRect = () => ({ top: 0, bottom: 1000, height: 1000 }) as DOMRect;
-			spacer.getBoundingClientRect = () =>
-				({ top: 0, bottom: spacerHeight(), height: spacerHeight() }) as DOMRect;
-
-			const unevenRowHeight = (index: number) => (index % 5 === 0 ? 28 : 30.25);
-			const wireUnevenGeometry = () => {
-				const allRows = [...list.querySelectorAll<HTMLElement>('[data-chat-message-index]')];
-				for (const row of allRows) {
-					row.getBoundingClientRect = () => {
-						const currentRows = [
-							...list.querySelectorAll<HTMLElement>('[data-chat-message-index]')
-						];
-						let top = spacerHeight();
-						for (const item of currentRows) {
-							const h = unevenRowHeight(Number(item.dataset.chatMessageIndex));
-							if (item === row) return { top, bottom: top + h, height: h } as DOMRect;
-							top += h;
-						}
-						return { top: 0, bottom: 0, height: 0 } as DOMRect;
-					};
-				}
-			};
-			wireUnevenGeometry();
-			const originalFirstRow = list.querySelector<HTMLElement>('[data-chat-message-index="49"]')!;
-			const initialOrigin = originalFirstRow.getBoundingClientRect().top % 1;
-
-			// Keep newly prepended rows wired when flushSync mounts them.
-			const observer = new MutationObserver(() => wireUnevenGeometry());
-			observer.observe(list, { childList: true });
 			try {
-				await tick();
-				flushFrame();
-				await vi.advanceTimersByTimeAsync(0);
-				flushSync();
-				expect(list.querySelectorAll('[data-chat-message-index]')).toHaveLength(34);
-				expect(spacerHeight()).toBeGreaterThan(0);
-				expect(originalFirstRow.getBoundingClientRect().top % 1).toBeCloseTo(initialOrigin, 6);
+				flushSync(() =>
+					instance.applyFrame({
+						cursor: 25,
+						event: { type: 'snapshot', messages: initial }
+					})
+				);
+				const spacer = target.querySelector<HTMLElement>('[data-chat-history-spacer]')!;
+				const beforeSpacerHeight = parseFloat(spacer.style.height) || 0;
 
-				await tick();
-				flushFrame();
-				await vi.advanceTimersByTimeAsync(0);
+				// Append 3 messages to trigger a 3-row trim (3 * 30.25 = 90.75px removed from top).
+				for (let index = 26; index <= 28; index++) {
+					flushSync(() =>
+						instance.applyFrame({
+							cursor: index,
+							event: {
+								type: 'message',
+								message: chatEntry(index, `m-${index}`, `msg ${index}`, index)
+							}
+						})
+					);
+				}
+				await vi.advanceTimersByTimeAsync(20);
 				flushSync();
-				expect(list.querySelectorAll('[data-chat-message-index]')).toHaveLength(58);
-				expect(originalFirstRow.getBoundingClientRect().top % 1).toBeCloseTo(initialOrigin, 6);
+
+				const afterSpacerHeight = parseFloat(spacer.style.height) || 0;
+				// Removing 90.75px sets the origin-phase spacer to 0.75px so remaining rows shift by an integer (-90.0px).
+				expect(afterSpacerHeight).toBeCloseTo(0.75, 3);
+				const shift = afterSpacerHeight - beforeSpacerHeight - 90.75;
+				expect(Math.abs(shift - Math.round(shift))).toBeLessThan(0.001);
 			} finally {
-				observer.disconnect();
+				spy.mockRestore();
 			}
 		} finally {
-			vi.unstubAllGlobals();
 			vi.useRealTimers();
 		}
 	});

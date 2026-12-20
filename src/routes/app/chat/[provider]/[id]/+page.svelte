@@ -812,7 +812,7 @@
 					{provider}
 					{chatSettings}
 					{emoteSettings}
-					stageInitialHistory
+					virtualize
 					translationLayout={normalizedAppSettings.translation.layout}
 					onactivate={(target) => void openUserCard(provider, target)}
 					onLiveEdgeChange={(atLiveEdge) => {

@@ -221,10 +221,8 @@ beforeEach(async () => {
 		event: { type: 'snapshot', messages: structuredClone(messages) }
 	});
 	await flushUi();
-	for (let pass = 0; pass < 10 && cells().length < messages.length; pass++) {
-		await vi.advanceTimersByTimeAsync(100);
-	}
-	expect(cells()).toHaveLength(messages.length);
+	expect(cells().length).toBeGreaterThan(0);
+	expect(cells().length).toBeLessThan(messages.length);
 	expectCalls(0);
 });
 
@@ -416,15 +414,15 @@ describe('native chat timestamp labels', () => {
 	it('uses labels from replacement snapshots without a batch request', async () => {
 		await resetMessages();
 		expectCalls(0);
-		messages[0].ts = '2026-10-25T16:16:00Z';
+		messages.at(-1)!.ts = '2026-10-25T16:16:00Z';
 		await resetMessages();
 		expectCalls(0);
-		expect(cells()[0].textContent).toBe(expectedText());
-		const previousText = cells()[0].textContent;
-		messages[0].ts = '2026-10-25T16:16:01Z';
+		expect(cells().at(-1)!.textContent).toBe(expectedText(messages.at(-1)!.ts));
+		const previousText = cells().at(-1)!.textContent;
+		messages.at(-1)!.ts = '2026-10-25T16:16:01Z';
 		await resetMessages();
 		expectCalls(0);
-		expect(cells()[0].textContent).toBe(previousText);
+		expect(cells().at(-1)!.textContent).toBe(previousText);
 		const theme = updateAppSettings({ appearance: { theme: 'light' } });
 		await flushUi();
 		expectCalls(0);
@@ -438,11 +436,13 @@ describe('native chat timestamp labels', () => {
 		native.receive!({ cursor: 501, event: { type: 'message', message: next } });
 		await flushUi();
 		expectCalls(0);
-		expect(cells()).toHaveLength(501);
+		expect(document.querySelector('[data-chat-message-index="501"]')).not.toBeNull();
+		expect(cells().at(-1)!.textContent).toBe(next.formatted_time);
 		messages = [...messages.slice(1), next];
 		await resetMessages();
 		expectCalls(0);
-		expect(cells()).toHaveLength(500);
+		expect(document.querySelector('[data-chat-message-index="501"]')).not.toBeNull();
+		expect(cells().at(-1)!.textContent).toBe(expectedText(next.ts));
 	});
 
 	it('reuses the native label for the translation placeholder', async () => {

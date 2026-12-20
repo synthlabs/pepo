@@ -1,5 +1,5 @@
 import type { AppSettings, EmoteProviderId } from '#lib/bindings.ts';
-import { DEFAULT_APP_SETTINGS, MAX_INITIAL_HISTORY_ROWS } from '#lib/settings.ts';
+import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
 import type { EditableSettingsSection, SettingsPatch, SettingsUpdate } from './autosave';
 
 export const SETTINGS_CATEGORIES = [
@@ -286,18 +286,6 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		info: 'Pepo can collect up to 50 channels at once in fixed priority order: Open (always included), Recent (channels visited this session while Recent is checked, newest first), Live (live followed channels), then Offline (offline followed channels).',
 		keywords: ['channel join mode', 'all', 'open', 'recent', 'live', 'offline'],
 		kind: 'background-collection'
-	},
-	{
-		...chatMore,
-		id: 'chat.initial_history_rows',
-		path: 'chat.initial_history_rows',
-		label: 'Initial chat load',
-		description: 'How many recent messages appear immediately when you open a channel.',
-		info: 'Shows at least this many recent messages first; scroll up to load older history up to your history limit.',
-		keywords: ['initial history rows'],
-		kind: 'number',
-		unit: 'msgs',
-		max: MAX_INITIAL_HISTORY_ROWS
 	},
 	{
 		...chatMore,
