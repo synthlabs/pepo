@@ -7,7 +7,7 @@ use crate::chat::{
 use crate::types::{AppearanceTheme, BadgeRef, UserCardChrome, UserCardPlacement};
 use crate::{app_settings, network::NetworkRuntime, StateSyncer};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
@@ -329,6 +329,25 @@ impl UserCardRuntime {
             .cards
             .get(label)
             .map(|card| card.provider.id())
+    }
+
+    pub(crate) fn pinned_channels(
+        &self,
+    ) -> HashMap<ProviderId, (HashSet<String>, HashSet<String>)> {
+        let registry = self.registry.lock().unwrap();
+        let mut pinned: HashMap<ProviderId, (HashSet<String>, HashSet<String>)> = HashMap::new();
+        for card in registry.cards.values() {
+            let entry = pinned.entry(card.provider.id()).or_default();
+            if !card.target.channel_id.is_empty() {
+                entry.0.insert(card.target.channel_id.clone());
+            }
+            if !card.target.channel_login.is_empty() {
+                entry
+                    .1
+                    .insert(card.target.channel_login.to_ascii_lowercase());
+            }
+        }
+        pinned
     }
 
     #[cfg(feature = "memory-diagnostics")]

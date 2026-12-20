@@ -244,6 +244,16 @@ impl EmoteProvider<MultiCache> for BttvProvider {
         MultiCache::new(caches)
     }
 
+    fn channel_scopes(&self) -> Vec<String> {
+        let store = self.cache.lock().unwrap();
+        super::collect_channel_scopes(&store, None)
+    }
+
+    fn evict_channel_scope(&self, scope: &str) -> bool {
+        let mut store = self.cache.lock().unwrap();
+        super::evict_channel_scope_from(&mut store, scope, None)
+    }
+
     #[cfg(feature = "memory-diagnostics")]
     fn cache_stats(&self) -> super::EmoteProviderCacheStats {
         let store = self.cache.lock().unwrap();

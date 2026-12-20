@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -238,6 +238,27 @@ impl EmoteManager {
 
     pub fn clear_ephemeral(&self) {
         self.ephemeral.lock().unwrap().clear();
+    }
+
+    pub fn channel_scopes(&self) -> HashSet<String> {
+        let providers: Vec<ProviderRef> = self.providers.lock().unwrap().clone();
+        let mut scopes = HashSet::new();
+        for provider in providers {
+            scopes.extend(provider.channel_scopes());
+        }
+        scopes
+    }
+
+    pub fn evict_channel_scope(&self, broadcaster_id: &str) -> bool {
+        if broadcaster_id == GLOBAL_SCOPE_KEY {
+            return false;
+        }
+        let providers: Vec<ProviderRef> = self.providers.lock().unwrap().clone();
+        let mut evicted = false;
+        for provider in providers {
+            evicted |= provider.evict_channel_scope(broadcaster_id);
+        }
+        evicted
     }
 
     #[cfg(feature = "memory-diagnostics")]
@@ -611,5 +632,42 @@ mod tests {
         assert_eq!(stats.bttv.total_emotes, 3);
         assert_eq!(stats.ephemeral_scopes, 1);
         assert_eq!(stats.ephemeral_emotes, 1);
+    }
+
+    #[test]
+    fn evict_channel_scope_clears_memory_only_and_rehydrates_from_persistence() {
+        use crate::emote::persist::EmoteMetadataStore;
+
+        let persistence = MemoryEmoteMetadataStore::new(NOW);
+        persistence.insert(
+            EmoteProviderId::Bttv,
+            GLOBAL_SCOPE_KEY,
+            vec![emote("GlobalOne")],
+            NOW,
+        );
+        persistence.insert(EmoteProviderId::Bttv, "chan-a", vec![emote("ChanOne")], NOW);
+        let manager = EmoteManager::with_persistence_for_test(persistence.clone());
+        let emote_settings = bttv_only_settings();
+        let provider_settings = ProviderSettings::default();
+        manager.preload("chan-a", &emote_settings, &provider_settings);
+
+        assert_eq!(manager.channel_scopes(), HashSet::from(["chan-a".into()]));
+        assert!(!manager.evict_channel_scope(GLOBAL_SCOPE_KEY));
+        assert!(manager.evict_channel_scope("chan-a"));
+        assert!(!manager.evict_channel_scope("chan-a"));
+        assert!(manager.channel_scopes().is_empty());
+
+        // Global scope remains while evicted channel emotes are absent from memory.
+        let after_evict = manager.get_emote_cache("chan-a".into(), &emote_settings);
+        assert!(after_evict.has_emote("GlobalOne".into()));
+        assert!(!after_evict.has_emote("ChanOne".into()));
+
+        // Persisted scope stays intact and re-hydrates on preload.
+        assert!(persistence
+            .load_cache(EmoteProviderId::Bttv, "chan-a", "bttv", &provider_settings)
+            .is_some());
+        manager.preload("chan-a", &emote_settings, &provider_settings);
+        let rehydrated = manager.get_emote_cache("chan-a".into(), &emote_settings);
+        assert!(rehydrated.has_emote("ChanOne".into()));
     }
 }

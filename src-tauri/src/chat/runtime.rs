@@ -742,9 +742,54 @@ pub async fn run_diagnostics(engine: Arc<ChatEngine>) {
     run_diagnostics_with_app(engine, None).await;
 }
 
+async fn evict_unjoined_channels(engine: &ChatEngine, app: &AppHandle) {
+    let pinned_user_cards = app
+        .try_state::<crate::usercard::UserCardRuntime>()
+        .map(|cards| cards.pinned_channels())
+        .unwrap_or_default();
+    let emotes = if let Some(state) = app.try_state::<crate::SharedEmoteManager>() {
+        Some(state.lock().await.clone())
+    } else {
+        None
+    };
+    let badges = if let Some(state) = app.try_state::<crate::SharedBadgeManager>() {
+        Some(state.lock().await.clone())
+    } else {
+        None
+    };
+    let mut twitch_cached_scopes = std::collections::HashSet::new();
+    if let Some(manager) = &emotes {
+        twitch_cached_scopes.extend(manager.channel_scopes());
+    }
+    if let Some(manager) = &badges {
+        twitch_cached_scopes.extend(manager.channel_scopes());
+    }
+    let evicted_twitch = engine.evict_unjoined_rooms(&twitch_cached_scopes, &pinned_user_cards);
+    if !evicted_twitch.is_empty() {
+        let mut evicted_emote_scopes = 0usize;
+        let mut evicted_badge_scopes = 0usize;
+        for broadcaster_id in &evicted_twitch {
+            if let Some(manager) = &emotes {
+                if manager.evict_channel_scope(broadcaster_id) {
+                    evicted_emote_scopes += 1;
+                }
+            }
+            if let Some(manager) = &badges {
+                if manager.evict_channel_scope(broadcaster_id) {
+                    evicted_badge_scopes += 1;
+                }
+            }
+        }
+        tracing::debug!(
+            evicted_rooms = evicted_twitch.len(),
+            evicted_emote_scopes,
+            evicted_badge_scopes,
+            "evicted unjoined channel history and in-memory metadata scopes"
+        );
+    }
+}
+
 async fn run_diagnostics_with_app(engine: Arc<ChatEngine>, app: Option<AppHandle>) {
-    #[cfg(not(feature = "memory-diagnostics"))]
-    let _ = &app;
     let mut changed = engine.changed.subscribe();
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(60),
@@ -754,6 +799,9 @@ async fn run_diagnostics_with_app(engine: Arc<ChatEngine>, app: Option<AppHandle
         tokio::select! {
             _ = timer.tick() => {
                 if !engine.active() { break; }
+                if let Some(app) = &app {
+                    evict_unjoined_channels(&engine, app).await;
+                }
                 let metrics = engine.metrics();
                 let joined: usize = engine.state.lock().unwrap().providers.values().map(|rooms| rooms.status.joined).sum();
                 let estimated_history_gb = metrics.estimated_history_bytes as f64 / 1_000_000_000.0;

@@ -378,3 +378,33 @@ fn user_card_runtime_diagnostics_tracks_cards_standby_and_badges() {
     assert_eq!(stats.badge_refs, 1);
     assert!(stats.badge_bytes >= std::mem::size_of::<BadgeRef>());
 }
+
+#[test]
+fn pinned_channels_tracks_open_cards_and_ignores_standby_window() {
+    let runtime = UserCardRuntime::default();
+    {
+        let mut registry = runtime.registry.lock().unwrap();
+        insert(
+            &mut registry,
+            "user-card-1",
+            target(Some("1"), "alice", "RoomA"),
+            1,
+        );
+        let gen = registry.begin_standby_schedule().unwrap();
+        assert!(registry.begin_standby_build(
+            gen,
+            "user-card-standby".into(),
+            UserCardChrome::Compact
+        ));
+        assert!(registry.finish_standby_build(gen, "user-card-standby"));
+    }
+
+    let pinned = runtime.pinned_channels();
+    let (ids, logins) = pinned.get(&ProviderId::TWITCH).unwrap();
+    assert!(ids.contains("RoomA"));
+    assert!(logins.contains("rooma"));
+    assert_eq!(ids.len(), 1);
+
+    runtime.registry.lock().unwrap().cards.remove("user-card-1");
+    assert!(runtime.pinned_channels().is_empty());
+}

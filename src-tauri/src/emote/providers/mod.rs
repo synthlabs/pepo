@@ -12,6 +12,30 @@ mod tests;
 
 pub const GLOBAL_SCOPE_KEY: &str = "_global";
 
+pub(crate) fn collect_channel_scopes(
+    store: &std::collections::HashMap<String, crate::emote::cache::EmoteCache>,
+    user_scope_key: Option<&str>,
+) -> Vec<String> {
+    store
+        .keys()
+        .filter(|scope| {
+            scope.as_str() != GLOBAL_SCOPE_KEY && user_scope_key.is_none_or(|key| *scope != key)
+        })
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn evict_channel_scope_from(
+    store: &mut std::collections::HashMap<String, crate::emote::cache::EmoteCache>,
+    scope: &str,
+    user_scope_key: Option<&str>,
+) -> bool {
+    if scope == GLOBAL_SCOPE_KEY || user_scope_key.is_some_and(|key| scope == key) {
+        return false;
+    }
+    store.remove(scope).is_some()
+}
+
 #[cfg(feature = "memory-diagnostics")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EmoteProviderCacheStats {
@@ -95,8 +119,66 @@ pub trait EmoteProvider<T: EmoteCacheTrait>: Send + Sync {
     fn load_user_emotes(&self) {}
     fn insert_emote(&self, _scope: String, _name: String, _emote: Emote) {}
     fn get_emote_cache(&self, scope: String) -> T;
+    fn channel_scopes(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn evict_channel_scope(&self, _scope: &str) -> bool {
+        false
+    }
     #[cfg(feature = "memory-diagnostics")]
     fn cache_stats(&self) -> EmoteProviderCacheStats {
         EmoteProviderCacheStats::default()
+    }
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    use super::*;
+    use crate::emote::cache::EmoteCache;
+    use std::collections::HashMap;
+
+    #[test]
+    fn channel_scope_helpers_skip_global_and_user_scopes() {
+        let mut store = HashMap::new();
+        store.insert(
+            GLOBAL_SCOPE_KEY.to_owned(),
+            EmoteCache::new(GLOBAL_SCOPE_KEY.into(), "twitch".into()),
+        );
+        store.insert(
+            "_user_emotes".to_owned(),
+            EmoteCache::new("_user_emotes".into(), "twitch".into()),
+        );
+        store.insert(
+            "chan-1".to_owned(),
+            EmoteCache::new("chan-1".into(), "twitch".into()),
+        );
+
+        assert_eq!(
+            collect_channel_scopes(&store, Some("_user_emotes")),
+            vec!["chan-1".to_owned()]
+        );
+        assert!(!evict_channel_scope_from(
+            &mut store,
+            GLOBAL_SCOPE_KEY,
+            Some("_user_emotes")
+        ));
+        assert!(!evict_channel_scope_from(
+            &mut store,
+            "_user_emotes",
+            Some("_user_emotes")
+        ));
+        assert!(evict_channel_scope_from(
+            &mut store,
+            "chan-1",
+            Some("_user_emotes")
+        ));
+        assert!(!evict_channel_scope_from(
+            &mut store,
+            "chan-1",
+            Some("_user_emotes")
+        ));
+        assert!(collect_channel_scopes(&store, Some("_user_emotes")).is_empty());
+        assert!(store.contains_key(GLOBAL_SCOPE_KEY));
+        assert!(store.contains_key("_user_emotes"));
     }
 }

@@ -122,6 +122,15 @@ pub trait MessageRepository: Send {
     fn stale_timestamps(&self, generation: u64) -> HashSet<String>;
     fn refresh_timestamp_labels(&mut self, generation: u64, labels: &HashMap<String, String>);
     fn metrics(&self) -> StoreMetrics;
+    fn retained_rooms(&self) -> Vec<(ProviderId, String)> {
+        Vec::new()
+    }
+    fn resolve_broadcaster_id(&self, _provider: ProviderId, _login: &str) -> Option<String> {
+        None
+    }
+    fn evict_room(&mut self, _provider: ProviderId, _broadcaster_id: &str) -> bool {
+        false
+    }
     #[cfg(feature = "memory-diagnostics")]
     fn diagnostics(
         &self,
@@ -413,6 +422,46 @@ impl MessageRepository for MemoryRepository {
     fn metrics(&self) -> StoreMetrics {
         self.metrics.clone()
     }
+    fn retained_rooms(&self) -> Vec<(ProviderId, String)> {
+        let mut rooms = Vec::new();
+        for (&provider, provider_rooms) in &self.providers {
+            for (broadcaster_id, entries) in &provider_rooms.rooms {
+                if !entries.is_empty() {
+                    rooms.push((provider, broadcaster_id.clone()));
+                }
+            }
+        }
+        rooms
+    }
+    fn resolve_broadcaster_id(&self, provider: ProviderId, login: &str) -> Option<String> {
+        self.providers
+            .get(&provider)?
+            .logins
+            .get(&login.to_ascii_lowercase())
+            .cloned()
+    }
+    fn evict_room(&mut self, provider: ProviderId, broadcaster_id: &str) -> bool {
+        let Some(provider_rooms) = self.providers.get_mut(&provider) else {
+            return false;
+        };
+        let Some(entries) = provider_rooms.rooms.remove(broadcaster_id) else {
+            return false;
+        };
+        provider_rooms.next_chat_sequences.remove(broadcaster_id);
+        provider_rooms
+            .logins
+            .retain(|_, id| id.as_str() != broadcaster_id);
+        if !entries.is_empty() {
+            let bytes: usize = entries.iter().map(|entry| entry.bytes).sum();
+            self.metrics.channels_with_history =
+                self.metrics.channels_with_history.saturating_sub(1);
+            self.metrics.retained_messages =
+                self.metrics.retained_messages.saturating_sub(entries.len());
+            self.metrics.estimated_history_bytes =
+                self.metrics.estimated_history_bytes.saturating_sub(bytes);
+        }
+        true
+    }
     #[cfg(feature = "memory-diagnostics")]
     fn diagnostics(
         &self,
@@ -574,6 +623,88 @@ pub fn estimated_message_bytes(m: &ChannelMessage) -> usize {
         bytes += strings(&[&t.source_language, &t.target_language, &t.translated_text]);
     }
     bytes
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    use super::*;
+
+    fn test_entry(broadcaster_id: &str, login: &str, id: &str, user_id: &str) -> ChatTimelineEntry {
+        let msg: ChannelMessage = serde_json::from_value(serde_json::json!({
+            "ts": "2026-12-19T00:00:00Z",
+            "broadcaster_user_id": broadcaster_id,
+            "broadcaster_user_login": login,
+            "broadcaster_user_name": login,
+            "chatter_user_id": user_id,
+            "chatter_user_login": "chatter",
+            "chatter_user_name": "Chatter",
+            "message_id": id,
+            "text": "hello world",
+            "fragments": [],
+            "message_type": "text",
+            "badges": [],
+            "color": "#ffffff",
+            "translation": null,
+            "index": 0,
+            "channel_sequence": 0
+        }))
+        .unwrap();
+        ChatTimelineEntry::Chat(msg)
+    }
+
+    #[test]
+    fn evict_room_removes_history_updates_metrics_and_drops_from_user_history_all() {
+        let mut repo = MemoryRepository::new(10);
+        repo.insert(ProviderId::TWITCH, test_entry("b1", "alpha", "m1", "u1"));
+        repo.insert(ProviderId::TWITCH, test_entry("b1", "alpha", "m2", "u1"));
+        repo.insert(ProviderId::TWITCH, test_entry("b2", "beta", "m3", "u1"));
+
+        let before = repo.metrics();
+        assert_eq!(before.channels_with_history, 2);
+        assert_eq!(before.retained_messages, 3);
+        assert!(before.estimated_history_bytes > 0);
+        assert_eq!(
+            repo.resolve_broadcaster_id(ProviderId::TWITCH, "ALPHA"),
+            Some("b1".into())
+        );
+
+        assert!(repo.evict_room(ProviderId::TWITCH, "b1"));
+        assert!(!repo.evict_room(ProviderId::TWITCH, "b1"));
+
+        let after = repo.metrics();
+        assert_eq!(after.channels_with_history, 1);
+        assert_eq!(after.retained_messages, 1);
+        assert!(after.estimated_history_bytes < before.estimated_history_bytes);
+        assert!(after.estimated_history_bytes > 0);
+        assert!(repo.history(ProviderId::TWITCH, "alpha").is_empty());
+        assert_eq!(
+            repo.resolve_broadcaster_id(ProviderId::TWITCH, "alpha"),
+            None
+        );
+        assert_eq!(
+            repo.retained_rooms(),
+            vec![(ProviderId::TWITCH, "b2".into())]
+        );
+
+        let target = UserHistoryTarget {
+            user_id: Some("u1".into()),
+            login: "chatter".into(),
+        };
+        let remaining_ids: Vec<_> = repo
+            .user_history(ProviderId::TWITCH, &UserHistoryScope::All, &target)
+            .into_iter()
+            .map(|entry| entry.message_id().to_owned())
+            .collect();
+        assert_eq!(remaining_ids, vec!["m3"]);
+
+        // Re-inserting into an evicted room resets sequence cleanly and updates metrics.
+        let reinserted = repo
+            .insert(ProviderId::TWITCH, test_entry("b1", "alpha", "m4", "u1"))
+            .unwrap();
+        assert_eq!(reinserted.as_chat().unwrap().channel_sequence, 0);
+        assert_eq!(repo.metrics().channels_with_history, 2);
+        assert_eq!(repo.metrics().retained_messages, 2);
+    }
 }
 
 #[cfg(all(test, feature = "memory-diagnostics"))]

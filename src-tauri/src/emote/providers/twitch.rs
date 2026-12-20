@@ -191,17 +191,10 @@ impl EmoteProvider<MultiCache> for TwitchProvider {
     }
 
     fn get_emote_cache(&self, scope: String) -> MultiCache {
-        let mut store = self.cache.lock().unwrap();
+        let store = self.cache.lock().unwrap();
         tracing::trace!(scope, "twitch get_emote_cache");
         let mut caches = Vec::new();
-        if scope != GLOBAL_SCOPE_KEY && scope != USER_EMOTES_SCOPE_KEY {
-            let cache_name = self.get_name();
-            let channel_cache = store
-                .entry(scope.clone())
-                .or_insert_with(|| EmoteCache::new(scope.clone(), cache_name))
-                .clone();
-            caches.push(channel_cache);
-        } else if let Some(channel_cache) = store.get(&scope) {
+        if let Some(channel_cache) = store.get(&scope) {
             caches.push(channel_cache.clone());
         }
         if let Some(user_cache) = store.get(USER_EMOTES_SCOPE_KEY) {
@@ -211,6 +204,16 @@ impl EmoteProvider<MultiCache> for TwitchProvider {
             caches.push(global_cache.clone());
         }
         MultiCache::new(caches)
+    }
+
+    fn channel_scopes(&self) -> Vec<String> {
+        let store = self.cache.lock().unwrap();
+        super::collect_channel_scopes(&store, Some(USER_EMOTES_SCOPE_KEY))
+    }
+
+    fn evict_channel_scope(&self, scope: &str) -> bool {
+        let mut store = self.cache.lock().unwrap();
+        super::evict_channel_scope_from(&mut store, scope, Some(USER_EMOTES_SCOPE_KEY))
     }
 
     #[cfg(feature = "memory-diagnostics")]

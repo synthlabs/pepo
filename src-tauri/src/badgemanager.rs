@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 use tracing::debug;
@@ -316,6 +316,21 @@ impl BadgeManager {
         self.ephemeral.lock().unwrap().clear();
     }
 
+    pub fn channel_scopes(&self) -> HashSet<String> {
+        self.scoped_badges.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub fn evict_channel_scope(&self, broadcaster_id: &str) -> bool {
+        if broadcaster_id == GLOBAL_SCOPE_KEY {
+            return false;
+        }
+        self.scoped_badges
+            .lock()
+            .unwrap()
+            .remove(broadcaster_id)
+            .is_some()
+    }
+
     #[cfg(feature = "memory-diagnostics")]
     pub fn diagnostics(&self) -> BadgeManagerDiagnostics {
         let mut stats = BadgeManagerDiagnostics::default();
@@ -562,5 +577,43 @@ mod tests {
         assert_eq!(stats.ephemeral_scopes, 1);
         assert_eq!(stats.ephemeral_sets, 1);
         assert_eq!(stats.ephemeral_versions, 1);
+    }
+
+    #[test]
+    fn evict_channel_scope_clears_memory_only_and_rehydrates_from_persistence() {
+        let persistence = MemoryBadgeMetadataStore::new(NOW);
+        persistence.insert(
+            GLOBAL_SCOPE_KEY,
+            vec![badge_set("moderator", "1", "https://example.com/mod.png")],
+            NOW,
+        );
+        persistence.insert(
+            "chan-1",
+            vec![badge_set(
+                "subscriber",
+                "12",
+                "https://example.com/sub-12.png",
+            )],
+            NOW,
+        );
+        let manager = BadgeManager::with_persistence_for_test(persistence.clone());
+        let settings = ProviderSettings::default();
+        manager.hydrate_global(&settings);
+        manager.hydrate_channel("chan-1", &settings);
+
+        assert_eq!(manager.channel_scopes(), HashSet::from(["chan-1".into()]));
+        assert!(!manager.evict_channel_scope(GLOBAL_SCOPE_KEY));
+        assert!(manager.evict_channel_scope("chan-1"));
+        assert!(!manager.evict_channel_scope("chan-1"));
+        assert!(manager.channel_scopes().is_empty());
+
+        // Global badges remain intact while channel scope is gone from memory.
+        assert!(manager.get_sync("moderator", "chan-1").is_some());
+        assert!(manager.get_sync("subscriber", "chan-1").is_none());
+
+        // Persistence still holds the channel scope so re-hydration works without network.
+        assert!(persistence.load_scope("chan-1", &settings).is_some());
+        manager.hydrate_channel("chan-1", &settings);
+        assert!(manager.get_sync("subscriber", "chan-1").is_some());
     }
 }

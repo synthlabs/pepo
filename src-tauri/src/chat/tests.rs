@@ -1574,3 +1574,126 @@ fn recent_visits_only_record_while_enabled_clear_on_disable_and_do_not_carry_acr
         .providers
         .contains_key(&ProviderId::TWITCH));
 }
+
+#[test]
+fn unjoined_eviction_tracker_enforces_ttl_lru_and_rejoin_reset() {
+    let mut tracker = UnjoinedEvictionTracker::new(Duration::from_secs(15 * 60), 2);
+    let t0 = Instant::now();
+    let r = |id: &str| (ProviderId::TWITCH, id.to_owned());
+
+    // Record r1 and r2 as unjoined at t0 and t0 + 1m; neither exceeds TTL or cap (2).
+    let retained = HashSet::from([r("r1"), r("r2")]);
+    assert!(tracker.sweep(t0, &retained, &HashSet::new()).is_empty());
+    let retained = HashSet::from([r("r1"), r("r2"), r("r3")]);
+    // Adding r3 pushes unjoined count to 3 > cap 2 -> oldest (r1) evicted.
+    let evicted = tracker.sweep(t0 + Duration::from_secs(60), &retained, &HashSet::new());
+    assert_eq!(evicted, vec![r("r1")]);
+
+    // Re-joining / pinning r2 resets its timer.
+    let retained_after = HashSet::from([r("r2"), r("r3")]);
+    assert!(tracker
+        .sweep(
+            t0 + Duration::from_secs(10 * 60),
+            &retained_after,
+            &HashSet::from([r("r2")]),
+        )
+        .is_empty());
+
+    // At t0 + 16m, r3 has been unjoined for 15m -> TTL evicts r3; r2 became unjoined again at 16m.
+    let evicted = tracker.sweep(
+        t0 + Duration::from_secs(16 * 60),
+        &retained_after,
+        &HashSet::new(),
+    );
+    assert_eq!(evicted, vec![r("r3")]);
+
+    // r2 survives until t0 + 31m, then expires via TTL.
+    let only_r2 = HashSet::from([r("r2")]);
+    assert!(tracker
+        .sweep(t0 + Duration::from_secs(30 * 60), &only_r2, &HashSet::new())
+        .is_empty());
+    assert_eq!(
+        tracker.sweep(t0 + Duration::from_secs(31 * 60), &only_r2, &HashSet::new()),
+        vec![r("r2")]
+    );
+}
+
+#[test]
+fn chat_engine_evicts_unjoined_rooms_while_pinning_joined_foreground_and_user_cards() {
+    use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
+
+    let e = engine(20);
+    assert!(e.insert(chat_from(
+        "c-joined", "joined", "u1", "maya", "m1", "joined"
+    )));
+    assert!(e.insert(chat_from("c-card", "cardroom", "u1", "maya", "m2", "card")));
+    assert!(e.insert(chat_from("c-stale", "stale", "u1", "maya", "m3", "stale")));
+
+    {
+        let mut state = e.state.lock().unwrap();
+        let rooms = state.rooms_for_mut(ProviderId::TWITCH);
+        rooms.membership.selected.insert("joined".into());
+        rooms
+            .directory
+            .insert("joined".into(), room_info("c-joined", "joined"));
+    }
+
+    let t0 = Instant::now();
+    let scopes = HashSet::from([
+        "c-joined".to_owned(),
+        "c-card".to_owned(),
+        "c-stale".to_owned(),
+        "c-scope-only".to_owned(),
+    ]);
+    let pinned_cards = HashMap::from([(
+        ProviderId::TWITCH,
+        (HashSet::from(["c-card".to_owned()]), HashSet::new()),
+    )]);
+
+    // First sweep starts the 15-minute grace window for unjoined rooms.
+    assert!(e
+        .evict_unjoined_rooms_at(t0, &scopes, &pinned_cards)
+        .is_empty());
+    assert_eq!(e.eviction_generation(), 0);
+
+    // After 15 minutes, c-stale and c-scope-only are evicted; joined and user-card-pinned stay.
+    let mut evicted = e.evict_unjoined_rooms_at(t0 + UNJOINED_ROOM_TTL, &scopes, &pinned_cards);
+    evicted.sort();
+    assert_eq!(evicted, vec!["c-scope-only", "c-stale"]);
+    assert_eq!(e.eviction_generation(), 1);
+
+    assert!(e.history_for(ProviderId::TWITCH, "stale").is_empty());
+    assert_eq!(e.history_for(ProviderId::TWITCH, "joined").len(), 1);
+    assert_eq!(e.history_for(ProviderId::TWITCH, "cardroom").len(), 1);
+
+    // Evicted room no longer appears in UserHistoryScope::All.
+    let target = UserHistoryTarget {
+        user_id: Some("u1".into()),
+        login: "maya".into(),
+    };
+    let all_ids: Vec<_> = e
+        .user_history_for(ProviderId::TWITCH, &UserHistoryScope::All, &target)
+        .into_iter()
+        .map(|entry| entry.message_id().to_owned())
+        .collect();
+    assert_eq!(all_ids, vec!["m1", "m2"]);
+
+    // Closing the user card unpins c-card so it expires after its own 15-minute grace window.
+    let remaining_scopes = HashSet::from(["c-joined".to_owned(), "c-card".to_owned()]);
+    assert!(e
+        .evict_unjoined_rooms_at(
+            t0 + UNJOINED_ROOM_TTL + Duration::from_secs(60),
+            &remaining_scopes,
+            &HashMap::new(),
+        )
+        .is_empty());
+    assert_eq!(
+        e.evict_unjoined_rooms_at(
+            t0 + UNJOINED_ROOM_TTL * 2 + Duration::from_secs(60),
+            &remaining_scopes,
+            &HashMap::new(),
+        ),
+        vec!["c-card"]
+    );
+    assert!(e.history_for(ProviderId::TWITCH, "cardroom").is_empty());
+}

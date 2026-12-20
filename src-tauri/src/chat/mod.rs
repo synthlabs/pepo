@@ -213,6 +213,79 @@ pub struct RoomLease {
 const MAX_RECENT_SENDS_PER_SENDER: usize = 32;
 const RECENT_SEND_RETENTION: Duration = Duration::from_secs(35);
 const MAX_NEGATIVE_CLOCK_SKEW_SECS: i64 = -2;
+pub const UNJOINED_ROOM_TTL: Duration = Duration::from_secs(15 * 60);
+pub const MAX_UNJOINED_ROOMS: usize = 10;
+
+pub(crate) struct UnjoinedEvictionTracker {
+    unjoined_since: HashMap<(ProviderId, String), Instant>,
+    ttl: Duration,
+    max_unjoined: usize,
+}
+
+impl Default for UnjoinedEvictionTracker {
+    fn default() -> Self {
+        Self::new(UNJOINED_ROOM_TTL, MAX_UNJOINED_ROOMS)
+    }
+}
+
+impl UnjoinedEvictionTracker {
+    pub(crate) fn new(ttl: Duration, max_unjoined: usize) -> Self {
+        Self {
+            unjoined_since: HashMap::new(),
+            ttl,
+            max_unjoined,
+        }
+    }
+
+    pub(crate) fn sweep(
+        &mut self,
+        now: Instant,
+        retained: &std::collections::HashSet<(ProviderId, String)>,
+        active: &std::collections::HashSet<(ProviderId, String)>,
+    ) -> Vec<(ProviderId, String)> {
+        self.unjoined_since
+            .retain(|room, _| retained.contains(room) && !active.contains(room));
+
+        for room in retained {
+            if !active.contains(room) {
+                self.unjoined_since.entry(room.clone()).or_insert(now);
+            }
+        }
+
+        let mut evicted: Vec<(ProviderId, String)> = self
+            .unjoined_since
+            .iter()
+            .filter(|(_, &since)| now.saturating_duration_since(since) >= self.ttl)
+            .map(|(room, _)| room.clone())
+            .collect();
+        evicted.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
+        for room in &evicted {
+            self.unjoined_since.remove(room);
+        }
+
+        if self.unjoined_since.len() > self.max_unjoined {
+            let excess = self.unjoined_since.len() - self.max_unjoined;
+            let mut candidates: Vec<((ProviderId, String), Instant)> = self
+                .unjoined_since
+                .iter()
+                .map(|(room, &since)| (room.clone(), since))
+                .collect();
+            candidates.sort_by(|(a_room, a_since), (b_room, b_since)| {
+                (*a_since, a_room.0.as_str(), a_room.1.as_str()).cmp(&(
+                    *b_since,
+                    b_room.0.as_str(),
+                    b_room.1.as_str(),
+                ))
+            });
+            for (room, _) in candidates.into_iter().take(excess) {
+                self.unjoined_since.remove(&room);
+                evicted.push(room);
+            }
+        }
+
+        evicted
+    }
+}
 
 struct RecentSentMessage {
     normalized_text: String,
@@ -322,6 +395,7 @@ pub struct EngineState {
     users: HashMap<ProviderId, users::UserDirectory>,
     notifications: SessionNotifications,
     visible_live_chat: Option<RoomRoute>,
+    unjoined_eviction: UnjoinedEvictionTracker,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,6 +427,7 @@ pub struct ChatEngine {
     notification_publisher: Option<SessionNotificationsPublisher>,
     notification_publish_lock: Mutex<()>,
     main_window_visibility: Option<MainWindowVisibilityProbe>,
+    eviction_generation: AtomicU64,
 }
 
 impl ChatEngine {
@@ -625,6 +700,7 @@ impl ChatEngine {
                 users: HashMap::new(),
                 notifications: SessionNotifications::default(),
                 visible_live_chat: None,
+                unjoined_eviction: UnjoinedEvictionTracker::default(),
             }),
             changed,
             user_publisher,
@@ -637,6 +713,7 @@ impl ChatEngine {
             notification_publisher,
             notification_publish_lock: Mutex::new(()),
             main_window_visibility,
+            eviction_generation: AtomicU64::new(0),
         })
     }
 
@@ -1304,6 +1381,136 @@ impl ChatEngine {
     }
     pub fn metrics(&self) -> StoreMetrics {
         self.state.lock().unwrap().repository.metrics()
+    }
+
+    pub fn evict_unjoined_rooms(
+        &self,
+        twitch_cached_scopes: &std::collections::HashSet<String>,
+        pinned_user_cards: &HashMap<
+            ProviderId,
+            (
+                std::collections::HashSet<String>,
+                std::collections::HashSet<String>,
+            ),
+        >,
+    ) -> Vec<String> {
+        self.evict_unjoined_rooms_at(Instant::now(), twitch_cached_scopes, pinned_user_cards)
+    }
+
+    pub fn evict_unjoined_rooms_at(
+        &self,
+        now: Instant,
+        twitch_cached_scopes: &std::collections::HashSet<String>,
+        pinned_user_cards: &HashMap<
+            ProviderId,
+            (
+                std::collections::HashSet<String>,
+                std::collections::HashSet<String>,
+            ),
+        >,
+    ) -> Vec<String> {
+        let mut state = self.state.lock().unwrap();
+        let mut retained: std::collections::HashSet<(ProviderId, String)> =
+            state.repository.retained_rooms().into_iter().collect();
+        for scope in twitch_cached_scopes {
+            retained.insert((ProviderId::TWITCH, scope.clone()));
+        }
+
+        let mut active: std::collections::HashSet<(ProviderId, String)> =
+            std::collections::HashSet::new();
+        let mut active_logins: HashMap<ProviderId, std::collections::HashSet<String>> =
+            HashMap::new();
+
+        for (&provider, rooms) in &state.providers {
+            let logins = active_logins.entry(provider).or_default();
+            for login in rooms
+                .membership
+                .selected
+                .iter()
+                .chain(rooms.membership.foreground.iter())
+            {
+                logins.insert(login.to_ascii_lowercase());
+            }
+        }
+
+        for subscriber in state.subscribers.values() {
+            match &subscriber.scope {
+                FeedScope::Channel(login) => {
+                    if !login.is_empty() {
+                        active_logins
+                            .entry(subscriber.provider)
+                            .or_default()
+                            .insert(login.to_ascii_lowercase());
+                    }
+                }
+                FeedScope::User {
+                    scope:
+                        UserHistoryScope::Channel {
+                            channel_id,
+                            channel_login,
+                        },
+                    ..
+                } => {
+                    if !channel_id.is_empty() {
+                        active.insert((subscriber.provider, channel_id.clone()));
+                    }
+                    if !channel_login.is_empty() {
+                        active_logins
+                            .entry(subscriber.provider)
+                            .or_default()
+                            .insert(channel_login.to_ascii_lowercase());
+                    }
+                }
+                FeedScope::User {
+                    scope: UserHistoryScope::All,
+                    ..
+                }
+                | FeedScope::All => {}
+            }
+        }
+
+        for (&provider, (ids, logins)) in pinned_user_cards {
+            for id in ids {
+                if !id.is_empty() {
+                    active.insert((provider, id.clone()));
+                }
+            }
+            if !logins.is_empty() {
+                let entry = active_logins.entry(provider).or_default();
+                for login in logins {
+                    entry.insert(login.to_ascii_lowercase());
+                }
+            }
+        }
+
+        for (provider, logins) in &active_logins {
+            let directory = state.providers.get(provider).map(|rooms| &rooms.directory);
+            for login in logins {
+                if let Some(info) = directory.and_then(|dir| dir.get(login)) {
+                    active.insert((*provider, info.broadcaster_id.clone()));
+                }
+                if let Some(id) = state.repository.resolve_broadcaster_id(*provider, login) {
+                    active.insert((*provider, id));
+                }
+            }
+        }
+
+        let evicted = state.unjoined_eviction.sweep(now, &retained, &active);
+        let mut evicted_twitch_scopes = Vec::new();
+        for (provider, broadcaster_id) in evicted {
+            state.repository.evict_room(provider, &broadcaster_id);
+            if provider == ProviderId::TWITCH {
+                evicted_twitch_scopes.push(broadcaster_id);
+            }
+        }
+        if !evicted_twitch_scopes.is_empty() {
+            self.eviction_generation.fetch_add(1, Ordering::Relaxed);
+        }
+        evicted_twitch_scopes
+    }
+
+    pub fn eviction_generation(&self) -> u64 {
+        self.eviction_generation.load(Ordering::Relaxed)
     }
 
     #[cfg(feature = "memory-diagnostics")]

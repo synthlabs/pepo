@@ -134,7 +134,13 @@ pub(super) fn reconcile(app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<(
             .clone();
         let mut coordinator = AdmissionCoordinator::default();
         let mut hydrated = HashSet::new();
+        let mut last_eviction_generation = engine.eviction_generation();
         while engine.active() {
+            let current_eviction_generation = engine.eviction_generation();
+            if current_eviction_generation != last_eviction_generation {
+                hydrated.clear();
+                last_eviction_generation = current_eviction_generation;
+            }
             for (login, reason) in manager.take_room_failures() {
                 let mut state = engine.state.lock().unwrap();
                 if state
@@ -171,6 +177,7 @@ pub(super) fn reconcile(app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<(
                     {
                         Ok(()) => {
                             coordinator.cleanup_succeeded(&login);
+                            hydrated.remove(&login);
                             let still_foreground = {
                                 let mut state = engine.state.lock().unwrap();
                                 let rooms = state.rooms_for_mut(TWITCH);
