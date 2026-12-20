@@ -374,22 +374,21 @@ for (const scale of [1, 1.1, 1.25, 1.5, 1.75, 2] as const) {
 			const pausedAnchor = await evaluate<{ key: string; top: number }>(
 				'window.routeFixture.anchor()'
 			);
-			await evaluate('window.routeFixture.setChat({ pause_message_gc_while_paused: false })');
+			const checkPausedAnchor = async (count: number, stage: string) => {
+				const state = await evaluate<RouteMetadata>(`window.routeFixture.waitCount(${count})`);
+				assert(state.paused, `${stage} resumed chat`);
+				const top = await evaluate<number>(
+					'window.routeFixture.anchorTop(' + JSON.stringify(pausedAnchor.key) + ')'
+				);
+				assert(
+					Math.abs(top - pausedAnchor.top) < 0.001,
+					`${stage} moved anchor ${pausedAnchor.key} from ${pausedAnchor.top} to ${top}`
+				);
+			};
 			await evaluate('window.routeFixture.emit(25)');
-			await delay(650);
-			assert.equal(
-				(await evaluate<RouteMetadata>('window.routeFixture.metadata()')).count,
-				500,
-				'Opt-in paused cleanup did not run'
-			);
-			assert(
-				Math.abs(
-					(await evaluate<number>(
-						'window.routeFixture.anchorTop(' + JSON.stringify(pausedAnchor.key) + ')'
-					)) - pausedAnchor.top
-				) < 0.001,
-				'Opt-in paused cleanup moved anchor'
-			);
+			await checkPausedAnchor(525, 'Paused batch after reflow');
+			await evaluate('window.routeFixture.setChat({ pause_message_gc_while_paused: false })');
+			await checkPausedAnchor(500, 'Opt-in paused cleanup');
 
 			const replaced = await evaluate<RouteMetadata & { expectedLast: string }>(
 				'window.routeFixture.replaceOnResume()'

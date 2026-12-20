@@ -24,6 +24,7 @@
 	import { showDividerAfter, type HistoryBoundary } from '#lib/chat/history-boundary.ts';
 	import {
 		getHistoryOriginSpacer,
+		getPrependHistoryOriginSpacer,
 		measurePrefixHistoryOriginSpacer
 	} from '#lib/chat/history-origin.ts';
 	import { MessageHistoryScheduler } from '#lib/chat/message-history.ts';
@@ -169,7 +170,7 @@
 			defer_gc: resumeTrimActive
 		}),
 		append: (messages) => appendMessages(messages),
-		trim: (count) => trimMessageHistory(count)
+		trim: (count, replacesAll) => trimMessageHistory(count, replacesAll)
 	});
 
 	const scrollController = new ChatScrollController({
@@ -481,9 +482,15 @@
 		if (!el) return;
 		const drift =
 			el.getBoundingClientRect().top - chatDIV.getBoundingClientRect().top - anchor.topOffset;
-		if (Math.abs(drift) >= 0.01) {
-			chatDIV.scrollTop = Math.max(0, chatDIV.scrollTop + drift);
-		}
+		if (Math.abs(drift) < 0.01) return;
+
+		// Carry the fractional shift in the spacer so scrollTop moves by whole pixels.
+		const spacer = historySpacerDIV?.getBoundingClientRect().height ?? 0;
+		virtualOriginPhasePx =
+			drift > 0
+				? getPrependHistoryOriginSpacer(spacer, drift, window.devicePixelRatio)
+				: getHistoryOriginSpacer(spacer, [-drift], window.devicePixelRatio);
+		chatDIV.scrollTop = Math.max(0, chatDIV.scrollTop + drift + virtualOriginPhasePx - spacer);
 	}
 
 	function observeAndMeasureMountedRows(): void {
@@ -678,10 +685,12 @@
 		onContentChange?.(msgs.length);
 	};
 
-	const trimMessageHistory = (count: number) => {
+	const trimMessageHistory = (count: number, replacesAll: boolean) => {
 		const shouldRestore = scrollController.beforeContentChange('trim');
 		let adjustedScrollTop: number | undefined;
-		if (virtualize) {
+		if (virtualize && replacesAll) {
+			virtualOriginPhasePx = 0;
+		} else if (virtualize) {
 			const removedHeight = virtualizer.measurePrefixHeight(count);
 			virtualOriginPhasePx = getHistoryOriginSpacer(
 				virtualOriginPhasePx,

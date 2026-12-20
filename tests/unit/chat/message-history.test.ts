@@ -35,7 +35,7 @@ describe('message history scheduling', () => {
 		vi.advanceTimersByTime(249);
 		expect(trim).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
-		expect(trim).toHaveBeenCalledExactlyOnceWith(2);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(2, false);
 		expect(messages).toEqual([3, 4, 5]);
 		expect(vi.getTimerCount()).toBe(0);
 	});
@@ -85,7 +85,7 @@ describe('message history scheduling', () => {
 		state.paused = false;
 		scheduler.resume();
 		expect(append).toHaveBeenCalledExactlyOnceWith([4, 5]);
-		expect(trim).toHaveBeenCalledExactlyOnceWith(2);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(2, false);
 		expect(messages).toEqual([3, 4, 5]);
 		vi.advanceTimersByTime(1000);
 		expect(append).toHaveBeenCalledTimes(1);
@@ -102,7 +102,7 @@ describe('message history scheduling', () => {
 		expect(messages).toEqual([1, 2, 3, 4, 5]);
 		expect(trim).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
-		expect(trim).toHaveBeenCalledExactlyOnceWith(2);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(2, false);
 		expect(messages).toEqual([3, 4, 5]);
 	});
 
@@ -116,7 +116,7 @@ describe('message history scheduling', () => {
 		state.interacting = false;
 		scheduler.update();
 		vi.advanceTimersByTime(250);
-		expect(trim).toHaveBeenCalledExactlyOnceWith(1);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(1, false);
 		expect(messages).toEqual([2, 3, 4]);
 	});
 
@@ -150,7 +150,7 @@ describe('message history scheduling', () => {
 		expect(trim).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
 		expect(messages).toEqual([3, 4]);
-		expect(trim).toHaveBeenCalledExactlyOnceWith(2);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(2, false);
 	});
 
 	it('honors independently configured append and GC intervals', () => {
@@ -260,7 +260,10 @@ describe('message history scheduling', () => {
 		expect(messages).toEqual([3, 4, 5, 6, 7]);
 		expect(scheduler.collectGarbageStep(2)).toBe(false);
 		expect(messages).toEqual([5, 6, 7]);
-		expect(trim.mock.calls).toEqual([[2], [2]]);
+		expect(trim.mock.calls).toEqual([
+			[2, false],
+			[2, false]
+		]);
 	});
 
 	it('still trims immediately on deferred resume when pending messages replace the entire limit', () => {
@@ -285,7 +288,7 @@ describe('message history scheduling', () => {
 		state.paused = false;
 		scheduler.resume({ deferGc: true });
 		expect(append).toHaveBeenCalledExactlyOnceWith([4, 5]);
-		expect(trim).toHaveBeenCalledExactlyOnceWith(3);
+		expect(trim).toHaveBeenCalledExactlyOnceWith(3, true);
 		expect(messages).toEqual([4, 5]);
 	});
 });

@@ -17,7 +17,7 @@ export type MessageHistoryState = Pick<
 interface MessageHistoryCallbacks<T> {
 	getState: () => MessageHistoryState;
 	append: (messages: T[]) => void;
-	trim: (count: number) => void;
+	trim: (count: number, replacesAll: boolean) => void;
 }
 
 export class MessageHistoryScheduler<T> {
@@ -68,7 +68,7 @@ export class MessageHistoryScheduler<T> {
 		const replacesAll = this.pending.length >= state.message_limit;
 		this.flushMessages();
 		if (!options?.deferGc || replacesAll) {
-			this.collectGarbage();
+			this.collectGarbage(replacesAll);
 		}
 	}
 
@@ -79,7 +79,7 @@ export class MessageHistoryScheduler<T> {
 		if (!this.canCollect(state)) return false;
 		const excess = state.message_count - state.message_limit;
 		const count = maxCount !== undefined && maxCount > 0 ? Math.min(excess, maxCount) : excess;
-		this.callbacks.trim(count);
+		this.callbacks.trim(count, false);
 		return this.canCollect(this.callbacks.getState());
 	}
 
@@ -122,11 +122,13 @@ export class MessageHistoryScheduler<T> {
 		}
 	}
 
-	private collectGarbage(): void {
+	private collectGarbage(replacesAll = false): void {
 		this.cancelGcTimer();
 		if (this.disposed) return;
 		const state = this.callbacks.getState();
-		if (this.canCollect(state)) this.callbacks.trim(state.message_count - state.message_limit);
+		if (this.canCollect(state)) {
+			this.callbacks.trim(state.message_count - state.message_limit, replacesAll);
+		}
 	}
 
 	private cancelMessageTimer(): void {

@@ -23,9 +23,10 @@ test('pill dock supports top and bottom wrap polarity, hybrid overflow compactio
 		window.pillDockHarness.setTopItems(${JSON.stringify(wrapSpecs)});
 		window.pillDockHarness.setBottomItems(${JSON.stringify(wrapSpecs)});
 	`);
-	await waitFor(
-		`document.querySelectorAll('[data-chat-top-dock] [data-chat-dock-item]').length === 2`
-	);
+	await waitFor(`(() => {
+		const items = document.querySelectorAll('[data-chat-dock-item]');
+		return items.length === 4 && [...items].every(item => item.offsetHeight > 0);
+	})()`);
 	await waitForAnimations('[data-chat-dock], [data-chat-dock] *');
 
 	const wrapGeometry = await evaluate<{

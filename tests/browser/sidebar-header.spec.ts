@@ -691,20 +691,43 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 	await app.waitForAnimations('[data-sidebar-active-indicator]');
 	assertAligned(await measureAlignment('/app/chat/twitch/beta'), 'after switch back to beta');
 
-	// Leaving to Home fades/scales out in place without sliding; returning snaps in place and fades in.
+	const assertFade = async (path: string, state: 'hidden' | 'visible') => {
+		// A Playwright round trip can outlast the entire 150ms fade.
+		const recording = await page.evaluateHandle(() => {
+			const indicator = document.querySelector<HTMLElement>('[data-sidebar-active-indicator]');
+			const bar = indicator?.querySelector('[data-sidebar-active-indicator-bar]');
+			if (!indicator || !bar) throw new Error('Missing sidebar indicator or bar');
+			const slides: string[] = [];
+			const fades: string[] = [];
+			const record = (event: TransitionEvent) => {
+				if (event.target === indicator) slides.push(event.propertyName);
+				if (event.target === bar) fades.push(event.propertyName);
+			};
+			indicator.addEventListener('transitionrun', record);
+			return () => {
+				indicator.removeEventListener('transitionrun', record);
+				return { slides, fades, opacity: getComputedStyle(bar).opacity };
+			};
+		});
+		try {
+			await evaluate(`sidebarNative.setPath(${JSON.stringify(path)})`);
+			await waitFor(
+				`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === '${state}'`
+			);
+			await app.waitForAnimations(
+				'[data-sidebar-active-indicator], [data-sidebar-active-indicator-bar]'
+			);
+			const { slides, fades, opacity } = await recording.evaluate((stop) => stop());
+			assert.deepEqual(slides, [], `indicator does not slide when becoming ${state}`);
+			assert(fades.includes('opacity'), `indicator fades when becoming ${state}`);
+			assert.equal(opacity, state === 'hidden' ? '0' : '1');
+		} finally {
+			await recording.dispose();
+		}
+	};
+
 	const betaTop = (await measureAlignment('/app/chat/twitch/beta')).indicatorTop;
-	await evaluate(`sidebarNative.setPath('/app')`);
-	await waitFor(
-		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'hidden'`
-	);
-	assert.deepEqual(
-		await activeTransitions('[data-sidebar-active-indicator]'),
-		[],
-		'hiding indicator does not slide'
-	);
-	const barFadeOut = await activeTransitions('[data-sidebar-active-indicator-bar]');
-	assert(barFadeOut.includes('opacity'), 'hiding indicator fades opacity');
-	await app.waitForAnimations('[data-sidebar-active-indicator-bar]');
+	await assertFade('/app', 'hidden');
 	assert(
 		Math.abs(
 			(await evaluate<number>(
@@ -714,18 +737,7 @@ test('sidebar active indicator slides between channels, tracks collapse and mobi
 		'indicator stays in place while fading out'
 	);
 
-	await evaluate(`sidebarNative.setPath('/app/chat/twitch/alpha')`);
-	await waitFor(
-		`document.querySelector('[data-sidebar-active-indicator]')?.getAttribute('data-state') === 'visible'`
-	);
-	assert.deepEqual(
-		await activeTransitions('[data-sidebar-active-indicator]'),
-		[],
-		'appearing from hidden snaps position without sliding'
-	);
-	const barFadeIn = await activeTransitions('[data-sidebar-active-indicator-bar]');
-	assert(barFadeIn.includes('opacity'), 'appearing indicator fades opacity in');
-	await app.waitForAnimations('[data-sidebar-active-indicator-bar]');
+	await assertFade('/app/chat/twitch/alpha', 'visible');
 	assertAligned(await measureAlignment('/app/chat/twitch/alpha'), 'after reappearing on alpha');
 
 	// Reordering channels while staying on alpha snaps without sliding.
