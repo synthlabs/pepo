@@ -118,7 +118,7 @@ default-run = "pepo"
 description = "A Tauri App"
 edition = "2021"
 name = "pepo"
-version = "0.2.40"
+version = "0.2.41"
 
 [target]
 [target."cfg(target_os = \"macos\")"]
