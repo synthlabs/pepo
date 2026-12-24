@@ -432,6 +432,29 @@ impl<'a> SendAttempt<'a> {
         )
     }
 
+    #[allow(dead_code, reason = "available to local chat provider adapters")]
+    pub fn finish_local(
+        &self,
+        sender_id: &str,
+        provider: &str,
+        result: Result<(), ChatSendError>,
+    ) -> Result<(), ChatSendError> {
+        let outcome = serde_json::json!({
+            "stage": "local",
+            "provider": provider,
+            "is_sent": result.is_ok(),
+        });
+        match result {
+            Ok(()) => {
+                let mut record = self.record(Some(sender_id), None, None);
+                record["outcome"] = outcome;
+                info!("chat.send.native_result {record}");
+                Ok(())
+            }
+            Err(error) => Err(self.failure(Some(sender_id), error, outcome, None, None)),
+        }
+    }
+
     fn response(
         &self,
         sender_id: &str,

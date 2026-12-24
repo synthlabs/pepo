@@ -177,7 +177,7 @@ async fn start_twitch_session(
                 key: "twitch:profile".into(),
                 provider: "twitch".into(),
                 feature: "Profile picture".into(),
-                cached: account.has_profile_image,
+                cached: account.has_profile_image(),
                 priority: network::metadata_priority(&chat_engine, None),
                 run: Arc::new(move || {
                     let app = app.clone();

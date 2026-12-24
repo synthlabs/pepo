@@ -118,7 +118,7 @@ impl BadgeManager {
     }
 
     #[cfg(test)]
-    fn with_persistence_for_test(persistence: SharedBadgeMetadataStore) -> BadgeManager {
+    pub(crate) fn with_persistence_for_test(persistence: SharedBadgeMetadataStore) -> BadgeManager {
         BadgeManager {
             token_manager: None,
             persistence,

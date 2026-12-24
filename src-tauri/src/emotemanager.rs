@@ -73,7 +73,7 @@ impl EmoteManager {
     }
 
     #[cfg(test)]
-    fn with_persistence_for_test(persistence: SharedEmoteMetadataStore) -> EmoteManager {
+    pub(crate) fn with_persistence_for_test(persistence: SharedEmoteMetadataStore) -> EmoteManager {
         EmoteManager {
             providers: Arc::new(Mutex::new(Vec::new())),
             client: twitch_api::HelixClient::with_client(reqwest::Client::new()),

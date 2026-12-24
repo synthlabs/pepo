@@ -8,12 +8,21 @@ use std::sync::Arc;
 use tauri::{async_runtime::JoinHandle, AppHandle};
 use tauri_plugin_store::StoreExt;
 
+#[cfg(debug_assertions)]
+pub(crate) mod dev;
 pub(crate) mod twitch;
 
+#[derive(Clone)]
 pub(crate) struct ProviderAccount {
     pub id: String,
     pub login: String,
-    pub has_profile_image: bool,
+    pub profile_image_url: String,
+}
+
+impl ProviderAccount {
+    pub fn has_profile_image(&self) -> bool {
+        !self.profile_image_url.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -45,6 +54,10 @@ impl Drop for ProviderTasks {
 
 pub(crate) trait ChatProvider: Send + Sync {
     fn id(&self) -> ProviderId;
+
+    fn auto_activate_with_default(&self) -> bool {
+        false
+    }
 
     fn persist_directory(&self, _snapshot: &ProviderChannelCache) -> Option<ProviderChannelCache> {
         None
@@ -132,8 +145,18 @@ impl ProviderRegistry {
         }
     }
 
-    pub fn default_id(&self) -> ProviderId {
-        self.default
+    pub fn auto_activate_ids(&self) -> Vec<ProviderId> {
+        let mut additional: Vec<ProviderId> = self
+            .providers
+            .iter()
+            .filter(|(&id, provider)| id != self.default && provider.auto_activate_with_default())
+            .map(|(&id, _)| id)
+            .collect();
+        additional.sort_by_key(|id| id.as_str());
+        let mut ids = Vec::with_capacity(1 + additional.len());
+        ids.push(self.default);
+        ids.extend(additional);
+        ids
     }
 
     pub fn get(&self, name: &str) -> Result<Arc<dyn ChatProvider>, String> {
@@ -306,5 +329,83 @@ mod tests {
         assert_eq!(snapshot.last_refreshed_at, Some(10));
         assert!(!snapshot.channels["room"].is_joined);
         assert!(live.providers["fixture"].channels["room"].is_joined);
+    }
+
+    struct CompanionFixtureProvider(&'static str);
+
+    impl ChatProvider for CompanionFixtureProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId::new(self.0)
+        }
+
+        fn auto_activate_with_default(&self) -> bool {
+            true
+        }
+
+        fn resolve_channel<'a>(
+            &self,
+            _: &'a AppHandle,
+            _: &'a Arc<ChatEngine>,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<ChatRoomInfo, String>> {
+            unreachable!("companion fixture performs no network lookup")
+        }
+
+        fn send_chat_message<'a>(
+            &self,
+            _: &'a AppHandle,
+            _: &'a ChatEngine,
+            _: &'a str,
+            _: &'a str,
+            _: Option<ChatSendDiagnostics>,
+        ) -> BoxFuture<'a, Result<(), ChatSendError>> {
+            unreachable!("companion fixture performs no send")
+        }
+
+        fn fetch_user_profile<'a>(
+            &self,
+            _: &'a AppHandle,
+            _: Option<&'a str>,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Option<UserProfile>, String>> {
+            unreachable!("companion fixture performs no profile lookup")
+        }
+
+        fn valid_user_login(&self, login: &str) -> bool {
+            !login.is_empty()
+        }
+
+        fn start_session<'a>(
+            &self,
+            _: &'a AppHandle,
+            _: &'a Arc<ChatEngine>,
+            _: &'a ProviderAccount,
+        ) -> BoxFuture<'a, Result<ProviderTasks, String>> {
+            unreachable!("companion fixture starts no transport")
+        }
+
+        fn reconcile_rooms(&self, _: AppHandle, _: Arc<ChatEngine>) -> JoinHandle<()> {
+            unreachable!("companion fixture starts no reconciliation")
+        }
+    }
+
+    #[test]
+    fn auto_activate_ids_places_default_first_followed_by_sorted_companions() {
+        let registry = ProviderRegistry::new(
+            Arc::new(twitch::TwitchChatProvider),
+            [
+                Arc::new(FixtureProvider) as Arc<dyn ChatProvider>,
+                Arc::new(CompanionFixtureProvider("zeta")) as Arc<dyn ChatProvider>,
+                Arc::new(CompanionFixtureProvider("alpha")) as Arc<dyn ChatProvider>,
+            ],
+        );
+        assert_eq!(
+            registry.auto_activate_ids(),
+            vec![
+                ProviderId::TWITCH,
+                ProviderId::new("alpha"),
+                ProviderId::new("zeta"),
+            ]
+        );
     }
 }

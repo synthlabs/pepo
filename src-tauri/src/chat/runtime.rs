@@ -122,20 +122,17 @@ impl ChatRuntime {
         settings: crate::types::AppSettings,
         user: &crate::types::UserToken,
     ) -> Result<Arc<ChatEngine>, String> {
-        self.activate(
-            app,
-            settings,
-            &user.user_id,
-            [(
-                self.registry.default_id(),
-                ProviderAccount {
-                    id: user.user_id.clone(),
-                    login: user.login.clone(),
-                    has_profile_image: !user.profile_image_url.is_empty(),
-                },
-            )],
-        )
-        .await
+        let account = ProviderAccount {
+            id: user.user_id.clone(),
+            login: user.login.clone(),
+            profile_image_url: user.profile_image_url.clone(),
+        };
+        let providers = self
+            .registry
+            .auto_activate_ids()
+            .into_iter()
+            .map(|id| (id, account.clone()));
+        self.activate(app, settings, &user.user_id, providers).await
     }
 
     pub(crate) async fn activate(

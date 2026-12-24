@@ -966,7 +966,18 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
                 state_syncer.update("auth_state", sanitized_auth, true);
             }
             state_syncer.set("channel_cache", ChannelCache::default());
-            app.manage(ChatRuntime::default());
+            #[cfg(debug_assertions)]
+            let additional_providers: Vec<Arc<dyn chat::provider::ChatProvider>> =
+                chat::provider::dev::DevChatProvider::from_env()
+                    .into_iter()
+                    .map(|provider| Arc::new(provider) as Arc<dyn chat::provider::ChatProvider>)
+                    .collect();
+            #[cfg(not(debug_assertions))]
+            let additional_providers: Vec<Arc<dyn chat::provider::ChatProvider>> = Vec::new();
+            app.manage(ChatRuntime::new(chat::provider::ProviderRegistry::new(
+                Arc::new(chat::provider::twitch::TwitchChatProvider),
+                additional_providers,
+            )));
             state_syncer.register_map(
                 chat::users::USER_DIRECTORY_KEY,
                 Arc::new(chat::runtime::AppUserDirectorySource::new(
@@ -1134,6 +1145,21 @@ mod tests {
         assert!(!generated.contains("Broadcaster"));
         assert!(!generated.contains("ChannelInfo"));
         assert!(!generated.contains("InternalState"));
+    }
+
+    #[cfg(all(debug_assertions, internal_enabled))]
+    #[test]
+    fn internal_specta_bindings_export_build_info_command() {
+        let path = std::env::temp_dir().join(format!(
+            "pepo-internal-specta-bindings-{}.ts",
+            std::process::id()
+        ));
+        export_bindings(&internal::specta_builder(), &path);
+        let generated = std::fs::read_to_string(&path).expect("generated internal bindings");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(generated.contains("\"plugin:internal|internal_build_info\""));
+        assert!(generated.contains("InternalBuildInfo"));
     }
 
     #[test]
