@@ -876,20 +876,25 @@ impl EventSubManager {
                                     retry_attempt = 0;
                                 }
                                 Err(err) => {
-                                    let err_msg = format!("{:?}", err);
-                                    crate::logging::warn_repeated(
-                                        "eventsub:handoff",
-                                        format!("eventsub reconnect handoff failed: {err_msg}"),
-                                    );
                                     match self.action_for_report(&err) {
                                         SocketAction::AuthFailed(failure) => {
                                             let _ =
                                                 std_tx.send(EventSubMessage::AuthFailed(failure));
                                             return;
                                         }
-                                        SocketAction::Stop => return,
+                                        SocketAction::Stop => {
+                                            debug!(
+                                                "eventsub reconnect handoff stopped cleanly during shutdown"
+                                            );
+                                            return;
+                                        }
                                         _ => {}
                                     }
+                                    let err_msg = format!("{:?}", err);
+                                    crate::logging::warn_repeated(
+                                        "eventsub:handoff",
+                                        format!("eventsub reconnect handoff failed: {err_msg}"),
+                                    );
                                     self.clear_active_session();
                                     break;
                                 }
@@ -933,25 +938,11 @@ impl EventSubManager {
         match read {
             SocketRead::Message(msg) => {
                 trace!("message received: {:?}", msg);
-                match self
+                let result = self
                     .clone()
                     .process_message(msg, ts, client, token_manager, mode, eventsub_settings)
-                    .await
-                {
-                    Ok(action) => action,
-                    Err(e) => {
-                        let err_msg = format!("{:?}", e);
-                        if transient_transport_error(&e) {
-                            crate::logging::warn_repeated(
-                                "eventsub:transport",
-                                format!("process_message will reconnect: {err_msg}"),
-                            );
-                        } else {
-                            error!("process_message - {}", err_msg);
-                        }
-                        self.action_for_report(&e)
-                    }
-                }
+                    .await;
+                self.handle_process_message_result(result)
             }
             SocketRead::Closed => {
                 crate::logging::warn_repeated(
@@ -1006,7 +997,32 @@ impl EventSubManager {
         }
     }
 
+    fn handle_process_message_result(&self, result: Result<SocketAction, Report>) -> SocketAction {
+        match result {
+            Ok(action) => action,
+            Err(e) => {
+                if is_channel_closed_error(&e) {
+                    debug!("eventsub event channel closed; stopping websocket loop");
+                    return SocketAction::Stop;
+                }
+                let err_msg = format!("{:?}", e);
+                if transient_transport_error(&e) {
+                    crate::logging::warn_repeated(
+                        "eventsub:transport",
+                        format!("process_message will reconnect: {err_msg}"),
+                    );
+                } else {
+                    error!("process_message - {}", err_msg);
+                }
+                self.action_for_report(&e)
+            }
+        }
+    }
+
     fn action_for_report(&self, error: &Report) -> SocketAction {
+        if is_channel_closed_error(error) {
+            return SocketAction::Stop;
+        }
         match error.downcast_ref::<RecoveryError>() {
             Some(RecoveryError::ReauthenticationRequired(failure)) => {
                 SocketAction::AuthFailed(failure.clone())
@@ -1085,7 +1101,7 @@ impl EventSubManager {
     ) -> Result<(), Report> {
         match read {
             SocketRead::Message(msg) => {
-                match self
+                let result = self
                     .process_message(
                         msg,
                         ts,
@@ -1094,33 +1110,8 @@ impl EventSubManager {
                         ConnectionMode::ReconnectHandoff,
                         eventsub_settings,
                     )
-                    .await
-                {
-                    Ok(SocketAction::Continue | SocketAction::Connected) => Ok(()),
-                    Ok(SocketAction::Reconnect(url)) => {
-                        warn!("ignoring nested EventSub reconnect while handoff is active: {url}");
-                        Ok(())
-                    }
-                    Ok(SocketAction::FreshReconnect) => {
-                        warn!("old EventSub socket asked for a fresh reconnect during handoff");
-                        Ok(())
-                    }
-                    Ok(SocketAction::AuthFailed(failure)) => {
-                        Err(eyre!(RecoveryError::ReauthenticationRequired(failure)))
-                    }
-                    Ok(SocketAction::Stop) => Err(eyre!(RecoveryError::SessionChanged)),
-                    Err(err) => {
-                        if err.downcast_ref::<RecoveryError>().is_some() {
-                            return Err(err);
-                        }
-                        let err_msg = format!("{:?}", err);
-                        if classify_error_text(&err_msg) == EventSubFailure::AuthFailed {
-                            return Err(err);
-                        }
-                        warn!("old EventSub socket ended during reconnect handoff: {err_msg}");
-                        Ok(())
-                    }
-                }
+                    .await;
+                Self::handle_old_socket_message_result(result)
             }
             SocketRead::Closed => {
                 warn!("old EventSub socket closed during reconnect handoff");
@@ -1135,6 +1126,41 @@ impl EventSubManager {
                     "old EventSub socket errored during reconnect handoff: {:?}",
                     err
                 );
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_old_socket_message_result(
+        result: Result<SocketAction, Report>,
+    ) -> Result<(), Report> {
+        match result {
+            Ok(SocketAction::Continue | SocketAction::Connected) => Ok(()),
+            Ok(SocketAction::Reconnect(url)) => {
+                warn!("ignoring nested EventSub reconnect while handoff is active: {url}");
+                Ok(())
+            }
+            Ok(SocketAction::FreshReconnect) => {
+                warn!("old EventSub socket asked for a fresh reconnect during handoff");
+                Ok(())
+            }
+            Ok(SocketAction::AuthFailed(failure)) => {
+                Err(eyre!(RecoveryError::ReauthenticationRequired(failure)))
+            }
+            Ok(SocketAction::Stop) => Err(eyre!(RecoveryError::SessionChanged)),
+            Err(err) => {
+                if is_channel_closed_error(&err) {
+                    debug!("eventsub event channel closed during reconnect handoff; stopping");
+                    return Err(eyre!(RecoveryError::SessionChanged));
+                }
+                if err.downcast_ref::<RecoveryError>().is_some() {
+                    return Err(err);
+                }
+                let err_msg = format!("{:?}", err);
+                if classify_error_text(&err_msg) == EventSubFailure::AuthFailed {
+                    return Err(err);
+                }
+                warn!("old EventSub socket ended during reconnect handoff: {err_msg}");
                 Ok(())
             }
         }
@@ -2070,6 +2096,138 @@ mod subscription_tests {
             Some(&RecoveryError::SessionChanged)
         );
     }
+
+    fn sample_chat_frame() -> String {
+        serde_json::json!({
+            "metadata": {
+                "message_id": "msg-shutdown-1",
+                "message_type": "notification",
+                "message_timestamp": "2026-12-23T16:48:58Z",
+                "subscription_type": "channel.chat.message",
+                "subscription_version": "1"
+            },
+            "payload": {
+                "subscription": {
+                    "id": "sub-1",
+                    "status": "enabled",
+                    "type": "channel.chat.message",
+                    "version": "1",
+                    "condition": {
+                        "broadcaster_user_id": "120036289",
+                        "user_id": "526354995"
+                    },
+                    "transport": {
+                        "method": "websocket",
+                        "session_id": "session-1"
+                    },
+                    "created_at": "2026-12-23T16:06:19Z",
+                    "cost": 0
+                },
+                "event": {
+                    "broadcaster_user_id": "120036289",
+                    "broadcaster_user_login": "denims",
+                    "broadcaster_user_name": "denims",
+                    "chatter_user_id": "526354995",
+                    "chatter_user_login": "yepkawk",
+                    "chatter_user_name": "yepkawk",
+                    "message_id": "msg-shutdown-1",
+                    "message": {
+                        "text": "hello",
+                        "fragments": [{
+                            "type": "text",
+                            "text": "hello",
+                            "cheermote": null,
+                            "emote": null,
+                            "mention": null
+                        }]
+                    },
+                    "color": "#ffffff",
+                    "badges": [],
+                    "message_type": "text",
+                    "cheer": null,
+                    "reply": null,
+                    "channel_points_custom_reward_id": null,
+                    "source_broadcaster_user_id": null,
+                    "source_broadcaster_user_login": null,
+                    "source_broadcaster_user_name": null,
+                    "source_message_id": null,
+                    "source_badges": null
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn action_for_report_stops_on_closed_event_channel() {
+        let manager = EventSubManager::new();
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<EventSubMessage>(1);
+        drop(receiver);
+        let frame = sample_chat_frame();
+        let error = process_frame(&frame, &sender, EventSubSettings::default()).unwrap_err();
+        assert!(is_channel_closed_error(&error));
+        assert_eq!(manager.action_for_report(&error), SocketAction::Stop);
+    }
+
+    #[test]
+    fn closed_event_channel_stops_socket_without_logging_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing_subscriber::layer::{Context, SubscriberExt};
+        use tracing_subscriber::Layer;
+
+        #[derive(Clone, Default)]
+        struct ErrorCounter(Arc<AtomicUsize>);
+
+        impl<S: tracing::Subscriber> Layer<S> for ErrorCounter {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().level() == &tracing::Level::ERROR {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let counter = ErrorCounter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(counter.clone())
+            .with(tracing_subscriber::filter::LevelFilter::DEBUG);
+        tracing::subscriber::with_default(subscriber, || {
+            let manager = EventSubManager::new();
+            let (sender, receiver) = std::sync::mpsc::sync_channel::<EventSubMessage>(1);
+            drop(receiver);
+            let frame = sample_chat_frame();
+            let result = process_frame(&frame, &sender, EventSubSettings::default())
+                .map(|_| SocketAction::Continue);
+            assert_eq!(
+                manager.handle_process_message_result(result),
+                SocketAction::Stop
+            );
+            assert_eq!(
+                counter.0.load(Ordering::SeqCst),
+                0,
+                "closed channel during shutdown must not log ERROR"
+            );
+        });
+    }
+
+    #[test]
+    fn closed_event_channel_during_handoff_stops_old_socket() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<EventSubMessage>(1);
+        drop(receiver);
+        let frame = sample_chat_frame();
+        let result = process_frame(&frame, &sender, EventSubSettings::default())
+            .map(|_| SocketAction::Continue);
+        let error = EventSubManager::handle_old_socket_message_result(result).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<RecoveryError>(),
+            Some(&RecoveryError::SessionChanged)
+        );
+    }
+}
+
+fn is_channel_closed_error(error: &Report) -> bool {
+    error
+        .downcast_ref::<std::sync::mpsc::SendError<EventSubMessage>>()
+        .is_some()
 }
 
 fn transient_transport_error(error: &Report) -> bool {

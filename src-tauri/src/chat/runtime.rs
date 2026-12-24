@@ -242,7 +242,7 @@ impl ChatRuntime {
                         .insert(provider.id(), (provider, Some(tasks)));
                 }
                 Err(error) => {
-                    let stopped = Self::take_session(app, &mut session);
+                    let stopped = session.take();
                     drop(session);
                     Self::finish_stop(app, stopped);
                     return Err(error);
@@ -260,7 +260,7 @@ impl ChatRuntime {
         {
             desktop.clear_pending_channel();
         }
-        let stopped = Self::take_session(app, &mut self.session.lock().unwrap());
+        let stopped = self.take_current_session();
         if stopped.is_none() {
             let syncer = app.state::<StateSyncer>();
             syncer.reset_map(USER_DIRECTORY_KEY);
@@ -294,40 +294,56 @@ impl ChatRuntime {
     }
 
     pub(crate) fn stop_if_current(&self, app: &AppHandle, expected: &ChatEngine) -> bool {
-        let stopped = {
-            let mut session = self.session.lock().unwrap();
-            if !session
-                .as_ref()
-                .is_some_and(|session| std::ptr::eq(session.engine.as_ref(), expected))
-            {
-                return false;
-            }
-            Self::take_session(app, &mut session)
+        let Some(stopped) = self.take_session_if_current(expected) else {
+            return false;
         };
-        Self::finish_stop(app, stopped);
+        Self::finish_stop(app, Some(stopped));
         true
     }
 
-    fn take_session(app: &AppHandle, session: &mut Option<ChatSession>) -> Option<ChatSession> {
-        let session = session.take()?;
-        session.engine.shutdown();
-        if let Some(desktop) = app.try_state::<crate::desktop_notifications::DesktopNotifications>()
+    fn take_current_session(&self) -> Option<ChatSession> {
+        self.session.lock().unwrap().take()
+    }
+
+    fn take_session_if_current(&self, expected: &ChatEngine) -> Option<ChatSession> {
+        let mut session = self.session.lock().unwrap();
+        if !session
+            .as_ref()
+            .is_some_and(|session| std::ptr::eq(session.engine.as_ref(), expected))
         {
-            desktop.clear_pending_channel();
+            return None;
         }
-        app.state::<StateSyncer>()
-            .update("channel_cache", ChannelCache::default(), true);
-        Some(session)
+        session.take()
+    }
+
+    fn shutdown_session(session: ChatSession, mut on_provider_stop: impl FnMut(&dyn ChatProvider)) {
+        let ChatSession {
+            engine,
+            providers,
+            _workers,
+            ..
+        } = session;
+        // Abort background workers and provider tasks before shutting down the engine
+        // so producers stop before consumers drop channels.
+        drop(_workers);
+        for (_, (provider, tasks)) in providers {
+            drop(tasks);
+            on_provider_stop(provider.as_ref());
+        }
+        engine.shutdown();
     }
 
     fn finish_stop(app: &AppHandle, session: Option<ChatSession>) {
         let Some(session) = session else {
             return;
         };
-        for (_, (provider, tasks)) in session.providers {
-            drop(tasks);
-            provider.stop_session(app);
+        Self::shutdown_session(session, |provider| provider.stop_session(app));
+        if let Some(desktop) = app.try_state::<crate::desktop_notifications::DesktopNotifications>()
+        {
+            desktop.clear_pending_channel();
         }
+        app.state::<StateSyncer>()
+            .update("channel_cache", ChannelCache::default(), true);
         if let Some(cards) = app.try_state::<crate::usercard::UserCardRuntime>() {
             cards.close_all(app);
         }
@@ -834,5 +850,219 @@ async fn run_user_directory_sync(engine: Arc<ChatEngine>) {
             break;
         }
         engine.flush_users();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{ChannelMessage, ChatSettings};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tauri::ipc::{Channel, InvokeResponseBody};
+    use tauri_svelte_synced_store::{MapDeliveryMode, MapMessage, StateSyncerConfig};
+
+    struct TestUserDirectorySource {
+        runtime: Arc<ChatRuntime>,
+        lookups: Arc<AtomicUsize>,
+    }
+
+    impl MapSource for TestUserDirectorySource {
+        type Value = SyncedUserState;
+
+        fn get(&self, key: &str) -> Option<Self::Value> {
+            self.get_many(&[key]).remove(key)
+        }
+
+        fn get_many(&self, keys: &[&str]) -> HashMap<String, Self::Value> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            let Ok(engine) = self.runtime.current() else {
+                return HashMap::new();
+            };
+            engine.synced_users_many(keys)
+        }
+
+        fn resolve_aliases(&self, aliases: &[&str]) -> HashMap<String, String> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            let Ok(engine) = self.runtime.current() else {
+                return HashMap::new();
+            };
+            engine.resolve_user_aliases(aliases)
+        }
+    }
+
+    fn sample_message() -> ChannelMessage {
+        serde_json::from_value(serde_json::json!({
+            "ts": "2026-12-23T16:48:53Z",
+            "broadcaster_user_id": "120036289",
+            "broadcaster_user_name": "denims",
+            "broadcaster_user_login": "denims",
+            "chatter_user_id": "526354995",
+            "chatter_user_name": "yepkawk",
+            "chatter_user_login": "yepkawk",
+            "message_id": "msg-1",
+            "text": "hello",
+            "fragments": [{"Text": {"index": 0, "text": "hello"}}],
+            "message_type": "text",
+            "badges": [],
+            "color": "#ffffff",
+            "translation": null,
+            "index": 1,
+            "channel_sequence": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn stop_with_watched_user_directory_reset_does_not_deadlock() {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .plugin(tauri_svelte_synced_store::plugin(
+                StateSyncerConfig::default(),
+            ))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("build mock tauri app");
+        let syncer = app
+            .state::<StateSyncer<tauri::test::MockRuntime>>()
+            .inner()
+            .clone();
+
+        let runtime = Arc::new(ChatRuntime::default());
+        let lookups = Arc::new(AtomicUsize::new(0));
+        syncer.register_map(
+            USER_DIRECTORY_KEY,
+            Arc::new(TestUserDirectorySource {
+                runtime: runtime.clone(),
+                lookups: lookups.clone(),
+            }),
+        );
+
+        let publisher_syncer = syncer.clone();
+        let engine = ChatEngine::with_publishers_and_visibility(
+            ChatSettings::default(),
+            Some(Arc::new(move |event| match event {
+                UserDirectoryPublishEvent::Delta(changes) => {
+                    publisher_syncer.notify_map(USER_DIRECTORY_KEY, changes)
+                }
+                UserDirectoryPublishEvent::Reset => publisher_syncer.reset_map(USER_DIRECTORY_KEY),
+            })),
+            None,
+            None,
+        );
+        engine.insert(sample_message());
+        *runtime.session.lock().unwrap() = Some(ChatSession {
+            engine: engine.clone(),
+            account: "526354995".into(),
+            directory: ChannelCache::default(),
+            providers: HashMap::new(),
+            _workers: ProviderTasks::default(),
+        });
+
+        let received = Arc::new(Mutex::new(Vec::<MapMessage>::new()));
+        let sink = received.clone();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(raw) = body {
+                let msg: MapMessage = serde_json::from_str(&raw).expect("valid MapMessage");
+                sink.lock().unwrap().push(msg);
+            }
+            Ok(())
+        });
+        let sub_id = syncer
+            .subscribe_map_with_labels(
+                USER_DIRECTORY_KEY,
+                "main",
+                "main",
+                channel,
+                MapDeliveryMode::OnDemand,
+            )
+            .expect("subscribe map");
+        syncer
+            .watch_map_keys(
+                USER_DIRECTORY_KEY,
+                "main",
+                &sub_id,
+                vec!["twitch:526354995".into()],
+                vec!["twitch:yepkawk".into()],
+            )
+            .expect("watch map keys");
+
+        let lookups_before_stop = lookups.load(Ordering::SeqCst);
+        assert!(lookups_before_stop > 0);
+
+        let runtime_for_thread = runtime.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stopped = runtime_for_thread.take_current_session();
+            assert!(stopped.is_some());
+            ChatRuntime::shutdown_session(stopped.unwrap(), |_| {});
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("session shutdown must not deadlock while resetting watched user_directory");
+        assert!(runtime.current().is_err());
+        assert!(!engine.active());
+        assert!(
+            lookups.load(Ordering::SeqCst) > lookups_before_stop,
+            "reset_map should have re-queried MapSource during shutdown"
+        );
+
+        let messages = received.lock().unwrap();
+        let reset = messages
+            .iter()
+            .rev()
+            .find_map(|msg| match msg {
+                MapMessage::Reset {
+                    upserts, aliases, ..
+                } => Some((upserts, aliases)),
+                _ => None,
+            })
+            .expect("expected Reset frame after shutdown");
+        assert!(reset.0.is_empty());
+        assert!(reset.1.is_empty());
+    }
+
+    #[test]
+    fn stop_if_current_drops_provider_tasks_before_engine_shutdown() {
+        let runtime = ChatRuntime::default();
+        let engine = ChatEngine::new(ChatSettings::default());
+        let other_engine = ChatEngine::new(ChatSettings::default());
+
+        let provider = runtime.registry.get("twitch").expect("default provider");
+        let active_when_tasks_dropped = Arc::new(AtomicBool::new(false));
+        let active_flag = active_when_tasks_dropped.clone();
+        let engine_for_hook = engine.clone();
+        let mut tasks = ProviderTasks::default();
+        tasks.on_stop(move || {
+            active_flag.store(engine_for_hook.active(), Ordering::SeqCst);
+        });
+
+        let mut providers = HashMap::new();
+        providers.insert(provider.id(), (provider, Some(tasks)));
+        *runtime.session.lock().unwrap() = Some(ChatSession {
+            engine: engine.clone(),
+            account: "526354995".into(),
+            directory: ChannelCache::default(),
+            providers,
+            _workers: ProviderTasks::default(),
+        });
+
+        assert!(runtime.take_session_if_current(&other_engine).is_none());
+        let stopped = runtime
+            .take_session_if_current(&engine)
+            .expect("should take matching session");
+        assert!(runtime.current().is_err());
+
+        let mut stopped_providers = 0usize;
+        ChatRuntime::shutdown_session(stopped, |_| {
+            stopped_providers += 1;
+        });
+
+        assert_eq!(stopped_providers, 1);
+        assert!(
+            active_when_tasks_dropped.load(Ordering::SeqCst),
+            "provider tasks should be aborted/dropped before engine.shutdown() marks engine inactive"
+        );
+        assert!(!engine.active());
     }
 }
