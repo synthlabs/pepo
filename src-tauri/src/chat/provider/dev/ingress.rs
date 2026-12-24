@@ -1,3 +1,4 @@
+use super::driver::EmoteNamesReader;
 use super::DEV_PROVIDER_ID;
 use crate::app_settings;
 use crate::badgemanager::{Badge, BadgeManager};
@@ -57,6 +58,48 @@ impl DevIngressContext {
             active_rooms,
         }
     }
+
+    pub(crate) fn emote_names_reader(&self) -> EmoteNamesReader {
+        let emotes = self.emotes.clone();
+        let settings_reader = Arc::clone(&self.settings_reader);
+        Arc::new(move |room| {
+            let (_, emote_settings) = settings_reader();
+            collect_available_emote_names(&emotes, &emote_settings, room)
+        })
+    }
+}
+
+fn collect_available_emote_names(
+    emotes: &EmoteManager,
+    settings: &EmoteSettings,
+    room: &ChatRoomInfo,
+) -> Vec<String> {
+    let normalized = settings.clone().normalized();
+    let mut names = HashSet::new();
+    if let Some(ephemeral) = emotes.get_ephemeral_cache(DEV_PROVIDER_ID, &room.broadcaster_id) {
+        for emote in ephemeral.emotes() {
+            if is_parsable_emote_token(&emote.name) {
+                names.insert(emote.name.clone());
+            }
+        }
+    }
+    for cache in emotes
+        .get_emote_cache(room.broadcaster_id.clone(), &normalized)
+        .into_caches()
+    {
+        for emote in cache.emotes() {
+            if is_parsable_emote_token(&emote.name) {
+                names.insert(emote.name.clone());
+            }
+        }
+    }
+    let mut sorted: Vec<String> = names.into_iter().collect();
+    sorted.sort();
+    sorted
+}
+
+fn is_parsable_emote_token(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(char::is_alphanumeric)
 }
 
 impl IngressContext for DevIngressContext {

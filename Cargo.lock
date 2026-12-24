@@ -3331,6 +3331,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "pepo-internal",
+ "rand",
  "reqwest",
  "rusqlite",
  "serde",

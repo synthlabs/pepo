@@ -1358,6 +1358,16 @@ impl ChatEngine {
             }
         });
     }
+    #[cfg(debug_assertions)]
+    pub(crate) fn has_history_for(&self, provider: ProviderId, login: &str) -> bool {
+        !self
+            .state
+            .lock()
+            .unwrap()
+            .repository
+            .history(provider, login)
+            .is_empty()
+    }
     #[cfg(test)]
     pub fn history_for(&self, provider: ProviderId, login: &str) -> Vec<ChatTimelineEntry> {
         self.state

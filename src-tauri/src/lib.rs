@@ -39,6 +39,8 @@ mod logging;
 #[cfg(feature = "memory-diagnostics")]
 mod memory_diagnostics;
 mod message;
+#[cfg(any(debug_assertions, test))]
+pub(crate) mod mock_gen;
 mod network;
 use network::{
     begin_background_request, end_background_request, get_network_status, retry_network_operation,

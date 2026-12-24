@@ -1,4 +1,5 @@
 use super::driver::{DevChannelDriver, NoopDevChannelDriver};
+use super::traffic::{SyntheticTrafficDriver, TrafficProfile};
 use super::types::{DevChannelCapabilities, DevChannelDescriptor, DevStreamSpec};
 use super::DEV_BROADCASTER_ID_PREFIX;
 use std::collections::HashSet;
@@ -59,7 +60,6 @@ pub fn validate_entries(entries: &[DevChannelEntry]) {
 }
 
 pub fn default_dev_channels() -> Vec<DevChannelEntry> {
-    let noop: Arc<dyn DevChannelDriver> = Arc::new(NoopDevChannelDriver);
     let entries = vec![
         DevChannelEntry {
             descriptor: DevChannelDescriptor {
@@ -88,7 +88,7 @@ pub fn default_dev_channels() -> Vec<DevChannelEntry> {
                 custom_badges: Vec::new(),
                 custom_emotes: Vec::new(),
             },
-            driver: Arc::clone(&noop),
+            driver: Arc::new(SyntheticTrafficDriver::new(TrafficProfile::dev_live())),
         },
         DevChannelEntry {
             descriptor: DevChannelDescriptor {
@@ -102,7 +102,7 @@ pub fn default_dev_channels() -> Vec<DevChannelEntry> {
                 custom_badges: Vec::new(),
                 custom_emotes: Vec::new(),
             },
-            driver: Arc::clone(&noop),
+            driver: Arc::new(NoopDevChannelDriver),
         },
         DevChannelEntry {
             descriptor: DevChannelDescriptor {
@@ -125,7 +125,7 @@ pub fn default_dev_channels() -> Vec<DevChannelEntry> {
                 custom_badges: Vec::new(),
                 custom_emotes: Vec::new(),
             },
-            driver: Arc::clone(&noop),
+            driver: Arc::new(SyntheticTrafficDriver::new(TrafficProfile::dev_mod())),
         },
         DevChannelEntry {
             descriptor: DevChannelDescriptor {
@@ -148,7 +148,7 @@ pub fn default_dev_channels() -> Vec<DevChannelEntry> {
                 custom_badges: Vec::new(),
                 custom_emotes: Vec::new(),
             },
-            driver: noop,
+            driver: Arc::new(SyntheticTrafficDriver::new(TrafficProfile::dev_broadcaster())),
         },
     ];
     validate_entries(&entries);

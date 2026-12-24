@@ -1,13 +1,13 @@
 use super::driver::{
     user_state_to_profile, viewer_profile, DevChannelContext, DevChannelDriver, DevChannelSink,
-    ModerationNoticesReader,
+    EmoteNamesReader, ModerationNoticesReader,
 };
 use super::ingress::DevIngressContext;
 use super::registry::{
     default_dev_channels, env_enabled, validate_entries, DevChannelEntry, PEPO_DEV_CHANNELS_ENV,
 };
 use super::types::DevViewerIdentity;
-use super::DEV_PROVIDER_ID;
+use super::{DEV_CHATTER_ID_PREFIX, DEV_PROVIDER_ID};
 use crate::app_settings;
 use crate::chat::ingress::ChatIngress;
 use crate::chat::notifications::MentionRecipient;
@@ -16,6 +16,7 @@ use crate::chat::runtime::{ChatRuntime, ProviderEngineStatus};
 use crate::chat::users::UserProfile;
 use crate::chat::{ChatEngine, EngineStatus, ProviderId};
 use crate::chat_send::{ChatSendDiagnostics, ChatSendError, ChatSendErrorKind, SendAttempt};
+use crate::mock_gen::ChatterPool;
 use crate::token::TokenManager;
 use crate::types::{ChannelCacheLoadState, ChatRoomInfo, ProviderChannelCache};
 use crate::{SharedBadgeManager, SharedEmoteManager};
@@ -33,8 +34,10 @@ struct DevSession {
     ingress: ChatIngress,
     app: Option<AppHandle>,
     moderation_notices_enabled: ModerationNoticesReader,
+    emote_names: EmoteNamesReader,
     viewer: DevViewerIdentity,
     active_rooms: Arc<Mutex<HashSet<String>>>,
+    chatter_pool: Arc<ChatterPool>,
 }
 
 #[derive(Default)]
@@ -134,6 +137,24 @@ impl DevChatProvider {
         }
     }
 
+    fn new_session_chatter_pool(&self, viewer: &DevViewerIdentity) -> Arc<ChatterPool> {
+        let reserved_user_ids = std::iter::once(viewer.user_id.clone()).chain(
+            self.entries
+                .iter()
+                .map(|entry| entry.descriptor.broadcaster_id.clone()),
+        );
+        let reserved_logins = std::iter::once(viewer.login.clone()).chain(
+            self.entries
+                .iter()
+                .map(|entry| entry.descriptor.login.clone()),
+        );
+        Arc::new(ChatterPool::with_reserved(
+            DEV_CHATTER_ID_PREFIX,
+            reserved_user_ids,
+            reserved_logins,
+        ))
+    }
+
     fn build_context(session: &DevSession, entry: &DevChannelEntry) -> DevChannelContext {
         DevChannelContext {
             descriptor: entry.descriptor.clone(),
@@ -144,8 +165,10 @@ impl DevChatProvider {
                 session.engine.clone(),
                 session.app.clone(),
                 Arc::clone(&session.moderation_notices_enabled),
+                Arc::clone(&session.emote_names),
                 entry.descriptor.chat_room_info(),
             ),
+            chatter_pool: Arc::clone(&session.chatter_pool),
         }
     }
 
@@ -167,19 +190,20 @@ impl DevChatProvider {
             user_id: viewer.user_id.clone(),
             login: viewer.login.clone(),
         };
-        let ingress = ChatIngress::new(
-            engine,
-            DEV_PROVIDER_ID,
-            ingress_context_builder(recipient, Arc::clone(&active_rooms)),
-        );
+        let ingress_context = ingress_context_builder(recipient, Arc::clone(&active_rooms));
+        let emote_names = ingress_context.emote_names_reader();
+        let ingress = ChatIngress::new(engine, DEV_PROVIDER_ID, ingress_context);
         self.seed_engine_rooms(engine);
+        let chatter_pool = self.new_session_chatter_pool(&viewer);
         let session = DevSession {
             engine: Arc::downgrade(engine),
             ingress,
             app: None,
             moderation_notices_enabled,
+            emote_names,
             viewer,
             active_rooms: Arc::clone(&active_rooms),
+            chatter_pool,
         };
         self.runtime.lock().unwrap().session = Some(session);
         active_rooms
@@ -225,6 +249,9 @@ impl DevChatProvider {
         };
         for (driver, broadcaster_id) in to_leave {
             driver.on_leave(&broadcaster_id);
+        }
+        for entry in self.entries.iter() {
+            entry.driver.on_session_stop();
         }
     }
 
@@ -584,17 +611,15 @@ impl ChatProvider for DevChatProvider {
                 user_id: viewer.user_id.clone(),
                 login: viewer.login.clone(),
             };
-            let ingress = ChatIngress::new(
-                &engine,
-                DEV_PROVIDER_ID,
-                DevIngressContext::from_syncer(
-                    state_syncer.clone(),
-                    badges,
-                    emotes,
-                    recipient,
-                    Arc::clone(&active_rooms),
-                ),
+            let ingress_context = DevIngressContext::from_syncer(
+                state_syncer.clone(),
+                badges,
+                emotes,
+                recipient,
+                Arc::clone(&active_rooms),
             );
+            let emote_names = ingress_context.emote_names_reader();
+            let ingress = ChatIngress::new(&engine, DEV_PROVIDER_ID, ingress_context);
             let moderation_notices_enabled: ModerationNoticesReader =
                 Arc::new(move || app_settings(&state_syncer).chat.moderation_notices_enabled);
 
@@ -613,13 +638,16 @@ impl ChatProvider for DevChatProvider {
                 },
             );
 
+            let chatter_pool = provider.new_session_chatter_pool(&viewer);
             provider.runtime.lock().unwrap().session = Some(DevSession {
                 engine: Arc::downgrade(&engine),
                 ingress,
                 app: Some(app.clone()),
                 moderation_notices_enabled,
+                emote_names,
                 viewer,
                 active_rooms,
+                chatter_pool,
             });
 
             let stop_provider = provider.clone();

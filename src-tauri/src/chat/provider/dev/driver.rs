@@ -12,6 +12,7 @@ use crate::chat::timeline::SystemMessageInput;
 use crate::chat::users::{UserProfile, UserState};
 use crate::chat::ChatEngine;
 use crate::chat_send::{ChatSendError, ChatSendErrorKind};
+use crate::mock_gen::ChatterPool;
 use crate::types::{ChannelMessageType, ChatRoomInfo};
 use futures::future::BoxFuture;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +21,7 @@ use tauri::{async_runtime::JoinHandle, AppHandle};
 use time::OffsetDateTime;
 
 pub(crate) type ModerationNoticesReader = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type EmoteNamesReader = Arc<dyn Fn(&ChatRoomInfo) -> Vec<String> + Send + Sync>;
 
 static NEXT_DEV_EVENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -34,6 +36,7 @@ pub struct DevChannelSink {
     engine: Weak<ChatEngine>,
     app: Option<AppHandle>,
     moderation_notices_enabled: ModerationNoticesReader,
+    emote_names: EmoteNamesReader,
     room: ChatRoomInfo,
 }
 
@@ -43,6 +46,7 @@ impl DevChannelSink {
         engine: Weak<ChatEngine>,
         app: Option<AppHandle>,
         moderation_notices_enabled: ModerationNoticesReader,
+        emote_names: EmoteNamesReader,
         room: ChatRoomInfo,
     ) -> Self {
         Self {
@@ -50,6 +54,7 @@ impl DevChannelSink {
             engine,
             app,
             moderation_notices_enabled,
+            emote_names,
             room,
         }
     }
@@ -100,10 +105,6 @@ impl DevChannelSink {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "extension surface for follow-up dev channel drivers"
-    )]
     pub fn emit_moderation(&self, event: ModerationEvent) -> bool {
         matches!(
             self.ingress.submit(IncomingChatEvent::Moderation(event)),
@@ -111,10 +112,6 @@ impl DevChannelSink {
         )
     }
 
-    #[allow(
-        dead_code,
-        reason = "extension surface for follow-up dev channel drivers"
-    )]
     pub fn emit_notice(&self, action: NoticeAction) -> bool {
         if !(self.moderation_notices_enabled)() {
             return false;
@@ -130,6 +127,23 @@ impl DevChannelSink {
             self.ingress.submit(IncomingChatEvent::Notice(event)),
             IngestOutcome::Accepted(_)
         )
+    }
+
+    pub fn available_emote_names(&self) -> Vec<String> {
+        (self.emote_names)(&self.room)
+    }
+
+    pub fn has_history(&self) -> bool {
+        self.engine
+            .upgrade()
+            .filter(|engine| engine.active())
+            .is_some_and(|engine| {
+                engine.has_history_for(DEV_PROVIDER_ID, &self.room.broadcaster_login)
+            })
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.engine.upgrade().is_some_and(|engine| engine.active())
     }
 
     #[allow(
@@ -155,6 +169,7 @@ pub struct DevChannelContext {
     pub viewer: DevViewerIdentity,
     pub capabilities: DevChannelCapabilities,
     pub sink: DevChannelSink,
+    pub(crate) chatter_pool: Arc<ChatterPool>,
 }
 
 pub trait DevChannelDriver: Send + Sync + 'static {
@@ -166,6 +181,9 @@ pub trait DevChannelDriver: Send + Sync + 'static {
 
     /// Optional synchronous cleanup hook when admission deactivates this channel.
     fn on_leave(&self, _broadcaster_id: &str) {}
+
+    /// Optional synchronous cleanup hook when the dev session ends (e.g., logout or restart).
+    fn on_session_stop(&self) {}
 
     /// Handle user-submitted messages. Defaults to echoing into `ChatEngine` via
     /// `DevChannelSink::emit_message` authored by the logged-in user with

@@ -2,11 +2,12 @@ use super::driver::{DevChannelContext, DevChannelDriver, NoopDevChannelDriver};
 use super::ingress::DevIngressContext;
 use super::provider::DevChatProvider;
 use super::registry::{default_dev_channels, env_enabled, DevChannelEntry};
+use super::traffic::{derive_channel_seed, parse_seed_env, SyntheticTrafficDriver, TrafficProfile};
 use super::types::{
     DevBadgeSpec, DevChannelCapabilities, DevChannelDescriptor, DevChannelRole, DevMessageInput,
     DevStreamSpec, DevViewerIdentity,
 };
-use super::{DEV_BROADCASTER_ID_PREFIX, DEV_PROVIDER_ID};
+use super::{DEV_BROADCASTER_ID_PREFIX, DEV_CHATTER_ID_PREFIX, DEV_PROVIDER_ID};
 use crate::badgemanager::{Badge, BadgeManager, BadgeSet};
 use crate::badgepersist::MemoryBadgeMetadataStore;
 use crate::chat::moderation::{ModerationAction, ModerationEvent, ModerationUser};
@@ -16,13 +17,16 @@ use crate::chat::timeline::{
     ChatTimelineEntry, SystemMessageIcon, SystemMessageInput, SystemMessageSegment,
 };
 use crate::chat::users::UserProfile;
-use crate::chat::{ChatEngine, ChatFeedRequest, FeedEvent, FeedScope, ProviderId};
+use crate::chat::{
+    ChatEngine, ChatFeedRequest, FeedEvent, FeedScope, ProviderId, UserDirectoryPublishEvent,
+};
 use crate::chat_send::{ChatSendError, ChatSendErrorKind};
 use crate::emote::persist::MemoryEmoteMetadataStore;
 use crate::emote::providers::GLOBAL_SCOPE_KEY;
 use crate::emote::Emote;
 use crate::emotemanager::EmoteManager;
 use crate::message::Fragment;
+use crate::mock_gen::{EmotePoolConfig, EventWeights, MessageConfig, RosterConfig};
 use crate::types::{
     BackgroundChatCollection, ChannelCache, ChannelMessageType, ChatSettings, EmoteSettings,
     NotificationSettings, ProviderSettings,
@@ -115,6 +119,17 @@ fn chat_settings_with_collection(categories: Vec<BackgroundChatCollection>) -> C
         background_collection: categories,
         ..ChatSettings::default()
     }
+}
+
+fn noop_dev_channels() -> Vec<DevChannelEntry> {
+    let noop: Arc<dyn DevChannelDriver> = Arc::new(NoopDevChannelDriver);
+    default_dev_channels()
+        .into_iter()
+        .map(|mut entry| {
+            entry.driver = Arc::clone(&noop);
+            entry
+        })
+        .collect()
 }
 
 #[test]
@@ -350,7 +365,7 @@ async fn reconcile_and_stop_honor_collection_policies_and_abort_driver_tasks() {
 
 #[tokio::test]
 async fn default_send_parses_ephemeral_emotes_resolves_role_badges_and_isolates_from_twitch() {
-    let provider = DevChatProvider::with_channels(default_dev_channels());
+    let provider = DevChatProvider::with_channels(noop_dev_channels());
     let engine = ChatEngine::new(chat_settings_with_collection(vec![
         BackgroundChatCollection::Live,
     ]));
@@ -444,7 +459,7 @@ async fn default_send_parses_ephemeral_emotes_resolves_role_badges_and_isolates_
 
 #[tokio::test]
 async fn sink_emits_mentions_moderation_notices_and_system_isolated_to_dev() {
-    let provider = DevChatProvider::with_channels(default_dev_channels());
+    let provider = DevChatProvider::with_channels(noop_dev_channels());
     let engine = ChatEngine::new(chat_settings_with_collection(vec![
         BackgroundChatCollection::Live,
     ]));
@@ -592,7 +607,7 @@ async fn custom_driver_overrides_and_default_user_profile_lookups() {
         },
         driver: Arc::new(RejectingDriver),
     };
-    let mut entries = default_dev_channels();
+    let mut entries = noop_dev_channels();
     entries.push(custom_entry);
 
     let provider = DevChatProvider::with_channels(entries);
@@ -698,4 +713,556 @@ async fn custom_driver_overrides_and_default_user_profile_lookups() {
         .await
         .unwrap_err();
     assert_eq!(err.kind, ChatSendErrorKind::PermissionDenied);
+}
+
+#[test]
+fn seed_env_parsing_and_channel_derivation_are_deterministic() {
+    assert_eq!(parse_seed_env(None), None);
+    assert_eq!(parse_seed_env(Some("")), None);
+    assert_eq!(parse_seed_env(Some("   ")), None);
+    assert_eq!(parse_seed_env(Some("42")), Some(42));
+    assert_eq!(parse_seed_env(Some(" 123456 ")), Some(123_456));
+    assert_eq!(parse_seed_env(Some("not-a-number")), None);
+    assert_eq!(parse_seed_env(Some("-1")), None);
+
+    let live_a = derive_channel_seed(42, "pepo-dev-1");
+    let live_b = derive_channel_seed(42, "pepo-dev-1");
+    let mod_seed = derive_channel_seed(42, "pepo-dev-3");
+    assert_eq!(live_a, live_b);
+    assert_ne!(live_a, mod_seed);
+}
+
+async fn wait_until(timeout_ms: u64, mut predicate: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if predicate() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+}
+
+#[tokio::test]
+async fn synthetic_driver_backfills_once_keeps_offline_quiet_and_resolves_chatter_profiles() {
+    let mut entries = noop_dev_channels();
+    let mut fast_profile = TrafficProfile::dev_live();
+    fast_profile.backfill_count = 8;
+    fast_profile.live_interval_min_ms = 2_000;
+    fast_profile.live_interval_max_ms = 2_500;
+    entries[0].driver = Arc::new(SyntheticTrafficDriver::with_seed(fast_profile, 42));
+
+    let provider = DevChatProvider::with_channels(entries);
+    let engine = ChatEngine::new(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+        BackgroundChatCollection::Offline,
+    ]));
+    let (badges, emotes) = setup_managers();
+    start_provider_session(
+        &provider,
+        &engine,
+        badges,
+        emotes,
+        Arc::new(AtomicBool::new(true)),
+    );
+    provider.reconcile_once(&engine).unwrap();
+
+    assert!(
+        wait_until(2_000, || engine
+            .history_for(DEV_PROVIDER_ID, "dev_live")
+            .len()
+            >= 8)
+        .await,
+        "expected immediate backfill messages on dev_live"
+    );
+
+    let history = engine.history_for(DEV_PROVIDER_ID, "dev_live");
+    assert_eq!(history.len(), 8);
+    assert!(engine
+        .history_for(DEV_PROVIDER_ID, "dev_offline")
+        .is_empty());
+    assert!(engine.mention_notifications_for(DEV_PROVIDER_ID).is_empty());
+
+    // Backfill timestamps are monotonically non-decreasing and not in the future.
+    let now = jiff::Timestamp::now();
+    let mut prev_ts: Option<jiff::Timestamp> = None;
+    let mut first_author: Option<(String, String, String)> = None;
+    for entry in &history {
+        let ChatTimelineEntry::Chat(chat) = entry else {
+            panic!("expected chat entry in backfill");
+        };
+        let ts: jiff::Timestamp = chat.ts.parse().expect("valid RFC3339 timestamp");
+        assert!(ts <= now, "backfill timestamp {ts} should not exceed {now}");
+        if let Some(prev) = prev_ts {
+            assert!(ts >= prev, "backfill timestamps should be ascending");
+        }
+        prev_ts = Some(ts);
+        if first_author.is_none() {
+            first_author = Some((
+                chat.chatter_user_id.clone(),
+                chat.chatter_user_login.clone(),
+                chat.chatter_user_name.clone(),
+            ));
+        }
+    }
+
+    // Generated chatters are immediately resolvable via UserDirectory profile lookup.
+    let (uid, login, display) = first_author.expect("backfill chatter");
+    let resolved = provider
+        .lookup_profile(Some(&uid), &login, None)
+        .await
+        .unwrap()
+        .expect("resolved synthetic chatter");
+    assert_eq!(resolved.user_id, uid);
+    assert_eq!(resolved.display_name, display);
+
+    // Leave and rejoin dev_live: existing history skips re-backfilling.
+    engine.configure(chat_settings_with_collection(Vec::new()));
+    provider.reconcile_once(&engine).unwrap();
+    engine.configure(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+    ]));
+    provider.reconcile_once(&engine).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(engine.history_for(DEV_PROVIDER_ID, "dev_live").len(), 8);
+
+    provider.stop_active_session();
+}
+
+#[tokio::test]
+async fn synthetic_driver_pairs_moderation_and_notices_and_respects_notice_setting() {
+    let mut entries = noop_dev_channels();
+    let mut mod_profile = TrafficProfile::dev_mod();
+    mod_profile.backfill_count = 4;
+    mod_profile.live_interval_min_ms = 5;
+    mod_profile.live_interval_max_ms = 10;
+    mod_profile.events = EventWeights {
+        chat: 20,
+        moderation_delete: 0,
+        moderation_clear_user: 0,
+        moderation_clear_chat: 0,
+        notice_timeout: 40,
+        notice_ban: 25,
+        notice_clear_chat: 15,
+    };
+    entries[2].driver = Arc::new(SyntheticTrafficDriver::with_seed(mod_profile.clone(), 99));
+
+    let provider = DevChatProvider::with_channels(entries);
+    let engine = ChatEngine::new(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+    ]));
+    let (badges, emotes) = setup_managers();
+    let notices_enabled = Arc::new(AtomicBool::new(true));
+    start_provider_session(
+        &provider,
+        &engine,
+        badges,
+        emotes,
+        Arc::clone(&notices_enabled),
+    );
+    let dev_feed = engine.subscribe_provider(DEV_PROVIDER_ID, FeedScope::Channel("dev_mod".into()));
+    let _ = dev_feed.poll();
+
+    provider.reconcile_once(&engine).unwrap();
+
+    let mut saw_paired_mod = false;
+    let mut saw_system_notice = false;
+    assert!(
+        wait_until(2_000, || {
+            for frame in dev_feed.poll() {
+                match &frame.event {
+                    FeedEvent::Moderation { event }
+                        if matches!(
+                            event.action,
+                            ModerationAction::UserMessagesCleared { .. }
+                                | ModerationAction::ChatCleared
+                        ) =>
+                    {
+                        saw_paired_mod = true;
+                    }
+                    FeedEvent::Message {
+                        message: ChatTimelineEntry::System(_),
+                    } => {
+                        saw_system_notice = true;
+                    }
+                    _ => {}
+                }
+            }
+            saw_paired_mod && saw_system_notice
+        })
+        .await,
+        "expected paired ModerationEvent + System notice on dev_mod"
+    );
+
+    // Disable notices: paired ModerationEvent continues while new system notices stop.
+    notices_enabled.store(false, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    let _ = dev_feed.poll();
+
+    let mut saw_mod_while_disabled = false;
+    let mut saw_notice_while_disabled = false;
+    assert!(
+        wait_until(2_000, || {
+            for frame in dev_feed.poll() {
+                match frame.event {
+                    FeedEvent::Moderation { .. } => saw_mod_while_disabled = true,
+                    FeedEvent::Message {
+                        message: ChatTimelineEntry::System(_),
+                    } => saw_notice_while_disabled = true,
+                    _ => {}
+                }
+            }
+            saw_mod_while_disabled
+        })
+        .await,
+        "expected ModerationEvent to still emit when moderation_notices_enabled is false"
+    );
+    assert!(!saw_notice_while_disabled);
+
+    provider.stop_active_session();
+}
+
+#[tokio::test]
+async fn synthetic_driver_pulls_sorted_alphanumeric_emotes_and_parses_into_fragments() {
+    let mut entries = noop_dev_channels();
+    let mut emote_profile = TrafficProfile::dev_live();
+    emote_profile.backfill_count = 6;
+    emote_profile.live_interval_min_ms = 2_000;
+    emote_profile.live_interval_max_ms = 2_500;
+    emote_profile.messages = MessageConfig {
+        emote_chance: 1.0,
+        ..MessageConfig::default()
+    };
+    entries[0].driver = Arc::new(SyntheticTrafficDriver::with_seed(emote_profile, 555));
+
+    let provider = DevChatProvider::with_channels(entries);
+    let engine = ChatEngine::new(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+    ]));
+    let (badges, emotes) = setup_managers();
+    emotes.register_ephemeral_channel(
+        DEV_PROVIDER_ID,
+        "pepo-dev-1".into(),
+        vec![
+            test_emote("ZetaEmote", "e-1"),
+            test_emote("AlphaEmote", "e-2"),
+            test_emote("not-valid!", "e-3"),
+            test_emote(":)", "e-4"),
+        ],
+    );
+    start_provider_session(
+        &provider,
+        &engine,
+        badges,
+        emotes,
+        Arc::new(AtomicBool::new(true)),
+    );
+
+    let ctx = provider.context_for_login("dev_live").unwrap();
+    assert_eq!(
+        ctx.sink.available_emote_names(),
+        vec!["AlphaEmote".to_owned(), "ZetaEmote".to_owned()]
+    );
+
+    // Ensure EmotePoolConfig::CustomWithFallback uses the returned list.
+    assert_eq!(
+        EmotePoolConfig::CustomWithFallback(ctx.sink.available_emote_names()).resolve(),
+        vec!["AlphaEmote".to_owned(), "ZetaEmote".to_owned()]
+    );
+
+    provider.reconcile_once(&engine).unwrap();
+    assert!(
+        wait_until(2_000, || engine
+            .history_for(DEV_PROVIDER_ID, "dev_live")
+            .len()
+            >= 6)
+        .await
+    );
+
+    let history = engine.history_for(DEV_PROVIDER_ID, "dev_live");
+    assert!(history.iter().any(|entry| matches!(
+        entry,
+        ChatTimelineEntry::Chat(msg)
+            if msg.fragments.iter().any(|fragment| matches!(
+                fragment,
+                Fragment::Emote(emote)
+                    if emote.emote.name == "AlphaEmote" || emote.emote.name == "ZetaEmote"
+            ))
+    )));
+
+    provider.stop_active_session();
+}
+
+#[tokio::test]
+async fn concurrent_dev_channels_share_immutable_chatter_identities_without_mutations() {
+    let mut entries = noop_dev_channels();
+    for (idx, seed) in [(0usize, 11u64), (2, 22), (3, 33)] {
+        let mut profile = match idx {
+            0 => TrafficProfile::dev_live(),
+            2 => TrafficProfile::dev_mod(),
+            _ => TrafficProfile::dev_broadcaster(),
+        };
+        profile.backfill_count = 10;
+        profile.live_interval_min_ms = 5;
+        profile.live_interval_max_ms = 12;
+        profile.roster.shared_pool_reuse_chance = 0.65;
+        entries[idx].driver = Arc::new(SyntheticTrafficDriver::with_seed(profile, seed));
+    }
+
+    let published = Arc::new(Mutex::new(Vec::<UserDirectoryPublishEvent>::new()));
+    let publish_sink = Arc::clone(&published);
+    let engine = ChatEngine::with_user_publisher(
+        chat_settings_with_collection(vec![BackgroundChatCollection::Live]),
+        Some(Arc::new(move |event| {
+            publish_sink.lock().unwrap().push(event);
+            Default::default()
+        })),
+    );
+    let provider = DevChatProvider::with_channels(entries);
+    let (badges, emotes) = setup_managers();
+    start_provider_session(
+        &provider,
+        &engine,
+        badges,
+        emotes,
+        Arc::new(AtomicBool::new(true)),
+    );
+    provider.reconcile_once(&engine).unwrap();
+
+    assert!(
+        wait_until(3_000, || {
+            engine.history_for(DEV_PROVIDER_ID, "dev_live").len() >= 25
+                && engine.history_for(DEV_PROVIDER_ID, "dev_mod").len() >= 25
+                && engine.history_for(DEV_PROVIDER_ID, "dev_broadcaster").len() >= 25
+        })
+        .await,
+        "expected concurrent traffic across all three live dev channels"
+    );
+
+    provider.stop_active_session();
+    engine.flush_users();
+
+    let mut id_to_identity: HashMap<String, (String, String, String)> = HashMap::new();
+    let mut login_to_id: HashMap<String, String> = HashMap::new();
+    let mut channels_by_user: HashMap<String, HashSet<&'static str>> = HashMap::new();
+    let reserved_logins = [
+        "jerod",
+        "dev_live",
+        "dev_offline",
+        "dev_mod",
+        "dev_broadcaster",
+    ];
+
+    for channel in ["dev_live", "dev_mod", "dev_broadcaster"] {
+        for entry in engine.history_for(DEV_PROVIDER_ID, channel) {
+            let ChatTimelineEntry::Chat(msg) = entry else {
+                continue;
+            };
+            assert!(
+                msg.chatter_user_id.starts_with(DEV_CHATTER_ID_PREFIX),
+                "unexpected synthetic chatter id {:?}",
+                msg.chatter_user_id
+            );
+            assert_ne!(msg.chatter_user_id, "viewer-42");
+            assert!(
+                !reserved_logins.contains(&msg.chatter_user_login.as_str()),
+                "synthetic chatter collided with reserved login {:?}",
+                msg.chatter_user_login
+            );
+
+            let identity = (
+                msg.chatter_user_login.clone(),
+                msg.chatter_user_name.clone(),
+                msg.color.clone(),
+            );
+            if let Some(prev) = id_to_identity.insert(msg.chatter_user_id.clone(), identity.clone())
+            {
+                assert_eq!(
+                    prev, identity,
+                    "chatter {} identity mutated across messages",
+                    msg.chatter_user_id
+                );
+            }
+            if let Some(prev_id) =
+                login_to_id.insert(msg.chatter_user_login.clone(), msg.chatter_user_id.clone())
+            {
+                assert_eq!(
+                    prev_id, msg.chatter_user_id,
+                    "login {} claimed by two user_ids ({} vs {})",
+                    msg.chatter_user_login, prev_id, msg.chatter_user_id
+                );
+            }
+            channels_by_user
+                .entry(msg.chatter_user_id.clone())
+                .or_default()
+                .insert(channel);
+        }
+    }
+
+    assert!(
+        channels_by_user.values().any(|rooms| rooms.len() >= 2),
+        "expected at least one shared chatter to appear across multiple dev channels"
+    );
+
+    // Zero login-takeover removals in UserDirectory across the entire concurrent run.
+    for event in published.lock().unwrap().iter() {
+        if let UserDirectoryPublishEvent::Delta(changes) = event {
+            assert!(
+                changes.removed.is_empty(),
+                "unexpected UserDirectory removal (login collision): {:?}",
+                changes.removed
+            );
+        }
+    }
+
+    // Verify synced UserDirectory entries still match every chatter's immutable login & color.
+    let keys: Vec<String> = id_to_identity
+        .keys()
+        .map(|id| format!("{}:{id}", DEV_PROVIDER_ID.as_str()))
+        .collect();
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let synced = engine.synced_users_many(&key_refs);
+    for (uid, (login, _display, color)) in &id_to_identity {
+        let state = synced
+            .get(&format!("{}:{uid}", DEV_PROVIDER_ID.as_str()))
+            .expect("synthetic chatter missing from UserDirectory");
+        assert_eq!(&state.login, login);
+        assert_eq!(state.color.as_deref(), Some(color.as_str()));
+    }
+}
+
+#[tokio::test]
+async fn synthetic_driver_persists_roster_across_leave_and_rejoin_and_resets_on_session_stop() {
+    let mut entries = noop_dev_channels();
+    let mut profile = TrafficProfile::dev_live();
+    profile.backfill_count = 6;
+    profile.live_interval_min_ms = 10;
+    profile.live_interval_max_ms = 15;
+    profile.roster = RosterConfig {
+        initial_size: 5,
+        max_size: 5,
+        new_chatter_chance: 0.0,
+        recent_message_capacity: 32,
+        regular_bias: 0.5,
+        shared_pool_reuse_chance: 0.0,
+    };
+    profile.events = EventWeights {
+        chat: 1000,
+        moderation_delete: 0,
+        moderation_clear_user: 0,
+        moderation_clear_chat: 0,
+        notice_timeout: 0,
+        notice_ban: 0,
+        notice_clear_chat: 0,
+    };
+    entries[0].driver = Arc::new(SyntheticTrafficDriver::with_seed(profile, 777));
+
+    let provider = DevChatProvider::with_channels(entries);
+    let engine = ChatEngine::new(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+    ]));
+    let (badges, emotes) = setup_managers();
+    start_provider_session(
+        &provider,
+        &engine,
+        badges,
+        emotes,
+        Arc::new(AtomicBool::new(true)),
+    );
+    provider.reconcile_once(&engine).unwrap();
+
+    assert!(
+        wait_until(2_000, || engine
+            .history_for(DEV_PROVIDER_ID, "dev_live")
+            .len()
+            >= 12)
+        .await
+    );
+
+    // Leave and immediately rejoin within the same dev session.
+    engine.configure(chat_settings_with_collection(Vec::new()));
+    provider.reconcile_once(&engine).unwrap();
+    let before_rejoin = engine.history_for(DEV_PROVIDER_ID, "dev_live");
+    let count_before_rejoin = before_rejoin.len();
+
+    let mut initial_identities: HashMap<String, (String, String, String)> = HashMap::new();
+    for entry in &before_rejoin {
+        if let ChatTimelineEntry::Chat(msg) = entry {
+            initial_identities.insert(
+                msg.chatter_user_id.clone(),
+                (
+                    msg.chatter_user_login.clone(),
+                    msg.chatter_user_name.clone(),
+                    msg.color.clone(),
+                ),
+            );
+        }
+    }
+    assert!(initial_identities.len() <= 5);
+
+    engine.configure(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+    ]));
+    provider.reconcile_once(&engine).unwrap();
+
+    assert!(
+        wait_until(2_000, || {
+            engine.history_for(DEV_PROVIDER_ID, "dev_live").len() >= count_before_rejoin + 8
+        })
+        .await,
+        "expected live messages to resume after rejoin"
+    );
+
+    let after_rejoin = engine.history_for(DEV_PROVIDER_ID, "dev_live");
+    let mut all_ids_after_rejoin = HashSet::new();
+    for entry in &after_rejoin {
+        if let ChatTimelineEntry::Chat(msg) = entry {
+            all_ids_after_rejoin.insert(msg.chatter_user_id.clone());
+            if let Some(prev) = initial_identities.get(&msg.chatter_user_id) {
+                assert_eq!(
+                    prev,
+                    &(
+                        msg.chatter_user_login.clone(),
+                        msg.chatter_user_name.clone(),
+                        msg.color.clone(),
+                    ),
+                    "chatter {} identity mutated after leave/rejoin",
+                    msg.chatter_user_id
+                );
+            }
+        }
+    }
+    // Because max_size == initial_size == 5 and the roster persisted, total unique chatters stays <= 5.
+    assert!(
+        all_ids_after_rejoin.len() <= 5,
+        "expected persisted 5-chatter roster across rejoin, saw {} distinct users",
+        all_ids_after_rejoin.len()
+    );
+
+    // Stopping the session resets driver state so a fresh session backfills cleanly with a fresh pool.
+    provider.stop_active_session();
+    let fresh_engine = ChatEngine::new(chat_settings_with_collection(vec![
+        BackgroundChatCollection::Live,
+    ]));
+    let (badges2, emotes2) = setup_managers();
+    start_provider_session(
+        &provider,
+        &fresh_engine,
+        badges2,
+        emotes2,
+        Arc::new(AtomicBool::new(true)),
+    );
+    provider.reconcile_once(&fresh_engine).unwrap();
+
+    assert!(
+        wait_until(2_000, || fresh_engine
+            .history_for(DEV_PROVIDER_ID, "dev_live")
+            .len()
+            >= 6)
+        .await,
+        "expected fresh session to backfill dev_live after session stop"
+    );
+    provider.stop_active_session();
 }
