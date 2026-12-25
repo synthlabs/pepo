@@ -151,7 +151,8 @@ function makeFixture(t) {
 	writeFileSync(path.join(directory, 'utils/packaging/tauri/tauri.mk'), '');
 	const stepSource = `
 import { appendFileSync } from 'node:fs';
-const step = process.argv[2] ?? 'amend';
+const base = process.argv[2] ?? 'amend';
+const step = base === 'format' && process.argv[4] ? \`\${base}:\${process.argv[4]}\` : base;
 appendFileSync('steps.log', step + '\\n');
 process.exitCode = process.env.FAIL_STEP === step ? 23 : 0;
 `;
@@ -175,7 +176,9 @@ process.exitCode = process.env.FAIL_STEP === step ? 23 : 0;
 					'patch',
 					...(process.platform !== 'win32' ? [`MAKE=${executable}`] : []),
 					...(stubPatch ? [`PATCH_CMD=${node} step.mjs patch`] : []),
-					`TOKE=${node} step.mjs format`
+					`TOKE=${node} step.mjs format`,
+					'PNPM=pnpm',
+					'CARGO=cargo'
 				],
 				{
 					cwd: directory,
@@ -192,6 +195,7 @@ process.exitCode = process.env.FAIL_STEP === step ? 23 : 0;
 }
 
 const makeOptions = { skip: make ? false : 'GNU Make is not available' };
+const expectedSteps = ['patch', 'format:pnpm', 'format:cargo', 'amend'];
 
 test(
 	'Makefile runs patch, recursive format, and amend in order with spaced paths',
@@ -201,17 +205,17 @@ test(
 		const result = fixture.run();
 		assert.ifError(result.error);
 		assert.equal(result.status, 0, result.stdout + result.stderr);
-		assert.deepEqual(fixture.steps(), ['patch', 'format', 'amend']);
+		assert.deepEqual(fixture.steps(), expectedSteps);
 	}
 );
 
-for (const [index, stage] of ['patch', 'format', 'amend'].entries()) {
+for (const [index, stage] of expectedSteps.entries()) {
 	test(`Makefile stops after ${stage} fails`, makeOptions, (t) => {
 		const fixture = makeFixture(t);
 		const result = fixture.run([], { FAIL_STEP: stage });
 		assert.ifError(result.error);
 		assert.notEqual(result.status, 0);
-		assert.deepEqual(fixture.steps(), ['patch', 'format', 'amend'].slice(0, index + 1));
+		assert.deepEqual(fixture.steps(), expectedSteps.slice(0, index + 1));
 	});
 }
 
@@ -232,7 +236,8 @@ test('make -n patch executes no release steps', makeOptions, (t) => {
 	}
 	assert.equal(result.status, 0, result.stdout + result.stderr);
 	assert.match(result.stdout, /step\.mjs patch/);
-	assert.match(result.stdout, /step\.mjs format/);
+	assert.match(result.stdout, /step\.mjs format -v pnpm run format/);
+	assert.match(result.stdout, /step\.mjs format -v cargo fmt --all/);
 	assert.match(result.stdout, /node scripts\/amend-patch\.mjs/);
 });
 
