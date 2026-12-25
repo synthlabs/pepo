@@ -1578,3 +1578,48 @@ test('sent-message history recalls per-channel messages with Up/Down, preserves 
 
 	await run('delete chatNative.mentionFixtures');
 });
+
+test('chat composer supports explicit Send button, multiline auto-grow with hidden scrollbar, Enter submit, and newline normalization', async ({
+	app
+}) => {
+	const { run, wait, type, settle, pressKey } = await openChatSubmit(app);
+	const SEND = `document.querySelector('[data-chat-send]')`;
+
+	// Empty draft disables the Send button and keeps resting height single-line
+	assert.equal(await run<boolean>(`${SEND}.disabled`), true);
+	const restingHeight = await run<number>(`${INPUT}.getBoundingClientRect().height`);
+
+	// Typing enables Send and clicking it submits and resets state
+	await type('hello via button');
+	assert.equal(await run<boolean>(`${SEND}.disabled`), false);
+	await run(`${SEND}.click()`);
+	await wait('chatNative.calls.length === 1');
+	assert.equal(await run('chatNative.calls[0].message'), 'hello via button');
+	assert.equal(await run(`${INPUT}.value`), '');
+	await settle(0);
+	assert.equal(await run<boolean>(`${SEND}.disabled`), true);
+
+	// Multiline long draft grows the textarea vertically up to its cap without showing a scrollbar
+	const longDraft = 'word '.repeat(90).trim();
+	await type(longDraft);
+	await wait(`${INPUT}.getBoundingClientRect().height > ${restingHeight}`);
+	const grownHeight = await run<number>(`${INPUT}.getBoundingClientRect().height`);
+	assert.ok(grownHeight > restingHeight, 'multiline draft should expand textarea vertically');
+	assert.ok(grownHeight <= 114, `textarea height should cap near 112px (got ${grownHeight})`);
+	assert.equal(await run(`getComputedStyle(${INPUT}).scrollbarWidth`), 'none');
+
+	// Enter submits inside the textarea without inserting a newline, then restores single-line height
+	await pressKey('Enter');
+	await wait('chatNative.calls.length === 2');
+	assert.equal(await run('chatNative.calls[1].message'), longDraft);
+	await settle(1);
+	await wait(`${INPUT}.getBoundingClientRect().height <= ${restingHeight + 2}`);
+
+	// Pasted/input newlines flatten to spaces so Twitch messages stay single-paragraph
+	await type('first line\nsecond line\r\nthird line');
+	await wait(`${INPUT}.value === 'first line second line third line'`);
+	await pressKey('Enter');
+	await wait('chatNative.calls.length === 3');
+	assert.equal(await run('chatNative.calls[2].message'), 'first line second line third line');
+	await settle(2);
+});

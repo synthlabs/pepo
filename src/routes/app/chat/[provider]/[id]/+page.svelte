@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { getContext, onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import Smile from '@lucide/svelte/icons/smile';
 	import {
 		commands,
 		type ChatRoomInfo,
@@ -9,6 +8,7 @@
 		type Emote as EmoteType,
 		type MentionSuggestion
 	} from '#lib/bindings.ts';
+	import ChatComposer from '#lib/components/chat/chat-composer.svelte';
 	import ChatTimeline from '#lib/components/chat/chat-timeline.svelte';
 	import ChatTooltipHost from '#lib/components/chat/chat-tooltip-host.svelte';
 	import EmotePicker from '#lib/components/chat/+emote-picker.svelte';
@@ -20,6 +20,7 @@
 		parseColonQuery,
 		type EmoteQueryMatch
 	} from '#lib/chat/colon-macro.ts';
+	import { normalizeChatDraftWithCaret } from '#lib/chat/composer-layout.ts';
 	import { moveFocusRelative } from '#lib/chat/focus-navigation.ts';
 	import {
 		applyMentionCompletion,
@@ -45,7 +46,6 @@
 	import { setLiveChatVisibility } from '#lib/stores/notifications.svelte.ts';
 	import { sentMessageHistory } from '#lib/stores/sent-history.svelte.ts';
 	import { getNormalizedAppSettings } from '#lib/stores/settings.svelte.ts';
-	import { cn } from '#lib/utils.ts';
 	import Logger from '$utils/log';
 
 	const MAX_MESSAGE_LENGTH = 500;
@@ -54,7 +54,7 @@
 	const MENTION_RESULT_LIMIT = 10;
 
 	let timeline = $state<ChatTimeline>();
-	let chatInputEl = $state<HTMLInputElement>();
+	let chatInputEl = $state<HTMLTextAreaElement>();
 	let channel_name: string = $derived(page.params.id ?? '');
 	let provider = $derived(page.params.provider ?? '');
 	let roomKey = $derived(roomHistoryKey(provider, channel_name));
@@ -62,7 +62,6 @@
 	let chatInput = $state('');
 	const composerDiagnostics = new ComposerDiagnostics();
 	let hasInput = $derived(chatInput.length > 0);
-	let showCounter = $derived(chatInput.length >= COUNTER_THRESHOLD);
 	const notices = new ChatNoticeDockController();
 	let sendPending = $state(false);
 	let channelInfo = $state({} as ChatRoomInfo);
@@ -380,7 +379,15 @@
 	});
 
 	const handleChatInput = (event: Event) => {
-		const input = event.currentTarget as HTMLInputElement;
+		const input = event.currentTarget as HTMLTextAreaElement;
+		const normalized = normalizeChatDraftWithCaret(input.value, input.selectionStart);
+		if (normalized.value !== input.value) {
+			input.value = normalized.value;
+			chatInput = normalized.value;
+			if (normalized.caret !== null) {
+				input.setSelectionRange(normalized.caret, normalized.caret);
+			}
+		}
 		clearInlineEmoteCycle();
 		composerDiagnostics.inputChanged(input.value);
 
@@ -733,6 +740,11 @@
 			}
 			return;
 		}
+		if (event.currentTarget === chatInputEl && event.key === 'Enter' && !event.isComposing) {
+			event.preventDefault();
+			chatInputEl.form?.requestSubmit();
+			return;
+		}
 		if (
 			event.currentTarget === chatInputEl &&
 			!event.isComposing &&
@@ -824,75 +836,50 @@
 					onResumeNotice={(id, reason) => notices.resume(id, reason)}
 				/>
 			</div>
-			<div class="relative shrink-0 border-t">
-				<MentionPicker
-					suggestions={mentionResults}
-					selectedIndex={selectedMentionIndex}
-					visible={mentionPickerVisible}
-					showLoginForDifferentDisplayName={chatSettings.show_login_for_different_display_name}
-					onselect={insertMention}
-				/>
-				<EmotePicker
-					emotes={emoteResults}
-					selectedIndex={selectedEmoteIndex}
-					onselect={insertEmote}
-					visible={emotePickerVisible && !mentionPickerVisible}
-					showSearch={emotePickerSource === 'button'}
-					bind:searchQuery={emoteSearchQuery}
-					onSearchKeydown={handleKeydown}
-					columns={emoteSettings.picker_columns}
-					maxHeightPx={emoteSettings.picker_max_height_px}
-					emoteSizePx={emoteSettings.inline_emote_px}
-				/>
-				<form onsubmit={submitForm} aria-busy={sendPending} class="flex items-center">
-					<input
-						bind:this={chatInputEl}
-						bind:value={chatInput}
-						data-chat-input
-						oninput={handleChatInput}
-						onclick={syncOpenCaretCompletions}
-						onkeyup={(event) => {
-							if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-								syncOpenCaretCompletions();
-							}
-						}}
-						onblur={handleChatBlur}
-						role={chatSettings.mention_autocomplete_enabled ? 'combobox' : undefined}
-						aria-label="Chat message"
-						aria-autocomplete={chatSettings.mention_autocomplete_enabled ? 'list' : undefined}
-						aria-expanded={chatSettings.mention_autocomplete_enabled
-							? mentionPickerVisible
-							: undefined}
-						aria-controls={mentionPickerVisible ? 'mention-suggestions' : undefined}
-						maxlength={MAX_MESSAGE_LENGTH}
-						onkeydown={handleKeydown}
-						type="text"
-						class="bg-background placeholder:text-muted-foreground h-full min-w-0 flex-1 p-3 text-sm outline-hidden focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
-						placeholder={username ? `Send message as ${username}` : 'Sign in to chat'}
+			<ChatComposer
+				bind:value={chatInput}
+				bind:inputEl={chatInputEl}
+				placeholder={username ? `Send message as ${username}` : 'Sign in to chat'}
+				maxLength={MAX_MESSAGE_LENGTH}
+				counterThreshold={COUNTER_THRESHOLD}
+				{sendPending}
+				emotePickerOpen={emotePickerVisible && emotePickerSource === 'button'}
+				mentionAutocompleteEnabled={chatSettings.mention_autocomplete_enabled}
+				{mentionPickerVisible}
+				onsubmit={submitForm}
+				oninput={handleChatInput}
+				onkeydown={handleKeydown}
+				onclick={syncOpenCaretCompletions}
+				onkeyup={(event) => {
+					if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+						syncOpenCaretCompletions();
+					}
+				}}
+				onblur={handleChatBlur}
+				ontoggleEmotePicker={toggleEmotePicker}
+			>
+				{#snippet popovers()}
+					<MentionPicker
+						suggestions={mentionResults}
+						selectedIndex={selectedMentionIndex}
+						visible={mentionPickerVisible}
+						showLoginForDifferentDisplayName={chatSettings.show_login_for_different_display_name}
+						onselect={insertMention}
 					/>
-					{#if showCounter}
-						<span
-							aria-live="polite"
-							data-chat-counter
-							class={cn(
-								'shrink-0 px-2 text-xs tabular-nums',
-								chatInput.length >= MAX_MESSAGE_LENGTH
-									? 'text-destructive'
-									: 'text-muted-foreground'
-							)}
-						>
-							{chatInput.length}/{MAX_MESSAGE_LENGTH}
-						</span>
-					{/if}
-					<button
-						type="button"
-						class="text-muted-foreground hover:text-foreground cursor-pointer p-2"
-						onclick={toggleEmotePicker}
-					>
-						<Smile class="h-5 w-5" />
-					</button>
-				</form>
-			</div>
+					<EmotePicker
+						emotes={emoteResults}
+						selectedIndex={selectedEmoteIndex}
+						onselect={insertEmote}
+						visible={emotePickerVisible && !mentionPickerVisible}
+						showSearch={emotePickerSource === 'button'}
+						bind:searchQuery={emoteSearchQuery}
+						onSearchKeydown={handleKeydown}
+						columns={emoteSettings.picker_columns}
+						maxHeightPx={emoteSettings.picker_max_height_px}
+						emoteSizePx={emoteSettings.inline_emote_px}
+					/>
+				{/snippet}
+			</ChatComposer>
 		</div>
 	</ChatTooltipHost>
 </Tooltip.Provider>

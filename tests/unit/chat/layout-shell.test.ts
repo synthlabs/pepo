@@ -7,6 +7,10 @@ const chatPage = readFileSync(
 	path.resolve('src/routes/app/chat/[provider]/[id]/+page.svelte'),
 	'utf8'
 );
+const chatComposer = readFileSync(
+	path.resolve('src/lib/components/chat/chat-composer.svelte'),
+	'utf8'
+);
 
 describe('chat layout containment', () => {
 	test('provides a definite, non-growing app-shell height chain', () => {
@@ -23,9 +27,11 @@ describe('chat layout containment', () => {
 		);
 		expect(chatPage).toContain('class="relative min-h-0 grow"');
 		expect(chatPage).not.toContain('data-chat-input-error');
-		expect(chatPage).toContain('class="relative shrink-0 border-t"');
-		expect(chatPage).toContain(
-			'class="bg-background placeholder:text-muted-foreground h-full min-w-0 flex-1 p-3 text-sm outline-hidden focus:border-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50"'
-		);
+		expect(chatPage).toContain('<ChatComposer');
+		expect(chatComposer).toContain('data-chat-composer');
+		expect(chatComposer).toContain('relative shrink-0 border-t');
+		expect(chatComposer).toContain('data-chat-input');
+		expect(chatComposer).toContain('[scrollbar-width:none]');
+		expect(chatComposer).toContain('[&::-webkit-scrollbar]:hidden');
 	});
 });
