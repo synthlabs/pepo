@@ -64,6 +64,10 @@ pub struct EventNotification {
 pub enum EventSubMessage {
     Chat(IncomingChatEvent),
     AuthFailed(AuthFailure),
+    DetailedModerationRevoked {
+        broadcaster_id: String,
+        status: String,
+    },
 }
 
 pub struct EventSubRuntime {
@@ -151,7 +155,74 @@ enum SocketAction {
 enum RevocationAction {
     Account(TokenIdentity),
     Room,
+    DetailedModeration {
+        broadcaster_id: String,
+        status: String,
+    },
     Reconnect,
+}
+
+#[allow(
+    dead_code,
+    reason = "optional detailed-moderation subscription classifier for task_e6a4d8b3c27c"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OptionalSubscriptionFailure {
+    /// Missing moderator scope or channel role (HTTP 403). Must not expire account or basic chat.
+    PermissionDenied,
+    /// Access token rejected (HTTP 401); attempt refresh before any auth failure.
+    AccountAuthRejected,
+    /// Subscription already exists (HTTP 409).
+    Duplicate,
+    /// WebSocket transport session no longer exists.
+    StaleSession,
+    /// Rate limited (HTTP 429).
+    RateLimited,
+    /// Transient server or network error.
+    Transient,
+}
+
+#[allow(
+    dead_code,
+    reason = "optional detailed-moderation subscription classifier for task_e6a4d8b3c27c"
+)]
+pub(crate) fn classify_optional_subscription_error<C: twitch_api::HttpClient>(
+    error: &Report,
+) -> OptionalSubscriptionFailure {
+    if let Some(status) = subscription_error_status::<C>(error) {
+        return match status {
+            403 => OptionalSubscriptionFailure::PermissionDenied,
+            401 => OptionalSubscriptionFailure::AccountAuthRejected,
+            409 => OptionalSubscriptionFailure::Duplicate,
+            429 => OptionalSubscriptionFailure::RateLimited,
+            _ => {
+                let text = format!("{error:?}");
+                match classify_error_text(&text) {
+                    EventSubFailure::StaleSession => OptionalSubscriptionFailure::StaleSession,
+                    EventSubFailure::DuplicateSubscription => {
+                        OptionalSubscriptionFailure::Duplicate
+                    }
+                    _ => OptionalSubscriptionFailure::Transient,
+                }
+            }
+        };
+    }
+    let text = format!("{error:?}");
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("403")
+        || lower.contains("forbidden")
+        || lower.contains("missing proper authorization")
+    {
+        return OptionalSubscriptionFailure::PermissionDenied;
+    }
+    match classify_error_text(&text) {
+        EventSubFailure::AuthFailed => OptionalSubscriptionFailure::AccountAuthRejected,
+        EventSubFailure::DuplicateSubscription => OptionalSubscriptionFailure::Duplicate,
+        EventSubFailure::StaleSession => OptionalSubscriptionFailure::StaleSession,
+        EventSubFailure::InvalidReconnect
+        | EventSubFailure::StaleSubscription
+        | EventSubFailure::Recoverable => OptionalSubscriptionFailure::Transient,
+    }
 }
 
 #[derive(Debug)]
@@ -402,7 +473,26 @@ impl EventSubManager {
             .clone()
             .ok_or(RecoveryError::SessionChanged)?;
         let status = subscription["status"].as_str().unwrap_or("unknown");
+        let sub_type = subscription["type"].as_str();
         let condition = &subscription["condition"];
+
+        // Optional detailed moderation streams (`channel.moderate`) must never expire valid
+        // account credentials or drop basic `user:read:chat` room subscriptions on revocation.
+        if sub_type == Some("channel.moderate") {
+            let broadcaster_id = condition["broadcaster_user_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            warn!(
+                broadcaster_id,
+                status, "optional detailed moderation EventSub subscription revoked"
+            );
+            return Ok(RevocationAction::DetailedModeration {
+                broadcaster_id,
+                status: status.to_owned(),
+            });
+        }
+
         if account_revoked(status, condition["user_id"].as_str(), &session.user_id) {
             return Ok(RevocationAction::Account(session));
         }
@@ -1228,6 +1318,16 @@ impl EventSubManager {
                                 Err(eyre!(token_manager.revoked_authorization(&session).await))
                             }
                             RevocationAction::Room => Ok(SocketAction::Continue),
+                            RevocationAction::DetailedModeration {
+                                broadcaster_id,
+                                status,
+                            } => {
+                                ts.send(EventSubMessage::DetailedModerationRevoked {
+                                    broadcaster_id,
+                                    status,
+                                })?;
+                                Ok(SocketAction::Continue)
+                            }
                             RevocationAction::Reconnect => Ok(SocketAction::FreshReconnect),
                         }
                     }
@@ -2067,6 +2167,74 @@ mod subscription_tests {
             assert_eq!(manager.desired_channels_snapshot().len(), 2);
             assert_eq!(manager.get_subscriptions("other").len(), 1);
         }
+    }
+
+    #[test]
+    fn detailed_moderation_revocation_preserves_account_and_basic_room_subscriptions() {
+        let (manager, _) = manager_with_auth_session();
+        manager.add_desired_channel("room".into(), "123".into());
+        manager.add_subscription(
+            "room".into(),
+            EventSubSubscription {
+                channel_name: "room".into(),
+                id: "basic-msg".into(),
+                sub_type: eventsub::EventType::ChannelChatMessage,
+            },
+        );
+        for status in ["authorization_revoked", "moderator_removed", "user_removed"] {
+            let subscription = serde_json::json!({
+                "type": "channel.moderate",
+                "version": "2",
+                "status": status,
+                "condition": {
+                    "broadcaster_user_id": "123",
+                    "moderator_user_id": "user"
+                }
+            });
+            assert_eq!(
+                manager.process_revocation(&subscription).unwrap(),
+                RevocationAction::DetailedModeration {
+                    broadcaster_id: "123".into(),
+                    status: status.into(),
+                }
+            );
+            assert!(manager.take_room_failures().is_empty());
+            assert_eq!(manager.get_subscriptions("room").len(), 1);
+        }
+    }
+
+    #[test]
+    fn optional_subscription_error_classifier_distinguishes_403_from_401_and_transient() {
+        assert_eq!(
+            classify_optional_subscription_error::<MockClient>(&eyre!(
+                "helix returned error 403 - Forbidden: subscription missing proper authorization"
+            )),
+            OptionalSubscriptionFailure::PermissionDenied
+        );
+        assert_eq!(
+            classify_optional_subscription_error::<MockClient>(&eyre!(
+                "AUTH_EXPIRED: helix returned error 401 - Unauthorized: Invalid OAuth token"
+            )),
+            OptionalSubscriptionFailure::AccountAuthRejected
+        );
+        assert_eq!(
+            classify_optional_subscription_error::<MockClient>(&eyre!(
+                "helix returned error 409 - Conflict: subscription already exists"
+            )),
+            OptionalSubscriptionFailure::Duplicate
+        );
+        assert_eq!(
+            classify_optional_subscription_error::<MockClient>(&eyre!(
+                "websocket transport session does not exist"
+            )),
+            OptionalSubscriptionFailure::StaleSession
+        );
+        assert_eq!(
+            classify_optional_subscription_error::<MockClient>(&eyre!(
+                "helix returned error 503 - Service Unavailable"
+            )),
+            OptionalSubscriptionFailure::Transient
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
 	AppSettings,
+	AuthPermissionsState,
 	ChannelCache,
 	ChannelStatus,
 	DesktopNotificationStatus
@@ -19,11 +20,19 @@ const native = vi.hoisted(() => ({
 	openNotificationSettings: vi.fn(),
 	resolveGoLiveChannel: vi.fn<(provider: string, login: string) => Promise<ChannelStatus>>(),
 	resetEmoteUsage: vi.fn<() => Promise<null>>(),
+	startTokenUpgrade: vi.fn<() => Promise<null>>(),
+	cancelTokenUpgrade: vi.fn<() => Promise<null>>(),
+	restartTokenUpgrade: vi.fn<() => Promise<null>>(),
+	confirmTokenUpgradeAccountSwitch: vi.fn<() => Promise<null>>(),
+	dismissTokenUpgrade: vi.fn<() => Promise<null>>(),
 	emit(value: AppSettings, excludeSubscriberId?: string) {
 		this.mock!.emitSnapshot('app_settings', value, excludeSubscriberId);
 	},
 	emitChannels(value: ChannelCache) {
 		this.mock!.emitSnapshot('channel_cache', value);
+	},
+	emitPermissions(value: AuthPermissionsState) {
+		this.mock!.emitSnapshot('auth_permissions', value);
 	}
 }));
 
@@ -64,6 +73,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 		if (command === 'reset_emote_usage') {
 			return native.resetEmoteUsage();
 		}
+		if (command === 'start_token_upgrade') return native.startTokenUpgrade();
+		if (command === 'cancel_token_upgrade') return native.cancelTokenUpgrade();
+		if (command === 'restart_token_upgrade') return native.restartTokenUpgrade();
+		if (command === 'confirm_token_upgrade_account_switch') {
+			return native.confirmTokenUpgradeAccountSwitch();
+		}
+		if (command === 'dismiss_token_upgrade') return native.dismissTokenUpgrade();
 		const result = await native.mock.invoke(command, args);
 		if (result === undefined) throw new Error(`Unexpected command ${command}`);
 		return result;
@@ -152,6 +168,11 @@ beforeEach(async () => {
 	native.openNotificationSettings.mockReset();
 	native.resolveGoLiveChannel.mockReset();
 	native.resetEmoteUsage.mockReset().mockResolvedValue(null);
+	native.startTokenUpgrade.mockReset().mockResolvedValue(null);
+	native.cancelTokenUpgrade.mockReset().mockResolvedValue(null);
+	native.restartTokenUpgrade.mockReset().mockResolvedValue(null);
+	native.confirmTokenUpgradeAccountSwitch.mockReset().mockResolvedValue(null);
+	native.dismissTokenUpgrade.mockReset().mockResolvedValue(null);
 	native.writes = [];
 	native.save = async (value, subscriberId) => {
 		native.emit(value, subscriberId);
@@ -848,7 +869,7 @@ describe('settings page', () => {
 				document.querySelectorAll('[data-settings-section]'),
 				(node) => (node as HTMLElement).dataset.settingsSection
 			)
-		).toEqual(['Appearance', 'Diagnostics & activity']);
+		).toEqual(['Appearance', 'Diagnostics & activity', 'Account & permissions']);
 		expect(element('[data-open-background-activity]').textContent?.trim()).toBe('View activity');
 		await click('[aria-controls="settings-more-app"]');
 		expect(element('#settings-more-app').querySelector('h3')).toBeNull();
@@ -1190,5 +1211,30 @@ describe('settings page', () => {
 		expect(
 			element('[data-background-collection-option="offline"]').getAttribute('aria-checked')
 		).toBe('false');
+	});
+
+	it('renders account permissions in App settings and finds it via Settings search', async () => {
+		native.emitPermissions({
+			account_user_id: '42',
+			account_login: 'jerod',
+			scope_status: 'update_available',
+			desired_scopes: ['user:read:chat', 'moderator:manage:banned_users'],
+			granted_scopes: ['user:read:chat'],
+			missing_scopes: ['moderator:manage:banned_users'],
+			extra_scopes: [],
+			upgrade: { kind: 'idle' }
+		});
+		await flushUi();
+
+		await click('[data-settings-category="app"]');
+		expect(
+			document.querySelector('[data-settings-section="Account & permissions"]')
+		).not.toBeNull();
+		expect(
+			document.querySelector('[data-permissions-status="update_available"]')?.textContent?.trim()
+		).toBe('Update available');
+
+		await search('permissions');
+		expect(document.querySelector('[data-setting-action="account-permissions"]')).not.toBeNull();
 	});
 });

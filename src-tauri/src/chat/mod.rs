@@ -394,6 +394,7 @@ pub struct EngineState {
     moderation_ids: HashMap<ProviderId, notices::RecentIds>,
     users: HashMap<ProviderId, users::UserDirectory>,
     notifications: SessionNotifications,
+    moderation_capabilities: moderation::ModerationCapabilityStore,
     visible_live_chat: Option<RoomRoute>,
     unjoined_eviction: UnjoinedEvictionTracker,
 }
@@ -408,6 +409,8 @@ pub type UserDirectoryPublisher = Arc<
     dyn Fn(UserDirectoryPublishEvent) -> tauri_svelte_synced_store::MapNotifyStats + Send + Sync,
 >;
 pub type SessionNotificationsPublisher = Arc<dyn Fn(SessionNotificationsState) + Send + Sync>;
+pub type ModerationCapabilitiesPublisher =
+    Arc<dyn Fn(moderation::ModerationCapabilitiesState) + Send + Sync>;
 pub type MainWindowVisibilityProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -426,6 +429,10 @@ pub struct ChatEngine {
     user_sync_counters: UserDirectorySyncCounters,
     notification_publisher: Option<SessionNotificationsPublisher>,
     notification_publish_lock: Mutex<()>,
+    moderation_publisher: Option<ModerationCapabilitiesPublisher>,
+    moderation_publish_lock: Mutex<()>,
+    moderation_changes: watch::Sender<u64>,
+    moderation_refresh_wake: Arc<tokio::sync::Notify>,
     main_window_visibility: Option<MainWindowVisibilityProbe>,
     eviction_generation: AtomicU64,
 }
@@ -676,9 +683,26 @@ impl ChatEngine {
         notification_publisher: Option<SessionNotificationsPublisher>,
         main_window_visibility: Option<MainWindowVisibilityProbe>,
     ) -> Arc<Self> {
+        Self::with_all_publishers(
+            settings,
+            user_publisher,
+            notification_publisher,
+            None,
+            main_window_visibility,
+        )
+    }
+
+    pub fn with_all_publishers(
+        settings: ChatSettings,
+        user_publisher: Option<UserDirectoryPublisher>,
+        notification_publisher: Option<SessionNotificationsPublisher>,
+        moderation_publisher: Option<ModerationCapabilitiesPublisher>,
+        main_window_visibility: Option<MainWindowVisibilityProbe>,
+    ) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         let (users_changed, _) = watch::channel(0);
         let (users_sync_changed, _) = watch::channel(0);
+        let (moderation_changes, _) = watch::channel(0);
         Arc::new(Self {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             timestamps: TimestampLabels::new(&settings),
@@ -699,6 +723,7 @@ impl ChatEngine {
                 moderation_ids: HashMap::new(),
                 users: HashMap::new(),
                 notifications: SessionNotifications::default(),
+                moderation_capabilities: moderation::ModerationCapabilityStore::default(),
                 visible_live_chat: None,
                 unjoined_eviction: UnjoinedEvictionTracker::default(),
             }),
@@ -712,9 +737,195 @@ impl ChatEngine {
             user_sync_counters: UserDirectorySyncCounters::default(),
             notification_publisher,
             notification_publish_lock: Mutex::new(()),
+            moderation_publisher,
+            moderation_publish_lock: Mutex::new(()),
+            moderation_changes,
+            moderation_refresh_wake: Arc::new(tokio::sync::Notify::new()),
             main_window_visibility,
             eviction_generation: AtomicU64::new(0),
         })
+    }
+
+    #[allow(
+        dead_code,
+        reason = "authorization-to-ingestion handoff for task_e6a4d8b3c27c"
+    )]
+    pub fn moderation_capability_changes(&self) -> watch::Receiver<u64> {
+        self.moderation_changes.subscribe()
+    }
+
+    pub(crate) fn moderation_refresh_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.moderation_refresh_wake)
+    }
+
+    pub(crate) fn request_moderation_refresh(&self) {
+        self.moderation_refresh_wake.notify_one();
+    }
+
+    fn publish_moderation_capabilities(&self) {
+        self.moderation_changes
+            .send_modify(|value| *value = value.wrapping_add(1));
+        let Some(publisher) = &self.moderation_publisher else {
+            return;
+        };
+        let _publish = self.moderation_publish_lock.lock().unwrap();
+        let snapshot = {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state.moderation_capabilities.snapshot()
+        };
+        publisher(snapshot);
+    }
+
+    pub fn channel_moderation_capabilities(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+    ) -> moderation::ChannelModerationCapabilities {
+        let state = self.state.lock().unwrap();
+        if !state.active {
+            return moderation::ChannelModerationCapabilities::default();
+        }
+        state
+            .moderation_capabilities
+            .capabilities_for(provider, broadcaster_id)
+    }
+
+    #[allow(
+        dead_code,
+        reason = "authorization-to-ingestion handoff for task_e6a4d8b3c27c"
+    )]
+    pub fn detailed_moderation_eligibility(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+    ) -> moderation::DetailedModerationAuthState {
+        let state = self.state.lock().unwrap();
+        if !state.active {
+            return moderation::DetailedModerationAuthState::RoleUnknown;
+        }
+        state
+            .moderation_capabilities
+            .detailed_moderation_eligibility(provider, broadcaster_id)
+    }
+
+    pub(crate) fn configure_dynamic_moderation(
+        &self,
+        provider: ProviderId,
+        account_user_id: String,
+        grants: moderation::ModerationScopeGrants,
+    ) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state.moderation_capabilities.configure_dynamic_provider(
+                provider,
+                account_user_id,
+                grants,
+            )
+        };
+        if changed {
+            self.publish_moderation_capabilities();
+        }
+    }
+
+    pub(crate) fn set_moderated_channels_status(
+        &self,
+        provider: ProviderId,
+        status: moderation::ModeratedChannelsSyncStatus,
+    ) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state
+                .moderation_capabilities
+                .set_moderated_channels_status(provider, status)
+        };
+        if changed {
+            self.publish_moderation_capabilities();
+        }
+    }
+
+    pub(crate) fn mark_moderated_channels_error_if_unready(&self, provider: ProviderId) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state
+                .moderation_capabilities
+                .mark_moderated_channels_error_if_unready(provider)
+        };
+        if changed {
+            self.publish_moderation_capabilities();
+        }
+    }
+
+    pub(crate) fn replace_moderated_channels(
+        &self,
+        provider: ProviderId,
+        broadcaster_ids: std::collections::HashSet<String>,
+    ) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state
+                .moderation_capabilities
+                .replace_moderated_channels(provider, broadcaster_ids)
+        };
+        if changed {
+            self.publish_moderation_capabilities();
+        }
+    }
+
+    pub(crate) fn report_channel_moderation_loss(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        reason: String,
+    ) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state
+                .moderation_capabilities
+                .report_channel_permission_loss(provider, broadcaster_id, reason)
+        };
+        if changed {
+            self.publish_moderation_capabilities();
+        }
+    }
+
+    pub(crate) fn set_static_moderation_capabilities(
+        &self,
+        provider: ProviderId,
+        account_user_id: Option<String>,
+        channels: HashMap<String, moderation::ChannelModerationCapabilities>,
+    ) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            state.moderation_capabilities.set_static_provider_channels(
+                provider,
+                account_user_id,
+                channels,
+            )
+        };
+        if changed {
+            self.publish_moderation_capabilities();
+        }
     }
 
     pub fn set_visible_live_chat(&self, room: Option<(ProviderId, String)>) {

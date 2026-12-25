@@ -1,4 +1,6 @@
-use super::{users::UserProfile, ChatEngine, ProviderId};
+use super::{
+    moderation::ChannelModerationCapabilities, users::UserProfile, ChatEngine, ProviderId,
+};
 use crate::chat_send::{ChatSendDiagnostics, ChatSendError};
 use crate::types::{ChannelCache, ChannelStatus, ChatRoomInfo, ProviderChannelCache};
 use futures::future::BoxFuture;
@@ -111,6 +113,22 @@ pub(crate) trait ChatProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<ProviderTasks, String>>;
 
     fn reconcile_rooms(&self, app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<()>;
+
+    fn moderation_capabilities(
+        &self,
+        engine: &ChatEngine,
+        broadcaster_id: &str,
+    ) -> ChannelModerationCapabilities {
+        engine.channel_moderation_capabilities(self.id(), broadcaster_id)
+    }
+
+    fn refresh_moderation_capabilities<'a>(
+        &self,
+        _app: &'a AppHandle,
+        _engine: &'a Arc<ChatEngine>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     fn stop_session(&self, _app: &AppHandle) {}
 }

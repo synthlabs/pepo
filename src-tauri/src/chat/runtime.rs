@@ -1,3 +1,6 @@
+use super::moderation::{
+    ChannelModerationCapabilities, ModerationCapabilitiesState, MODERATION_CAPABILITIES_KEY,
+};
 use super::notifications::{SessionNotificationsState, SESSION_NOTIFICATIONS_KEY};
 use super::provider::{ChatProvider, ProviderAccount, ProviderRegistry, ProviderTasks};
 use super::timeline::SystemMessageInput;
@@ -150,8 +153,9 @@ impl ChatRuntime {
         self.stop(app);
         let publisher_app = app.clone();
         let notification_app = app.clone();
+        let moderation_app = app.clone();
         let visibility_app = app.clone();
-        let engine = ChatEngine::with_publishers_and_visibility(
+        let engine = ChatEngine::with_all_publishers(
             settings.chat,
             Some(Arc::new(move |event| {
                 let syncer = publisher_app.state::<StateSyncer>();
@@ -165,6 +169,13 @@ impl ChatRuntime {
             Some(Arc::new(move |snapshot| {
                 notification_app.state::<StateSyncer>().update(
                     SESSION_NOTIFICATIONS_KEY,
+                    snapshot,
+                    true,
+                );
+            })),
+            Some(Arc::new(move |snapshot| {
+                moderation_app.state::<StateSyncer>().update(
+                    MODERATION_CAPABILITIES_KEY,
                     snapshot,
                     true,
                 );
@@ -266,6 +277,11 @@ impl ChatRuntime {
                 SessionNotificationsState::default(),
                 true,
             );
+            syncer.update(
+                MODERATION_CAPABILITIES_KEY,
+                ModerationCapabilitiesState::default(),
+                true,
+            );
         }
         Self::finish_stop(app, stopped);
     }
@@ -341,6 +357,11 @@ impl ChatRuntime {
         }
         app.state::<StateSyncer>()
             .update("channel_cache", ChannelCache::default(), true);
+        app.state::<StateSyncer>().update(
+            MODERATION_CAPABILITIES_KEY,
+            ModerationCapabilitiesState::default(),
+            true,
+        );
         if let Some(cards) = app.try_state::<crate::usercard::UserCardRuntime>() {
             cards.close_all(app);
         }
@@ -720,6 +741,27 @@ pub fn get_chat_engine_status(provider: String, app: AppHandle) -> Result<Engine
         .get(&provider.id())
         .map(|rooms| rooms.status.clone())
         .unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn get_channel_moderation_capabilities(
+    provider: String,
+    broadcaster_id: String,
+    app: AppHandle,
+) -> Result<ChannelModerationCapabilities, String> {
+    let (engine, provider) = app.state::<ChatRuntime>().provider(&provider)?;
+    Ok(provider.moderation_capabilities(&engine, broadcaster_id.trim()))
+}
+
+#[tauri::command]
+pub async fn refresh_moderation_capabilities(
+    provider: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    let (engine, provider) = app.state::<ChatRuntime>().provider(&provider)?;
+    provider
+        .refresh_moderation_capabilities(&app, &engine)
+        .await
 }
 
 const DEFAULT_MENTION_RESULT_LIMIT: usize = 10;

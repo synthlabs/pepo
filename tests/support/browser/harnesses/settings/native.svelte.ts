@@ -331,6 +331,11 @@ export const commands = {
 	resetEmoteUsage: async () => {
 		native.emoteUsageResets += 1;
 		return { status: 'ok' as const, data: null };
-	}
+	},
+	startTokenUpgrade: async () => ({ status: 'ok' as const, data: null }),
+	cancelTokenUpgrade: async () => ({ status: 'ok' as const, data: null }),
+	restartTokenUpgrade: async () => ({ status: 'ok' as const, data: null }),
+	confirmTokenUpgradeAccountSwitch: async () => ({ status: 'ok' as const, data: null }),
+	dismissTokenUpgrade: async () => ({ status: 'ok' as const, data: null })
 };
 export default { debug() {}, info() {}, error() {} };

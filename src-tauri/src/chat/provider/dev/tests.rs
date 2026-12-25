@@ -1266,3 +1266,66 @@ async fn synthetic_driver_persists_roster_across_leave_and_rejoin_and_resets_on_
     );
     provider.stop_active_session();
 }
+
+#[test]
+fn dev_provider_registers_static_moderation_capabilities_for_role_channels() {
+    use crate::chat::moderation::{
+        ChannelModerationRole, DetailedModerationAuthState, ModerationRoleSource,
+    };
+
+    let provider = DevChatProvider::with_channels(default_dev_channels());
+    let engine = ChatEngine::new(ChatSettings::default());
+    let (badges, emotes) = setup_managers();
+    start_provider_session(
+        &provider,
+        &engine,
+        badges,
+        emotes,
+        Arc::new(AtomicBool::new(true)),
+    );
+
+    let live = engine
+        .channel_moderation_capabilities(DEV_PROVIDER_ID, &format!("{DEV_BROADCASTER_ID_PREFIX}1"));
+    assert_eq!(live.role, ChannelModerationRole::Viewer);
+    assert_eq!(live.role_source, ModerationRoleSource::ProviderStatic);
+    assert!(!live.can_delete_messages);
+    assert!(!live.can_ban_and_timeout);
+    assert!(!live.can_manage_chat_settings);
+    assert!(!live.can_subscribe_detailed_moderation);
+    assert_eq!(
+        live.detailed_ingestion,
+        DetailedModerationAuthState::IneligibleRole
+    );
+
+    let offline = engine
+        .channel_moderation_capabilities(DEV_PROVIDER_ID, &format!("{DEV_BROADCASTER_ID_PREFIX}2"));
+    assert_eq!(offline.role, ChannelModerationRole::Viewer);
+    assert!(!offline.can_delete_messages);
+
+    let mod_room = engine
+        .channel_moderation_capabilities(DEV_PROVIDER_ID, &format!("{DEV_BROADCASTER_ID_PREFIX}3"));
+    assert_eq!(mod_room.role, ChannelModerationRole::Moderator);
+    assert_eq!(mod_room.role_source, ModerationRoleSource::ProviderStatic);
+    assert!(mod_room.can_delete_messages);
+    assert!(mod_room.can_ban_and_timeout);
+    assert!(mod_room.can_manage_chat_settings);
+    assert!(mod_room.can_subscribe_detailed_moderation);
+    assert_eq!(
+        mod_room.detailed_ingestion,
+        DetailedModerationAuthState::Eligible
+    );
+
+    let broadcaster_room = engine
+        .channel_moderation_capabilities(DEV_PROVIDER_ID, &format!("{DEV_BROADCASTER_ID_PREFIX}4"));
+    assert_eq!(broadcaster_room.role, ChannelModerationRole::Broadcaster);
+    assert!(broadcaster_room.can_delete_messages);
+    assert!(broadcaster_room.can_ban_and_timeout);
+    assert!(broadcaster_room.can_manage_chat_settings);
+    assert!(broadcaster_room.can_subscribe_detailed_moderation);
+    assert_eq!(
+        broadcaster_room.detailed_ingestion,
+        DetailedModerationAuthState::Eligible
+    );
+
+    provider.stop_active_session();
+}

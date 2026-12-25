@@ -194,6 +194,7 @@ impl DevChatProvider {
         let emote_names = ingress_context.emote_names_reader();
         let ingress = ChatIngress::new(engine, DEV_PROVIDER_ID, ingress_context);
         self.seed_engine_rooms(engine);
+        self.seed_engine_moderation_capabilities(engine, Some(viewer.user_id.clone()));
         let chatter_pool = self.new_session_chatter_pool(&viewer);
         let session = DevSession {
             engine: Arc::downgrade(engine),
@@ -222,6 +223,24 @@ impl DevChatProvider {
                 .followed
                 .insert(entry.descriptor.login.clone(), entry.descriptor.is_live());
         }
+    }
+
+    fn seed_engine_moderation_capabilities(
+        &self,
+        engine: &ChatEngine,
+        account_user_id: Option<String>,
+    ) {
+        let channels = self
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.descriptor.broadcaster_id.clone(),
+                    entry.descriptor.capabilities.to_moderation_capabilities(),
+                )
+            })
+            .collect();
+        engine.set_static_moderation_capabilities(DEV_PROVIDER_ID, account_user_id, channels);
     }
 
     pub(crate) fn stop_active_session(&self) {
@@ -624,6 +643,7 @@ impl ChatProvider for DevChatProvider {
                 Arc::new(move || app_settings(&state_syncer).chat.moderation_notices_enabled);
 
             provider.seed_engine_rooms(&engine);
+            provider.seed_engine_moderation_capabilities(&engine, Some(viewer.user_id.clone()));
 
             let session_started_at = OffsetDateTime::now_utc();
             let initial_snapshot = provider.directory_snapshot(&HashSet::new(), session_started_at);

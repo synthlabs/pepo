@@ -160,7 +160,20 @@ lazy_static! {
         Scope::UserReadEmotes,
         Scope::UserReadBlockedUsers,
         Scope::UserReadSubscriptions,
+        Scope::UserReadModeratedChannels,
+        Scope::ModeratorManageBannedUsers,
+        Scope::ModeratorManageChatMessages,
+        Scope::ModeratorManageChatSettings,
+        Scope::ModeratorReadBlockedTerms,
+        Scope::ModeratorReadUnbanRequests,
+        Scope::ModeratorReadWarnings,
+        Scope::ModeratorReadModerators,
+        Scope::ModeratorReadVips,
     ];
+}
+
+pub(crate) fn desired_scope_names() -> Vec<String> {
+    types::normalize_scope_strings(DEFAULT_SCOPES.iter().map(Scope::as_str))
 }
 
 #[derive(Clone)]
@@ -293,6 +306,8 @@ impl TokenMaintenance {
         let identity = &snapshot.identity;
 
         let mut rejected = false;
+        let mut validated_token: Option<twitch_oauth2::tokens::ValidatedToken> = None;
+        let mut validated_scopes: Option<Vec<String>> = None;
         if options.validate {
             match tokio::time::timeout(
                 options.request_timeout,
@@ -300,7 +315,12 @@ impl TokenMaintenance {
             )
             .await
             {
-                Ok(Ok(_)) => {}
+                Ok(Ok(validated)) => {
+                    validated_scopes = Some(types::normalize_scope_strings(
+                        validated.scopes.iter().flatten().map(Scope::as_str),
+                    ));
+                    validated_token = Some(validated);
+                }
                 Ok(Err(ValidationError::NotAuthorized)) => rejected = true,
                 Ok(Err(error)) => {
                     let issue = match error {
@@ -328,6 +348,38 @@ impl TokenMaintenance {
             && !remaining.is_zero()
             && remaining >= options.threshold
         {
+            if let (Some(validated), Some(scopes)) = (validated_token, validated_scopes) {
+                let mut state = state.lock().await;
+                let updated_snapshot = state
+                    .tokens
+                    .get_mut(&identity.user_id)
+                    .filter(|current| {
+                        current.identity == snapshot.identity
+                            && current.public.scopes.as_ref() != Some(&scopes)
+                    })
+                    .map(|current| {
+                        if let Ok(confirmed) = UserToken::new(
+                            current.twitch.access_token.clone(),
+                            current.twitch.refresh_token.clone(),
+                            validated,
+                            None,
+                        ) {
+                            current.twitch = confirmed;
+                        }
+                        current.public.scopes = Some(scopes);
+                        TokenSnapshot {
+                            identity: current.identity.clone(),
+                            token: current.twitch.clone(),
+                        }
+                    });
+                if let Some(updated_snapshot) = updated_snapshot {
+                    state.dirty = true;
+                    persist(&state)
+                        .map_err(|_| RecoveryError::RetryLater(AuthIssue::retry("persistence")))?;
+                    state.dirty = false;
+                    return Ok(updated_snapshot);
+                }
+            }
             return Ok(snapshot);
         }
 
@@ -357,9 +409,33 @@ impl TokenMaintenance {
                 let identity =
                     state.next_identity(identity.user_id.clone(), Some(identity.session));
                 let current = state.tokens.get_mut(&identity.user_id).unwrap();
+                let (refreshed, refreshed_scopes) = if !refreshed.scopes().is_empty() {
+                    let scopes = types::normalize_scope_strings(
+                        refreshed.scopes().iter().map(Scope::as_str),
+                    );
+                    (refreshed, Some(scopes))
+                } else {
+                    let fallback_scopes =
+                        validated_scopes.or_else(|| current.public.scopes.clone());
+                    let rebuilt = match &fallback_scopes {
+                        Some(scopes) if !scopes.is_empty() => UserToken::from_existing_unchecked(
+                            refreshed.access_token.clone(),
+                            refreshed.refresh_token.clone(),
+                            refreshed.client_id().clone(),
+                            None,
+                            refreshed.login.clone(),
+                            refreshed.user_id.clone(),
+                            Some(scopes.iter().cloned().map(Scope::parse).collect()),
+                            Some(refreshed.expires_in()),
+                        ),
+                        _ => refreshed,
+                    };
+                    (rebuilt, fallback_scopes)
+                };
                 current.public = public_from_twitch_token(
                     refreshed.clone(),
                     Some(current.public.profile_image_url.clone()),
+                    Some(refreshed_scopes),
                 );
                 current.twitch = refreshed.clone();
                 current.identity = identity.clone();
@@ -423,6 +499,7 @@ impl AuthSessionGuard<'_> {
         self.state.dirty = true;
         self.manager.write_persisted_state(&persisted)?;
         self.state.dirty = false;
+        self.manager.notify_change();
         Ok(())
     }
 }
@@ -477,6 +554,35 @@ impl StoredTokenState {
     }
 }
 
+fn replace_token_in_place_in_state(
+    state: &mut TokenManagerState,
+    expected: &TokenIdentity,
+    token: twitch_oauth2::UserToken,
+) -> Result<(TokenIdentity, types::UserToken), String> {
+    let user_id = token.user_id.to_string();
+    if user_id != expected.user_id {
+        return Err("upgraded token belongs to a different account".to_owned());
+    }
+    if !state.matches_session(expected) {
+        return Err("auth session changed".to_owned());
+    }
+    let profile_image_url = state
+        .tokens
+        .get(&user_id)
+        .map(|existing| existing.public.profile_image_url.clone());
+    let public = public_from_twitch_token(token.clone(), profile_image_url, None);
+    let identity = state.next_identity(user_id.clone(), Some(expected.session));
+    let current = state
+        .tokens
+        .get_mut(&user_id)
+        .ok_or_else(|| "auth session changed".to_owned())?;
+    current.twitch = token;
+    current.public = public.clone();
+    current.identity = identity.clone();
+    current.last_failure = None;
+    Ok((identity, public))
+}
+
 fn public_tokens_match(left: &types::UserToken, right: &types::UserToken) -> bool {
     left.access_token == right.access_token
         && left.client_id == right.client_id
@@ -485,20 +591,25 @@ fn public_tokens_match(left: &types::UserToken, right: &types::UserToken) -> boo
         && left.refresh_token == right.refresh_token
         && left.expires_in == right.expires_in
         && left.profile_image_url == right.profile_image_url
+        && left.scopes == right.scopes
 }
 
 fn public_from_twitch_token(
     token: UserToken,
     existing_profile_image_url: Option<String>,
+    explicit_scopes: Option<Option<Vec<String>>>,
 ) -> types::UserToken {
-    let mut public = types::UserToken::from_twitch_token(token);
+    let mut public = match explicit_scopes {
+        Some(scopes) => types::UserToken::from_twitch_token_with_scopes(token, scopes),
+        None => types::UserToken::from_twitch_token(token),
+    };
     if let Some(profile_image_url) = existing_profile_image_url {
         public.profile_image_url = profile_image_url;
     }
     public
 }
 
-fn new_device_builder() -> twitch_oauth2::DeviceUserTokenBuilder {
+pub(crate) fn new_device_builder() -> twitch_oauth2::DeviceUserTokenBuilder {
     twitch_oauth2::tokens::DeviceUserTokenBuilder::new(
         CLIENT_ID.to_string(),
         DEFAULT_SCOPES.clone(),
@@ -612,6 +723,19 @@ pub(crate) struct DeviceLoginSession {
 }
 
 impl DeviceLoginSession {
+    pub(crate) fn new(
+        generation: u64,
+        cancel: watch::Receiver<bool>,
+        coordinator: Arc<Mutex<LoginAttemptCoordinator>>,
+    ) -> Self {
+        Self {
+            generation,
+            cancel,
+            builder: new_device_builder(),
+            coordinator,
+        }
+    }
+
     pub(crate) async fn is_active(&self) -> bool {
         self.coordinator.lock().await.is_active(self.generation)
     }
@@ -665,6 +789,7 @@ pub struct TokenManager {
     client: HelixClient<'static, reqwest::Client>,
     app_handle: tauri::AppHandle,
     login_attempts: Arc<Mutex<LoginAttemptCoordinator>>,
+    changes: watch::Sender<u64>,
 }
 
 impl TokenManager {
@@ -672,13 +797,24 @@ impl TokenManager {
         client: HelixClient<'static, reqwest::Client>,
         app_handle: tauri::AppHandle,
     ) -> Self {
+        let (changes, _) = watch::channel(0);
         TokenManager {
             state: Arc::new(Mutex::new(TokenManagerState::default())),
             maintenance: Arc::new(TokenMaintenance::default()),
             client,
             app_handle,
             login_attempts: Arc::new(Mutex::new(LoginAttemptCoordinator::default())),
+            changes,
         }
+    }
+
+    pub(crate) fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn notify_change(&self) {
+        self.changes
+            .send_modify(|value| *value = value.wrapping_add(1));
     }
 
     pub async fn ensure_loaded(&self, seed_token: Option<types::UserToken>) -> Result<(), String> {
@@ -701,6 +837,7 @@ impl TokenManager {
                         let public = public_from_twitch_token(
                             twitch_token.clone(),
                             Some(public_token.profile_image_url.clone()),
+                            Some(public_token.scopes.clone()),
                         );
                         runtime_tokens.insert(
                             token_user_id.clone(),
@@ -744,6 +881,7 @@ impl TokenManager {
             state.dirty = true;
             self.persist_runtime_state(&state)?;
             state.dirty = false;
+            self.notify_change();
             Ok(())
         })
         .await
@@ -751,12 +889,7 @@ impl TokenManager {
 
     pub(crate) async fn begin_device_login(&self) -> DeviceLoginSession {
         let (generation, cancel) = self.login_attempts.lock().await.begin();
-        DeviceLoginSession {
-            generation,
-            cancel,
-            builder: new_device_builder(),
-            coordinator: self.login_attempts.clone(),
-        }
+        DeviceLoginSession::new(generation, cancel, self.login_attempts.clone())
     }
 
     pub(crate) async fn cancel_device_login(&self) -> bool {
@@ -813,12 +946,14 @@ impl TokenManager {
                 current.public = public_from_twitch_token(
                     confirmed.clone(),
                     Some(current.public.profile_image_url.clone()),
+                    None,
                 );
                 current.twitch = confirmed;
                 state.dirty = true;
                 self.persist_runtime_state(&state)
                     .map_err(|_| RecoveryError::RetryLater(AuthIssue::retry("persistence")))?;
                 state.dirty = false;
+                self.notify_change();
                 Ok(())
             }
             Err(ValidationError::NotAuthorized) => self
@@ -830,6 +965,17 @@ impl TokenManager {
             }
             Err(_) => Err(RecoveryError::RetryLater(AuthIssue::retry("validation"))),
         }
+    }
+
+    pub(crate) async fn validate_active_token_now(&self) -> Result<(), RecoveryError> {
+        let Some(snapshot) = self.active_snapshot().await else {
+            return Err(RecoveryError::SessionChanged);
+        };
+        let options = MaintenanceOptions {
+            validate: true,
+            ..self.maintenance_options()
+        };
+        self.maintain(&snapshot.identity, options).await.map(|_| ())
     }
 
     #[cfg(debug_assertions)]
@@ -946,11 +1092,16 @@ impl TokenManager {
         identity: &TokenIdentity,
         options: MaintenanceOptions,
     ) -> Result<TokenSnapshot, RecoveryError> {
-        self.maintenance
+        let result = self
+            .maintenance
             .run(&self.state, &self.client, identity, options, |state| {
                 self.persist_runtime_state(state)
             })
-            .await
+            .await;
+        if result.is_ok() {
+            self.notify_change();
+        }
+        result
     }
 
     fn persist_runtime_state(&self, state: &TokenManagerState) -> Result<(), String> {
@@ -998,7 +1149,7 @@ impl TokenManager {
                     .get(&user_id)
                     .map(|token| token.public.profile_image_url.clone())
             });
-            let public = public_from_twitch_token(token.clone(), profile_image_url);
+            let public = public_from_twitch_token(token.clone(), profile_image_url, None);
             let identity = state.next_identity(user_id.clone(), None);
 
             state.tokens.insert(
@@ -1019,6 +1170,21 @@ impl TokenManager {
         state.dirty = true;
         self.persist_runtime_state(&state)?;
         state.dirty = false;
+        self.notify_change();
+        Ok(public)
+    }
+
+    pub(crate) async fn replace_active_twitch_token_in_place(
+        &self,
+        expected: &TokenIdentity,
+        token: twitch_oauth2::UserToken,
+    ) -> Result<types::UserToken, String> {
+        let mut state = self.state.lock().await;
+        let (_, public) = replace_token_in_place_in_state(&mut state, expected, token)?;
+        state.dirty = true;
+        self.persist_runtime_state(&state)?;
+        state.dirty = false;
+        self.notify_change();
         Ok(public)
     }
 
@@ -1204,7 +1370,7 @@ mod tests {
         state.tokens.insert(
             "1".to_owned(),
             ManagedToken {
-                public: public_from_twitch_token(token.clone(), None),
+                public: public_from_twitch_token(token.clone(), None, None),
                 twitch: token,
                 identity: identity.clone(),
                 last_failure: None,
@@ -1598,6 +1764,7 @@ mod tests {
             refresh_token: Some(format!("refresh-{user_id}")),
             expires_in: 3600,
             profile_image_url: format!("https://example.com/{login}.png"),
+            scopes: None,
         }
     }
 
@@ -1834,5 +2001,131 @@ mod tests {
         assert_eq!(step, DeviceLoginStep::Cancelled);
         assert!(cancel_task.await.unwrap());
         assert!(!session.release().await);
+    }
+
+    #[test]
+    fn default_scopes_include_all_viewer_and_moderation_permissions() {
+        let scopes = desired_scope_names();
+        for expected in [
+            "user:read:chat",
+            "user:write:chat",
+            "user:read:follows",
+            "user:read:emotes",
+            "user:read:blocked_users",
+            "user:read:subscriptions",
+            "user:read:moderated_channels",
+            "moderator:manage:banned_users",
+            "moderator:manage:chat_messages",
+            "moderator:manage:chat_settings",
+            "moderator:read:blocked_terms",
+            "moderator:read:unban_requests",
+            "moderator:read:warnings",
+            "moderator:read:moderators",
+            "moderator:read:vips",
+        ] {
+            assert!(
+                scopes.contains(&expected.to_owned()),
+                "missing expected default scope {expected}"
+            );
+        }
+        assert_eq!(scopes.len(), 15);
+    }
+
+    #[tokio::test]
+    async fn periodic_validation_updates_confirmed_scopes_without_refresh() {
+        let (state, identity) = runtime_state(Duration::from_secs(3600));
+        state
+            .lock()
+            .await
+            .tokens
+            .get_mut("1")
+            .unwrap()
+            .public
+            .scopes = None;
+        let client = ScriptedClient::new([ScriptStep::Response(
+            200,
+            r#"{"client_id":"client","login":"first","scopes":["user:read:chat","moderator:manage:chat_messages"],"user_id":"1","expires_in":3600}"#,
+        )]);
+        let writes = AtomicUsize::new(0);
+        let result = TokenMaintenance::default()
+            .run(
+                &state,
+                &client,
+                &identity,
+                MaintenanceOptions {
+                    validate: true,
+                    ..options(false)
+                },
+                |_| {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(client.requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            state.lock().await.tokens["1"].public.scopes.as_deref(),
+            Some(
+                &[
+                    "moderator:manage:chat_messages".to_owned(),
+                    "user:read:chat".to_owned()
+                ][..]
+            )
+        );
+        assert_eq!(result.token.scopes().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn replace_token_in_place_preserves_session_and_rejects_mismatch() {
+        let (state, identity) = runtime_state(Duration::from_secs(3600));
+        {
+            let mut locked = state.lock().await;
+            locked.tokens.get_mut("1").unwrap().public.profile_image_url =
+                "https://example.com/avatar.png".to_owned();
+        }
+        let upgraded = UserToken::from_existing_unchecked(
+            "upgraded-access",
+            Some("upgraded-refresh".into()),
+            "client",
+            None,
+            "first".into(),
+            "1".into(),
+            Some(vec![Scope::UserReadChat, Scope::ModeratorManageBannedUsers]),
+            Some(Duration::from_secs(7200)),
+        );
+        let (next_identity, public) = {
+            let mut locked = state.lock().await;
+            replace_token_in_place_in_state(&mut locked, &identity, upgraded).unwrap()
+        };
+        assert_eq!(next_identity.session, identity.session);
+        assert_ne!(next_identity.generation, identity.generation);
+        assert_eq!(public.profile_image_url, "https://example.com/avatar.png");
+        assert_eq!(
+            public.scopes.as_deref(),
+            Some(
+                &[
+                    "moderator:manage:banned_users".to_owned(),
+                    "user:read:chat".to_owned()
+                ][..]
+            )
+        );
+
+        let wrong_user = UserToken::from_existing_unchecked(
+            "other-access",
+            Some("other-refresh".into()),
+            "client",
+            None,
+            "second".into(),
+            "2".into(),
+            Some(vec![Scope::UserReadChat]),
+            Some(Duration::from_secs(7200)),
+        );
+        let err = {
+            let mut locked = state.lock().await;
+            replace_token_in_place_in_state(&mut locked, &identity, wrong_user).unwrap_err()
+        };
+        assert!(err.contains("different account"));
     }
 }

@@ -31,6 +31,7 @@
 		updateAppSettings
 	} from '#lib/stores/settings.svelte.ts';
 	import SettingRow from './setting-row.svelte';
+	import AccountPermissionsSetting from './account-permissions-setting.svelte';
 	import {
 		NETWORK_STATUS_CONTEXT,
 		type NetworkStatusController
@@ -107,6 +108,17 @@
 			.split(/\s+/)
 			.every((term) =>
 				'emotes reset clear emote usage history most used frequency counts'.includes(term)
+			)
+	);
+	let accountPermissionsMatch = $derived(
+		query
+			.trim()
+			.toLowerCase()
+			.split(/\s+/)
+			.every((term) =>
+				'app account twitch permissions scopes scope reauthorize token login moderation moderator'.includes(
+					term
+				)
 			)
 	);
 	$effect(() => {
@@ -304,7 +316,7 @@
 						</h2>
 						<p class="text-muted-foreground mt-1 text-sm">
 							{searching
-								? `${results.length + (modelsMatch ? 1 : 0) + (emoteUsageResetMatch ? 1 : 0)} matching results`
+								? `${results.length + (modelsMatch ? 1 : 0) + (emoteUsageResetMatch ? 1 : 0) + (accountPermissionsMatch ? 1 : 0)} matching results`
 								: selected === 'translation' && advanced
 									? 'Additional translation settings.'
 									: category.description}
@@ -349,13 +361,14 @@
 					</p>{/if}
 				{#key resetVersion}
 					{#if searching}
-						{#if results.length > 0 || modelsMatch || emoteUsageResetMatch}
+						{#if results.length > 0 || modelsMatch || emoteUsageResetMatch || accountPermissionsMatch}
 							<div class="divide-y overflow-hidden rounded-lg border">
 								{#each results as control (control.id)}<SettingRow
 										{control}
 										{translationSession}
 										showCategory
 									/>{/each}
+								{#if accountPermissionsMatch}<AccountPermissionsSetting showCategory />{/if}
 								{#if emoteUsageResetMatch}{@render emoteUsageResetRow(true)}{/if}
 								{#if modelsMatch}<div class="flex items-center justify-between gap-4 px-4 py-4">
 										<div>
@@ -435,6 +448,14 @@
 								</div>
 							</div>
 						{/each}
+						{#if selected === 'app'}
+							<div class="flex flex-col gap-2" data-settings-section="Account & permissions">
+								<h3 class="text-muted-foreground text-xs font-medium">Account & permissions</h3>
+								<div class="divide-y overflow-hidden rounded-lg border">
+									<AccountPermissionsSetting />
+								</div>
+							</div>
+						{/if}
 						{#if extraControls.length > 0}
 							<Button
 								variant="ghost"

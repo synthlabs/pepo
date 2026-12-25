@@ -30,6 +30,7 @@ use twitch_api::HelixClient;
 
 pub(in crate::chat) mod admission;
 mod directory;
+pub(crate) mod moderation;
 
 const TWITCH: ProviderId = ProviderId::TWITCH;
 
@@ -272,6 +273,17 @@ async fn start_twitch_session(
                         ));
                         break;
                     }
+                    eventsub::EventSubMessage::DetailedModerationRevoked {
+                        broadcaster_id,
+                        status,
+                    } => {
+                        chat_engine_ref.report_channel_moderation_loss(
+                            TWITCH,
+                            &broadcaster_id,
+                            status,
+                        );
+                        chat_engine_ref.request_moderation_refresh();
+                    }
                     eventsub::EventSubMessage::Chat(event) => {
                         let outcome = ingress.submit(event);
                         if let IngestOutcome::Accepted(Some(alert)) = outcome {
@@ -337,6 +349,19 @@ async fn start_twitch_session(
         });
         tasks.extend([validation]);
     }
+
+    let moderation_app = app_handle.clone();
+    let moderation_engine = chat_engine.clone();
+    let moderation_account = account.id.clone();
+    let moderation_wake = chat_engine.moderation_refresh_wake();
+    tasks.extend([tauri::async_runtime::spawn(
+        moderation::run_twitch_moderation_coordinator(
+            moderation_app,
+            moderation_engine,
+            moderation_account,
+            moderation_wake,
+        ),
+    )]);
 
     let poll_app = app_handle.clone();
     tasks.extend([tauri::async_runtime::spawn(async move {
@@ -483,6 +508,15 @@ impl ChatProvider for TwitchChatProvider {
 
     fn reconcile_rooms(&self, app: AppHandle, engine: Arc<ChatEngine>) -> JoinHandle<()> {
         admission::reconcile(app, engine)
+    }
+
+    fn refresh_moderation_capabilities<'a>(
+        &self,
+        _app: &'a AppHandle,
+        engine: &'a Arc<ChatEngine>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        engine.request_moderation_refresh();
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn stop_session(&self, app: &AppHandle) {

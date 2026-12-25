@@ -15,7 +15,8 @@ const token: UserToken = {
 	user_id: '1234',
 	refresh_token: 'refresh',
 	expires_in: 3600,
-	profile_image_url: ''
+	profile_image_url: '',
+	scopes: null
 };
 
 function authState(state: Partial<AuthState>): AuthState {

@@ -987,6 +987,21 @@ impl EmoteProviderId {
     }
 }
 
+pub fn normalize_scope_strings<I, S>(scopes: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut normalized: Vec<String> = scopes
+        .into_iter()
+        .map(|scope| scope.as_ref().trim().to_ascii_lowercase())
+        .filter(|scope| !scope.is_empty())
+        .collect();
+    normalized.sort();
+    normalized.dedup();
+    normalized
+}
+
 #[derive(Clone, Serialize, Deserialize, Type)]
 pub struct UserToken {
     /// The access token used to authenticate requests with
@@ -1001,6 +1016,9 @@ pub struct UserToken {
     pub expires_in: u64,
     #[serde(default)]
     pub profile_image_url: String,
+    /// Confirmed OAuth scopes granted to this token, or `None` for legacy tokens not yet validated.
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
 }
 
 impl core::fmt::Debug for UserToken {
@@ -1013,6 +1031,7 @@ impl core::fmt::Debug for UserToken {
             refresh_token: _,
             expires_in,
             profile_image_url,
+            scopes,
         } = self;
         f.debug_struct("UserToken")
             .field("access_token", &"********")
@@ -1022,12 +1041,23 @@ impl core::fmt::Debug for UserToken {
             .field("refresh_token", &"********")
             .field("expires_in", &expires_in)
             .field("profile_image_url", &profile_image_url)
+            .field("scopes", &scopes)
             .finish()
     }
 }
 
 impl UserToken {
     pub fn from_twitch_token(token: twitch_oauth2::UserToken) -> UserToken {
+        let scopes = Some(normalize_scope_strings(
+            token.scopes().iter().map(twitch_oauth2::Scope::as_str),
+        ));
+        Self::from_twitch_token_with_scopes(token, scopes)
+    }
+
+    pub fn from_twitch_token_with_scopes(
+        token: twitch_oauth2::UserToken,
+        scopes: Option<Vec<String>>,
+    ) -> UserToken {
         UserToken {
             access_token: token.access_token.secret().to_string(),
             client_id: token.client_id().to_string(),
@@ -1043,6 +1073,7 @@ impl UserToken {
             ),
             expires_in: token.expires_in().as_secs(),
             profile_image_url: String::new(),
+            scopes: scopes.map(normalize_scope_strings),
         }
     }
 
@@ -1054,6 +1085,12 @@ impl UserToken {
         {
             return None;
         }
+        let scopes = self.scopes.map(|scopes| {
+            normalize_scope_strings(scopes)
+                .into_iter()
+                .map(twitch_oauth2::Scope::parse)
+                .collect()
+        });
         Some(twitch_oauth2::UserToken::from_existing_unchecked(
             self.access_token,
             self.refresh_token
@@ -1063,7 +1100,7 @@ impl UserToken {
             None,
             self.login.into(),
             self.user_id.into(),
-            None,
+            scopes,
             Some(Duration::from_secs(self.expires_in)),
         ))
     }
@@ -1071,22 +1108,7 @@ impl UserToken {
 
 impl From<twitch_oauth2::UserToken> for UserToken {
     fn from(item: twitch_oauth2::UserToken) -> Self {
-        let item = item.clone();
-        UserToken {
-            access_token: item.access_token.secret().to_string(),
-            client_id: item.client_id().to_string(),
-            login: item.login.to_string(),
-            user_id: item.user_id.to_string(),
-            expires_in: item.expires_in().as_secs(),
-            refresh_token: Some(
-                item.refresh_token
-                    .clone()
-                    .unwrap_or("".into())
-                    .secret()
-                    .to_string(),
-            ),
-            profile_image_url: String::new(),
-        }
+        Self::from_twitch_token(item)
     }
 }
 
@@ -1822,6 +1844,7 @@ mod slow_network_settings_tests {
             user_id: "1234".into(),
             expires_in: 3600,
             profile_image_url: "saved-avatar".into(),
+            scopes: None,
         };
         let restored = saved.clone().into_unvalidated_twitch_token().unwrap();
         assert_eq!(restored.access_token.secret(), "saved-access");
@@ -1834,10 +1857,29 @@ mod slow_network_settings_tests {
         assert!(restored.scopes().is_empty());
         assert!(UserToken {
             access_token: String::new(),
-            ..saved
+            ..saved.clone()
         }
         .into_unvalidated_twitch_token()
         .is_none());
+
+        let with_scopes = UserToken {
+            scopes: Some(vec![
+                "user:read:chat".into(),
+                "moderator:manage:banned_users".into(),
+                "user:read:chat".into(),
+            ]),
+            ..saved
+        };
+        let restored_with_scopes = with_scopes.into_unvalidated_twitch_token().unwrap();
+        let restored_names: Vec<&str> = restored_with_scopes
+            .scopes()
+            .iter()
+            .map(twitch_oauth2::Scope::as_str)
+            .collect();
+        assert_eq!(
+            restored_names,
+            vec!["moderator:manage:banned_users", "user:read:chat"]
+        );
     }
     #[test]
     fn old_timeout_choices_survive_new_defaults() {

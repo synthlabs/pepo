@@ -19,6 +19,13 @@ export const commands = {
 	login: (quick: boolean, options?: InvokeOptions) => typedError<LoginOutcome, string>(__TAURI_INVOKE("login", { quick }, options)),
 	cancelLogin: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_login", undefined, options)),
 	logout: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("logout", undefined, options)),
+	startTokenUpgrade: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("start_token_upgrade", undefined, options)),
+	cancelTokenUpgrade: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("cancel_token_upgrade", undefined, options)),
+	restartTokenUpgrade: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("restart_token_upgrade", undefined, options)),
+	confirmTokenUpgradeAccountSwitch: (attemptId: number, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("confirm_token_upgrade_account_switch", { attemptId }, options)),
+	dismissTokenUpgrade: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("dismiss_token_upgrade", undefined, options)),
+	getChannelModerationCapabilities: (provider: string, broadcasterId: string, options?: InvokeOptions) => typedError<ChannelModerationCapabilities, string>(__TAURI_INVOKE("get_channel_moderation_capabilities", { provider, broadcasterId }, options)),
+	refreshModerationCapabilities: (provider: string, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("refresh_moderation_capabilities", { provider }, options)),
 	sendChatMessage: (provider: string, broadcasterId: string, message: string, diagnostics: ChatSendDiagnostics | null, options?: InvokeOptions) => typedError<null, ChatSendError>(__TAURI_INVOKE("send_chat_message", { provider, broadcasterId, message, diagnostics }, options)),
 	subscribeState: (name: string, channel: Channel<SyncMessage>, mode: DeliveryMode | null, options?: InvokeOptions) => typedError<string, SyncError>(__TAURI_INVOKE("subscribe_state", { name, channel, mode }, options)),
 	unsubscribeState: (name: string, subscriberId: string, options?: InvokeOptions) => typedError<boolean, SyncError>(__TAURI_INVOKE("unsubscribe_state", { name, subscriberId }, options)),
@@ -108,6 +115,17 @@ export type AppearanceSettings = {
 };
 
 export type AppearanceTheme = "system" | "light" | "dark";
+
+export type AuthPermissionsState = {
+	account_user_id: string | null,
+	account_login: string | null,
+	scope_status: ScopeSyncStatus,
+	desired_scopes: string[],
+	granted_scopes: string[] | null,
+	missing_scopes: string[],
+	extra_scopes: string[],
+	upgrade: TokenUpgradeState,
+};
 
 export type AuthPhase = "unauthorized" | "waitingForDeviceCode" | "showingDeviceCode" | "waitingForAuth" | "failedAuth" | "authorized";
 
@@ -251,6 +269,19 @@ export type ChannelMessageType =
 /**  A message sent with effects */
 "power_ups_message_effect";
 
+export type ChannelModerationCapabilities = {
+	role: ChannelModerationRole,
+	role_source: ModerationRoleSource,
+	can_delete_messages: boolean,
+	can_ban_and_timeout: boolean,
+	can_manage_chat_settings: boolean,
+	can_subscribe_detailed_moderation: boolean,
+	detailed_ingestion: DetailedModerationAuthState,
+	missing_scopes: string[],
+};
+
+export type ChannelModerationRole = "unknown" | "viewer" | "moderator" | "broadcaster";
+
 export type ChannelStatus = {
 	broadcaster_id: string,
 	login: string,
@@ -380,6 +411,8 @@ export type DesktopNotificationStatus = {
 	permission: DesktopNotificationPermission,
 	sound_disabled: boolean,
 };
+
+export type DetailedModerationAuthState = { kind: "eligible" } | { kind: "ineligible_role" } | { kind: "role_unknown" } | { kind: "missing_scopes"; missing: string[] } | { kind: "permission_revoked"; reason: string };
 
 export type DiagnosticsSettings = {
 	capture_window_errors: boolean,
@@ -547,7 +580,13 @@ export type MentionUser = {
 	color: string | null,
 };
 
+export type ModeratedChannelsSyncStatus = "idle" | "loading" | "ready" | "missing_scope" | "error";
+
 export type ModerationAction = { type: "message_deleted"; target: ModerationUser; message_id: string } | { type: "user_messages_cleared"; target: ModerationUser } | { type: "chat_cleared" };
+
+export type ModerationCapabilitiesState = {
+	providers: { [key in string]: ProviderModerationState },
+};
 
 export type ModerationEvent = {
 	notification_id: string,
@@ -556,6 +595,20 @@ export type ModerationEvent = {
 	broadcaster_user_login: string,
 	broadcaster_user_name: string,
 	action: ModerationAction,
+};
+
+export type ModerationRoleSource = "unavailable" | "broadcaster_match" | "moderated_channels_api" | "provider_static" | "revoked";
+
+export type ModerationScopeGrants = {
+	scopes_known: boolean,
+	read_moderated_channels: boolean,
+	manage_banned_users: boolean,
+	manage_chat_messages: boolean,
+	manage_chat_settings: boolean,
+	detailed_moderation_events: boolean,
+	missing_action_scopes: string[],
+	missing_chat_settings_scopes: string[],
+	missing_detailed_event_scopes: string[],
 };
 
 export type ModerationUser = {
@@ -623,6 +676,13 @@ export type ProviderEngineStatus = {
 	status: EngineStatus,
 };
 
+export type ProviderModerationState = {
+	account_user_id: string | null,
+	grants: ModerationScopeGrants,
+	moderated_channels_status: ModeratedChannelsSyncStatus,
+	channels: { [key in string]: ChannelModerationCapabilities },
+};
+
 export type ProviderSettings = {
 	http_connect_timeout_secs: number,
 	http_request_timeout_secs: number,
@@ -632,6 +692,8 @@ export type ProviderSettings = {
 };
 
 export type ReduceMotionPreference = "system" | "on" | "off";
+
+export type ScopeSyncStatus = "unknown" | "up_to_date" | "update_available";
 
 export type SessionGoLiveNotification = {
 	sequence: number,
@@ -765,6 +827,8 @@ export type TextFragment = {
 
 export type TimestampStyle = "short" | "medium" | "long" | "full";
 
+export type TokenUpgradeState = { kind: "idle" } | { kind: "starting"; attempt_id: number } | { kind: "showing_device_code"; attempt_id: number; device_code: string; verification_uri: string } | { kind: "waiting_for_auth"; attempt_id: number; device_code: string; verification_uri: string } | { kind: "account_mismatch"; attempt_id: number; expected_user_id: string; expected_login: string; received_user_id: string; received_login: string } | { kind: "completed"; attempt_id: number; login: string; switched_account: boolean } | { kind: "failed"; attempt_id: number; error: string };
+
 export type TranslationQueuePolicy = "newest_first" | "oldest_first";
 
 export type TranslationSettings = {
@@ -844,6 +908,8 @@ export type UserToken = {
 	refresh_token: string | null,
 	expires_in: number,
 	profile_image_url?: string,
+	/**  Confirmed OAuth scopes granted to this token, or `None` for legacy tokens not yet validated. */
+	scopes?: string[] | null,
 };
 
 export type VisibleMentionAlertMode = "off" | "sound_only" | "desktop_alert";

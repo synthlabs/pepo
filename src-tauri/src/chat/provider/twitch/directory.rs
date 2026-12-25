@@ -790,6 +790,7 @@ async fn poll_channel_cache_with_token(
                 }
             }
             polling_engine.wake();
+            polling_engine.request_moderation_refresh();
             app_handle
                 .state::<NetworkRuntime>()
                 .recovered(app_handle, "channels.refresh");

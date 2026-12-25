@@ -19,6 +19,7 @@ use crate::emote::usage::EmoteUsageTracker;
 use crate::emotemanager::EmoteManager;
 use crate::types::{AppSettings, AuthState, ChannelCache};
 
+mod auth_permissions;
 mod badgemanager;
 mod badgepersist;
 mod cache_db;
@@ -249,6 +250,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .typ::<types::AuthState>()
         .typ::<types::AuthPhase>()
         .typ::<types::LoginOutcome>()
+        .typ::<auth_permissions::AuthPermissionsState>()
+        .typ::<auth_permissions::ScopeSyncStatus>()
+        .typ::<auth_permissions::TokenUpgradeState>()
+        .typ::<chat::moderation::ChannelModerationRole>()
+        .typ::<chat::moderation::ModerationRoleSource>()
+        .typ::<chat::moderation::ModeratedChannelsSyncStatus>()
+        .typ::<chat::moderation::ModerationScopeGrants>()
+        .typ::<chat::moderation::DetailedModerationAuthState>()
+        .typ::<chat::moderation::ChannelModerationCapabilities>()
+        .typ::<chat::moderation::ProviderModerationState>()
+        .typ::<chat::moderation::ModerationCapabilitiesState>()
         .typ::<types::ChannelCache>()
         .typ::<types::ChannelCacheLoadState>()
         .typ::<chat::runtime::ProviderEngineStatus>()
@@ -273,6 +285,13 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             login,
             cancel_login,
             logout,
+            auth_permissions::start_token_upgrade,
+            auth_permissions::cancel_token_upgrade,
+            auth_permissions::restart_token_upgrade,
+            auth_permissions::confirm_token_upgrade_account_switch,
+            auth_permissions::dismiss_token_upgrade,
+            chat::runtime::get_channel_moderation_capabilities,
+            chat::runtime::refresh_moderation_capabilities,
             send_chat_message,
             tauri_svelte_synced_store::commands::subscribe_state,
             tauri_svelte_synced_store::commands::unsubscribe_state,
@@ -641,6 +660,9 @@ async fn clear_auth_for_engine(
     if let Some(desktop) = app_handle.try_state::<DesktopNotifications>() {
         desktop.clear_pending_channel();
     }
+    if let Some(upgrade) = app_handle.try_state::<auth_permissions::TokenUpgradeRuntime>() {
+        upgrade.on_auth_cleared(app_handle).await;
+    }
     app_handle.state::<NetworkRuntime>().reset(app_handle);
     let state_syncer = app_handle.state::<StateSyncer>();
 
@@ -811,13 +833,18 @@ impl inbound::Scrubber<tauri::Wry> for PepoScrubber {
     fn scrub(&self, app: &AppHandle) -> Result<Option<serde_json::Value>, String> {
         let state_syncer = app.state::<StateSyncer>();
         let auth_state = state_syncer.snapshot::<AuthState>("auth_state");
+        let auth_permissions = state_syncer.snapshot::<auth_permissions::AuthPermissionsState>(
+            auth_permissions::AUTH_PERMISSIONS_KEY,
+        );
         let settings = app_settings(state_syncer.inner());
         let mut value = serde_json::json!({
             "auth_state": auth_state,
+            "auth_permissions": auth_permissions,
             "app_settings": settings,
         });
 
         scrub_auth_state_json(&mut value);
+        auth_permissions::scrub_auth_permissions_json(&mut value);
 
         Ok(Some(value))
     }
@@ -990,6 +1017,18 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
                 chat::notifications::SESSION_NOTIFICATIONS_KEY,
                 chat::notifications::SessionNotificationsState::default(),
             );
+            state_syncer.set(
+                auth_permissions::AUTH_PERMISSIONS_KEY,
+                auth_permissions::build_permissions_state(
+                    None,
+                    auth_permissions::TokenUpgradeState::Idle,
+                ),
+            );
+            state_syncer.set(
+                chat::moderation::MODERATION_CAPABILITIES_KEY,
+                chat::moderation::ModerationCapabilitiesState::default(),
+            );
+            app.manage(auth_permissions::TokenUpgradeRuntime::default());
             let settings = hydrate_app_settings(app.handle(), &state_syncer, &sync_filename);
             app.manage(cache_db::MetadataCacheDb::open_for_app(
                 app.handle(),
@@ -1084,8 +1123,26 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
             app.manage(emote_usage);
 
             let token_manager = TokenManager::new(client.clone(), app.handle().clone());
+            let mut token_changes = token_manager.subscribe_changes();
             app.manage(token_manager);
             app.manage(client);
+
+            // Keep auth_permissions synced whenever the active token or its confirmed scopes change.
+            {
+                let permissions_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    permissions_app
+                        .state::<auth_permissions::TokenUpgradeRuntime>()
+                        .sync_from_token_manager(&permissions_app)
+                        .await;
+                    while token_changes.changed().await.is_ok() {
+                        permissions_app
+                            .state::<auth_permissions::TokenUpgradeRuntime>()
+                            .sync_from_token_manager(&permissions_app)
+                            .await;
+                    }
+                });
+            }
 
             // Single long-lived token maintenance loop; see token_refresh_supervisor.
             tauri::async_runtime::spawn(token_refresh_supervisor(app.handle().clone()));
@@ -1124,6 +1181,18 @@ mod tests {
         assert!(generated.contains("\"unwatch_map_keys\""));
         assert!(generated.contains("\"update_state\""));
         assert!(generated.contains("\"cancel_login\""));
+        assert!(generated.contains("\"start_token_upgrade\""));
+        assert!(generated.contains("\"cancel_token_upgrade\""));
+        assert!(generated.contains("\"restart_token_upgrade\""));
+        assert!(generated.contains("\"confirm_token_upgrade_account_switch\""));
+        assert!(generated.contains("\"dismiss_token_upgrade\""));
+        assert!(generated.contains("\"get_channel_moderation_capabilities\""));
+        assert!(generated.contains("\"refresh_moderation_capabilities\""));
+        assert!(generated.contains("AuthPermissionsState"));
+        assert!(generated.contains("TokenUpgradeState"));
+        assert!(generated.contains("ModerationCapabilitiesState"));
+        assert!(generated.contains("ChannelModerationCapabilities"));
+        assert!(generated.contains("DetailedModerationAuthState"));
         assert!(generated.contains("\"relaunch_after_update\""));
         assert!(generated.contains("\"reset_emote_usage\""));
         assert!(generated.contains("EmoteSearchSortOrder"));
@@ -1216,6 +1285,7 @@ mod tests {
             refresh_token: Some("refresh".to_owned()),
             expires_in: 3600,
             profile_image_url: String::new(),
+            scopes: None,
         }
     }
 

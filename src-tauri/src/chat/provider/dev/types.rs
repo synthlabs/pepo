@@ -1,15 +1,25 @@
 use crate::badgemanager::BadgeSet;
+use crate::chat::moderation::{ChannelModerationCapabilities, ChannelModerationRole};
 use crate::emote::Emote;
 use crate::message::MessagePart;
 use crate::types::{ChannelMessageType, ChannelStatus, ChatRoomInfo, Stream};
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
-#[allow(dead_code, reason = "role metadata for follow-up dev channel drivers")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DevChannelRole {
     Viewer,
     Moderator,
     Broadcaster,
+}
+
+impl From<DevChannelRole> for ChannelModerationRole {
+    fn from(role: DevChannelRole) -> Self {
+        match role {
+            DevChannelRole::Viewer => Self::Viewer,
+            DevChannelRole::Moderator => Self::Moderator,
+            DevChannelRole::Broadcaster => Self::Broadcaster,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +77,10 @@ impl DevChannelCapabilities {
             can_moderate: true,
             viewer_badges: vec![DevBadgeSpec::new("broadcaster", "1")],
         }
+    }
+
+    pub fn to_moderation_capabilities(&self) -> ChannelModerationCapabilities {
+        ChannelModerationCapabilities::static_privileged(self.role.into(), self.can_moderate)
     }
 }
 

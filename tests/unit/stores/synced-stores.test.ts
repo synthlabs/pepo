@@ -68,7 +68,8 @@ describe('shared synced stores', () => {
 				user_id: '42',
 				refresh_token: 'refresh',
 				expires_in: 3600,
-				profile_image_url: ''
+				profile_image_url: '',
+				scopes: null
 			}
 		};
 		const nextCache: ChannelCache = {

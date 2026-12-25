@@ -144,7 +144,12 @@ export const commands = {
 	markSessionNotificationsRead: async () => ({ status: 'ok', data: null }),
 	clearSessionNotifications: async () => ({ status: 'ok', data: null }),
 	takePendingNotificationChannel: async () => null,
-	openUserCard: async () => ({ status: 'ok', data: null })
+	openUserCard: async () => ({ status: 'ok', data: null }),
+	startTokenUpgrade: async () => ({ status: 'ok', data: null }),
+	cancelTokenUpgrade: async () => ({ status: 'ok', data: null }),
+	restartTokenUpgrade: async () => ({ status: 'ok', data: null }),
+	confirmTokenUpgradeAccountSwitch: async () => ({ status: 'ok', data: null }),
+	dismissTokenUpgrade: async () => ({ status: 'ok', data: null })
 };
 export async function listen(name: string, callback: (event: any) => void) {
 	native.listeners.set(name, callback);
