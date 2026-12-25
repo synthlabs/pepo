@@ -55,6 +55,7 @@ export interface ContentOverlayOpenOptions {
 	resolveCloseTargetRect?: (() => MorphRect | null) | null;
 	settingsCategory?: SettingsCategory | null;
 	notificationsFilter?: NotificationFilter | null;
+	openFocusSelector?: string | null;
 	preserveTrail?: boolean;
 	backLabel?: string;
 	predecessorFocusTarget?: string | null;
@@ -158,6 +159,10 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 	detachHistory(bridge?: OverlayHistoryBridge): void {
 		if (bridge && this.history !== bridge) return;
 		this.history = null;
+	}
+
+	peekPendingOpenFocusSelector(): string | null {
+		return this.pendingOpenFocusSelector;
 	}
 
 	consumePendingOpenFocusSelector(): string | null {
@@ -303,6 +308,9 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 				this.notificationsFilter = options.notificationsFilter;
 				this.updateActivePanelEntry(panel, { notificationsFilter: options.notificationsFilter });
 			}
+			if (options.openFocusSelector !== undefined) {
+				this.pendingOpenFocusSelector = options.openFocusSelector;
+			}
 			this.focusToken += 1;
 			this.history?.arm();
 			return;
@@ -334,6 +342,7 @@ export class ContentOverlayController<T extends string = AppOverlayPanel> {
 		this.panel = panel;
 		this.settingsCategory = nextEntry.settingsCategory;
 		this.notificationsFilter = nextEntry.notificationsFilter;
+		this.pendingOpenFocusSelector = options.openFocusSelector ?? null;
 		this.sourceRect = options.sourceRect ? { ...options.sourceRect } : null;
 		this.openTransition = 'expand';
 		this.openSequence += 1;

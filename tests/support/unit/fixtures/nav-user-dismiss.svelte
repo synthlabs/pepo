@@ -2,6 +2,7 @@
 	import { setContext, untrack } from 'svelte';
 	import * as Sidebar from '#lib/components/ui/sidebar/index.ts';
 	import NavUser from '#lib/components/nav-user.svelte';
+	import type { AuthPhase } from '#lib/bindings.ts';
 	import {
 		CONTENT_OVERLAY_CONTEXT,
 		type AppOverlayPanel,
@@ -10,10 +11,12 @@
 
 	let {
 		inChat = false,
+		authPhase = 'authorized',
 		contentOverlay,
 		onlogout = () => {}
 	}: {
 		inChat?: boolean;
+		authPhase?: AuthPhase;
 		contentOverlay?: ContentOverlayController<AppOverlayPanel>;
 		onlogout?: () => void;
 	} = $props();
@@ -29,7 +32,7 @@
 	<NavUser
 		accounts={[{ id: '1', login: 'jerod', avatar: '' }]}
 		activeAccountId="1"
-		authPhase="authorized"
+		{authPhase}
 		{onlogout}
 	/>
 	<main data-app-main tabindex="-1">

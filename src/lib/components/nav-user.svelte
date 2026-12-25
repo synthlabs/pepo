@@ -35,7 +35,9 @@
 	import { useSidebar } from '#lib/components/ui/sidebar/index.ts';
 	import Bell from '@lucide/svelte/icons/bell';
 	import Bug from '@lucide/svelte/icons/bug';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
+	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -43,12 +45,14 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { ReportWizard } from '$utils/inbound';
 	import TwitchIcon from '#lib/resources/twitch.svelte';
+	import { authPermissions, hasScopeUpdateAvailable } from '#lib/stores/auth-permissions.svelte.ts';
 	import {
 		countUnreadNotifications,
 		formatAvatarUnreadBadge,
 		formatMenuUnreadBadge,
 		sessionNotifications
 	} from '#lib/stores/notifications.svelte.ts';
+	import type { SettingsCategory } from '#lib/settings/controls.ts';
 	import type { AuthPhase } from '#lib/bindings.ts';
 
 	interface NavAccount {
@@ -81,7 +85,7 @@
 	let morphingFromOverlay = $state(false);
 	let menuCloseAction: 'dismiss' | 'handoff' | 'external-focus' = 'dismiss';
 	let externalFocusTarget: HTMLElement | null = null;
-	let pendingReturnFocusItem: AppOverlayPanel | null = null;
+	let pendingReturnFocusItem: 'settings' | 'notifications' | 'permissions-update' | null = null;
 	let openedSheetForBackReturn = false;
 	let awaitingMenuPlacement = $state(false);
 	let triggerEl = $state<HTMLButtonElement | null>(null);
@@ -186,7 +190,9 @@
 			openedSheetForBackReturn = consumed.openedMobileSheet;
 			mobileSheetOpenedByReturn = consumed.openedMobileSheet;
 			pendingReturnFocusItem =
-				consumed.focusTarget === 'settings' || consumed.focusTarget === 'notifications'
+				consumed.focusTarget === 'settings' ||
+				consumed.focusTarget === 'notifications' ||
+				consumed.focusTarget === 'permissions-update'
 					? consumed.focusTarget
 					: null;
 			morphingToOverlay = false;
@@ -269,7 +275,14 @@
 		};
 	});
 
-	function openOverlayPanel(panel: AppOverlayPanel) {
+	function openOverlayPanel(
+		panel: AppOverlayPanel,
+		options: {
+			settingsCategory?: SettingsCategory;
+			openFocusSelector?: string;
+			predecessorFocusTarget?: 'settings' | 'notifications' | 'permissions-update';
+		} = {}
+	) {
 		if (!contentOverlay) return;
 		const sourceRect = captureElementRect(menuContentEl);
 		if (sourceRect) {
@@ -289,9 +302,19 @@
 			sourceRect,
 			resolveReturnFocusEl: () => resolveAppDismissFocusTarget(),
 			resolveCloseTargetRect: resolveMenuCornerAnchorRect,
+			settingsCategory: options.settingsCategory,
+			openFocusSelector: options.openFocusSelector,
 			preserveTrail: true,
 			backLabel: panel === 'notifications' ? 'Back to Notifications' : 'Back to Settings',
-			predecessorFocusTarget: panel
+			predecessorFocusTarget: options.predecessorFocusTarget ?? panel
+		});
+	}
+
+	function openAccountPermissionsSettings() {
+		openOverlayPanel('settings', {
+			settingsCategory: 'app',
+			openFocusSelector: '[data-update-permissions-button]',
+			predecessorFocusTarget: 'permissions-update'
 		});
 	}
 
@@ -325,6 +348,9 @@
 		activeAccount ? accounts.filter((account) => account.id !== activeAccount.id) : accounts
 	);
 	let isSignedIn = $derived(authPhase === 'authorized' && !!activeAccount);
+	let permissionsUpdateAvailable = $derived(
+		isSignedIn && hasScopeUpdateAvailable(authPermissions.obj)
+	);
 	// TODO: replace this frontend-only check with backend refresh/validation health.
 	let authStatus = $derived(
 		isSignedIn
@@ -443,7 +469,7 @@
 						data-account-menu-content
 						data-morphing-to-overlay={morphingToOverlay ? 'true' : undefined}
 						data-morphing-from-overlay={morphingFromOverlay ? 'true' : undefined}
-						class="morph-popover border-border/80 bg-popover w-68 rounded-lg p-1.5 shadow-xl data-[morphing-to-overlay=true]:pointer-events-none! data-[morphing-to-overlay=true]:border-transparent data-[morphing-to-overlay=true]:bg-transparent data-[morphing-to-overlay=true]:shadow-none"
+						class="morph-popover border-border/80 bg-popover w-72 rounded-lg p-1.5 shadow-xl data-[morphing-to-overlay=true]:pointer-events-none! data-[morphing-to-overlay=true]:border-transparent data-[morphing-to-overlay=true]:bg-transparent data-[morphing-to-overlay=true]:shadow-none"
 						side={sidebar.isMobile ? 'bottom' : 'right'}
 						align="end"
 						sideOffset={sidebarSideOffset}
@@ -452,10 +478,16 @@
 							pendingReturnFocusItem = null;
 							if (!item) return;
 							const selector =
-								item === 'settings'
-									? '[data-account-menu-settings]'
-									: '[data-account-menu-notifications]';
-							const target = menuContentEl?.querySelector<HTMLElement>(selector);
+								item === 'permissions-update'
+									? '[data-account-menu-permissions-update]'
+									: item === 'settings'
+										? '[data-account-menu-settings]'
+										: '[data-account-menu-notifications]';
+							const target =
+								menuContentEl?.querySelector<HTMLElement>(selector) ??
+								(item === 'permissions-update'
+									? menuContentEl?.querySelector<HTMLElement>('[data-account-menu-settings]')
+									: null);
 							if (target) {
 								event.preventDefault();
 								target.focus({ preventScroll: true });
@@ -496,24 +528,42 @@
 						}}
 					>
 						<div class="morph-popover-inner">
-							<DropdownMenu.Label class="p-0 font-normal">
-								<div class="flex items-center gap-3 px-2 py-2.5 text-left">
-									<div class="relative shrink-0">
-										<Avatar.Root class="ring-primary/70 size-10 ring-2">
-											<Avatar.Image
-												src={activeAccount?.avatar ?? ''}
-												alt={activeAccount?.login ?? 'Account'}
-											/>
-											<Avatar.Fallback>{activeAccount?.login ?? '?'}</Avatar.Fallback>
-										</Avatar.Root>
-										{@render providerBadge('', 16, 'bg-background ring-2 ring-popover')}
-									</div>
-									<div class="min-w-0 flex-1">
+							<div class="flex items-center gap-3 px-2 py-2.5 text-left">
+								<div class="relative shrink-0">
+									<Avatar.Root class="ring-primary/70 size-10 ring-2">
+										<Avatar.Image
+											src={activeAccount?.avatar ?? ''}
+											alt={activeAccount?.login ?? 'Account'}
+										/>
+										<Avatar.Fallback>{activeAccount?.login ?? '?'}</Avatar.Fallback>
+									</Avatar.Root>
+									{@render providerBadge('', 16, 'bg-background ring-2 ring-popover')}
+								</div>
+								<div class="min-w-0 flex-1">
+									<DropdownMenu.Label class="p-0 font-normal">
 										<div class="flex min-w-0 items-center gap-1.5">
 											<span class="truncate text-sm font-semibold">
 												{activeAccount?.login ?? 'Account'}
 											</span>
 										</div>
+									</DropdownMenu.Label>
+									{#if permissionsUpdateAvailable}
+										<DropdownMenu.Item
+											class="group text-muted-foreground data-highlighted:text-foreground focus:text-foreground -mx-1.5 mt-0.5 gap-1 rounded-md px-1.5 py-0.5 text-xs [&_svg]:size-3.5"
+											data-account-menu-permissions-update
+											onclick={openAccountPermissionsSettings}
+										>
+											<CircleAlert
+												class="shrink-0 text-amber-600/85 dark:text-amber-400/80"
+												aria-hidden="true"
+											/>
+											<span class="truncate">Permissions update available</span>
+											<ChevronRight
+												class="text-muted-foreground/60 group-data-highlighted:text-foreground/70 group-focus:text-foreground/70 ml-auto size-3! shrink-0 transition-colors"
+												aria-hidden="true"
+											/>
+										</DropdownMenu.Item>
+									{:else}
 										<div class="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
 											{#if isSignedIn}
 												<CircleCheck class={['size-3.5', authStatus.class]} />
@@ -522,9 +572,9 @@
 											{/if}
 											<span>{authStatus.label}</span>
 										</div>
-									</div>
+									{/if}
 								</div>
-							</DropdownMenu.Label>
+							</div>
 							<DropdownMenu.Separator class="my-2" />
 							<DropdownMenu.Group>
 								{#if switchableAccounts.length > 0}

@@ -1719,3 +1719,129 @@ test('account menu morph handoff dissolves in place without shrinking while norm
 		'Report sheet Escape focuses chat input in chat'
 	);
 });
+
+test('account menu surfaces permissions update status, deep-links to App settings, and restores Back focus', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await app.viewport(1200, 620);
+	await page.goto('/app/chat/twitch/maya?harness=settings&open=true&theme=dark', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+	// Up to date: account menu shows static "Signed in" and no update action.
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-content][data-state="open"]')`);
+	assert.equal(
+		await evaluate(`!!document.querySelector('[data-account-menu-permissions-update]')`),
+		false,
+		'up-to-date permissions do not render the update menu item'
+	);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('[data-account-menu-content]')?.textContent?.includes('Signed in')`
+		),
+		true,
+		'up-to-date permissions show Signed in'
+	);
+	await page.keyboard.press('Escape');
+	await waitFor(`!document.querySelector('[data-account-menu-content]')`);
+
+	// Trigger scope update available and verify sidebar avatar trigger stays uncluttered.
+	await evaluate(`window.settingsNative.setAuthPermissions({
+		scope_status: 'update_available',
+		desired_scopes: ['user:read:chat', 'user:read:moderated_channels'],
+		granted_scopes: ['user:read:chat'],
+		missing_scopes: ['user:read:moderated_channels']
+	})`);
+	assert.equal(
+		await evaluate(
+			`!!document.querySelector('[data-account-menu-trigger] [data-permissions-avatar-status]')`
+		),
+		false,
+		'closed sidebar avatar does not add an extra permissions badge'
+	);
+
+	// Open account menu and click "Permissions update available".
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-permissions-update]')`);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('[data-account-menu-permissions-update]')?.textContent?.trim()`
+		),
+		'Permissions update available'
+	);
+	assert.equal(
+		await evaluate<boolean>(`(() => {
+			const label = document.querySelector('[data-account-menu-permissions-update] span');
+			return Boolean(label) && label.scrollWidth <= label.clientWidth + 1;
+		})()`),
+		true,
+		'Permissions update available label fits without horizontal clipping'
+	);
+	await page.locator('[data-account-menu-permissions-update]').click();
+
+	// Settings opens on App, scrolls Account & permissions into view, and focuses Update permissions.
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+	);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('[data-settings-category="app"]')?.getAttribute('aria-current')`
+		),
+		'page',
+		'opens Settings directly on the App category'
+	);
+	assert.equal(
+		await evaluate(`document.activeElement?.hasAttribute('data-update-permissions-button')`),
+		true,
+		'focuses the Update permissions button'
+	);
+	const sectionVisible = await evaluate<boolean>(`(() => {
+		const scroller = document.querySelector('[data-settings-content]');
+		const section = document.querySelector('[data-settings-section="Account & permissions"]');
+		if (!scroller || !section) return false;
+		const s = scroller.getBoundingClientRect();
+		const r = section.getBoundingClientRect();
+		return r.top >= s.top - 2 && r.bottom <= s.bottom + 2;
+	})()`);
+	assert.equal(sectionVisible, true, 'Account & permissions section is scrolled into view');
+
+	// Back returns to the account menu with the permissions update item focused.
+	await page.locator('[data-overlay-back]').click();
+	await waitFor(
+		`!document.querySelector('[data-content-overlay]') && !!document.querySelector('[data-account-menu-content][data-state="open"]')`
+	);
+	assert.equal(
+		await evaluate(`document.activeElement?.hasAttribute('data-account-menu-permissions-update')`),
+		true,
+		'Back restores focus to the Permissions update available item'
+	);
+
+	// Re-open via permissions update, resolve scope update, and verify Back falls back to Settings.
+	await page.locator('[data-account-menu-permissions-update]').click();
+	await waitFor(
+		`!!document.querySelector('[data-content-overlay][data-overlay-panel="settings"][data-overlay-state="open"]')`
+	);
+	await evaluate(`window.settingsNative.setAuthPermissions({
+		scope_status: 'up_to_date',
+		granted_scopes: ['user:read:chat', 'user:read:moderated_channels'],
+		missing_scopes: []
+	})`);
+	await page.locator('[data-overlay-back]').click();
+	await waitFor(
+		`!document.querySelector('[data-content-overlay]') && !!document.querySelector('[data-account-menu-content][data-state="open"]')`
+	);
+	assert.equal(
+		await evaluate(`!!document.querySelector('[data-account-menu-permissions-update]')`),
+		false,
+		'update item disappears once permissions are up to date'
+	);
+	assert.equal(
+		await evaluate(`document.activeElement?.hasAttribute('data-account-menu-settings')`),
+		true,
+		'Back falls back to focusing Settings once permissions update item is gone'
+	);
+});

@@ -68,6 +68,15 @@ vi.mock('#lib/stores/notifications.svelte.ts', () => ({
 	formatAvatarUnreadBadge: () => null,
 	formatMenuUnreadBadge: () => null
 }));
+vi.mock('#lib/stores/auth-permissions.svelte.ts', async () => {
+	const { createAuthPermissionsMock } =
+		await import('../../support/unit/auth-permissions-mock.svelte');
+	return {
+		authPermissions: createAuthPermissionsMock(),
+		hasScopeUpdateAvailable: (state: { scope_status: string }) =>
+			state.scope_status === 'update_available'
+	};
+});
 
 import AppSidebarFixture from '../../support/unit/fixtures/app-sidebar.svelte';
 

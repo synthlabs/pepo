@@ -1,8 +1,13 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { AuthPermissionsState, AuthPhase } from '#lib/bindings.ts';
+
 const reportCloseHandlers = vi.hoisted(() => ({
 	current: null as (() => void) | null
+}));
+const authPermissionsHarness = vi.hoisted(() => ({
+	store: null as { ready: boolean; obj: AuthPermissionsState } | null
 }));
 
 vi.mock('$utils/inbound', () => ({
@@ -11,6 +16,17 @@ vi.mock('$utils/inbound', () => ({
 		return {};
 	}
 }));
+vi.mock('#lib/stores/auth-permissions.svelte.ts', async () => {
+	const { createAuthPermissionsMock } =
+		await import('../../../support/unit/auth-permissions-mock.svelte');
+	const store = createAuthPermissionsMock();
+	authPermissionsHarness.store = store;
+	return {
+		authPermissions: store,
+		hasScopeUpdateAvailable: (state: AuthPermissionsState) =>
+			state.scope_status === 'update_available'
+	};
+});
 vi.mock('#lib/stores/notifications.svelte.ts', () => ({
 	sessionNotifications: {
 		ready: true,
@@ -43,6 +59,19 @@ async function flushUi() {
 
 beforeEach(() => {
 	reportCloseHandlers.current = null;
+	if (authPermissionsHarness.store) {
+		authPermissionsHarness.store.ready = true;
+		authPermissionsHarness.store.obj = {
+			account_user_id: '2',
+			account_login: 'jerod',
+			scope_status: 'up_to_date',
+			desired_scopes: ['user:read:chat'],
+			granted_scopes: ['user:read:chat'],
+			missing_scopes: [],
+			extra_scopes: [],
+			upgrade: { kind: 'idle' }
+		};
+	}
 	vi.stubGlobal('matchMedia', () => ({
 		matches: false,
 		media: '',
@@ -118,13 +147,13 @@ describe('dismiss-focus helpers', () => {
 });
 
 describe('NavUser dismiss focus behavior', () => {
-	async function mountFixture(inChat: boolean) {
+	async function mountFixture(inChat: boolean, authPhase: AuthPhase = 'authorized') {
 		const container = document.createElement('div');
 		document.body.append(container);
 		const contentOverlay = new ContentOverlayController<AppOverlayPanel>();
 		mounted = mount(NavUserDismissFixture, {
 			target: container,
-			props: { inChat, contentOverlay }
+			props: { inChat, authPhase, contentOverlay }
 		});
 		await flushUi();
 		return { contentOverlay };
@@ -337,5 +366,77 @@ describe('NavUser dismiss focus behavior', () => {
 		expect(contentOverlay.stepBack()).toBe(false);
 		await flushUi();
 		expect(document.activeElement).toBe(chatInput);
+	});
+
+	it('shows Permissions update available in account menu, deep-links to Settings -> App, and restores focus on Back', async () => {
+		const { contentOverlay } = await mountFixture(true);
+
+		// Up-to-date permissions render static "Signed in" without an interactive update item.
+		await openAccountMenu();
+		expect(document.querySelector('[data-account-menu-permissions-update]')).toBeNull();
+		expect(document.querySelector('[data-account-menu-content]')?.textContent).toContain(
+			'Signed in'
+		);
+
+		// Switching scope_status to update_available swaps the status line to the interactive item.
+		authPermissionsHarness.store!.obj = {
+			...authPermissionsHarness.store!.obj,
+			scope_status: 'update_available',
+			desired_scopes: ['user:read:chat', 'user:read:moderated_channels'],
+			missing_scopes: ['user:read:moderated_channels']
+		};
+		await flushUi();
+
+		const updateItem = document.querySelector<HTMLElement>(
+			'[data-account-menu-permissions-update]'
+		);
+		expect(updateItem).not.toBeNull();
+		expect(updateItem?.textContent?.trim()).toBe('Permissions update available');
+
+		// Clicking it opens Settings -> App targeting the Update permissions button.
+		updateItem!.click();
+		await flushUi();
+		expect(contentOverlay.panel).toBe('settings');
+		expect(contentOverlay.settingsCategory).toBe('app');
+		expect(contentOverlay.peekPendingOpenFocusSelector()).toBe('[data-update-permissions-button]');
+
+		// Returning via Back reopens the account menu and focuses the permissions update item.
+		expect(contentOverlay.stepBack()).toBe(true);
+		contentOverlay.finishClose();
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-content][data-state="open"]')).not.toBeNull();
+		expect(document.activeElement?.hasAttribute('data-account-menu-permissions-update')).toBe(true);
+
+		// Open again, simulate permissions becoming up to date, and verify Back falls back to Settings.
+		document.querySelector<HTMLElement>('[data-account-menu-permissions-update]')!.click();
+		await flushUi();
+		authPermissionsHarness.store!.obj = {
+			...authPermissionsHarness.store!.obj,
+			scope_status: 'up_to_date',
+			granted_scopes: ['user:read:chat', 'user:read:moderated_channels'],
+			missing_scopes: []
+		};
+		await flushUi();
+
+		expect(contentOverlay.stepBack()).toBe(true);
+		contentOverlay.finishClose();
+		await flushUi();
+		expect(document.querySelector('[data-account-menu-permissions-update]')).toBeNull();
+		expect(document.activeElement?.hasAttribute('data-account-menu-settings')).toBe(true);
+	});
+
+	it('keeps static Reauthentication needed when signed out even if scope_status is update_available', async () => {
+		authPermissionsHarness.store!.obj = {
+			...authPermissionsHarness.store!.obj,
+			scope_status: 'update_available',
+			missing_scopes: ['user:read:moderated_channels']
+		};
+		await mountFixture(true, 'unauthorized');
+
+		await openAccountMenu();
+		expect(document.querySelector('[data-account-menu-permissions-update]')).toBeNull();
+		expect(document.querySelector('[data-account-menu-content]')?.textContent).toContain(
+			'Reauthentication needed'
+		);
 	});
 });

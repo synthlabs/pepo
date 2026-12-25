@@ -245,12 +245,23 @@
 			lastFocusedSequence = sequence;
 			const pendingSelector = controller.consumePendingOpenFocusSelector();
 			if (pendingSelector) {
-				const target = cardEl?.querySelector<HTMLElement>(pendingSelector);
-				if (target && isFocusableAvailable(target)) {
-					target.focus({ preventScroll: true });
-					return;
-				}
-				focusHeading();
+				const focusPending = () => {
+					const target = cardEl?.querySelector<HTMLElement>(pendingSelector);
+					if (target && isFocusableAvailable(target)) {
+						const scrollTarget = target.closest<HTMLElement>('[data-settings-section]') ?? target;
+						scrollTarget.scrollIntoView?.({ block: 'nearest' });
+						target.focus({ preventScroll: true });
+						return true;
+					}
+					return false;
+				};
+				if (focusPending()) return;
+				void tick().then(() => {
+					if (controller.phase !== 'open' || controller.focusToken !== token) return;
+					if (!focusPending()) {
+						focusHeading();
+					}
+				});
 				return;
 			}
 			if (

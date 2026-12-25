@@ -1412,4 +1412,56 @@ describe('AppContentOverlay', () => {
 			HTMLElement.prototype.getBoundingClientRect = origProtoRect;
 		}
 	});
+
+	it('applies openFocusSelector on fresh open and when switching Settings category while already open', async () => {
+		const container = document.createElement('div');
+		document.body.append(container);
+
+		const controller = new ContentOverlayController<AppOverlayPanel>();
+		mounted = mount(AppContentOverlay, { target: container, props: { controller } });
+		await flushUi();
+
+		native.mock!.emitSnapshot('auth_permissions', {
+			account_user_id: '2',
+			account_login: 'jerod',
+			scope_status: 'update_available',
+			desired_scopes: ['user:read:chat', 'user:read:moderated_channels'],
+			granted_scopes: ['user:read:chat'],
+			missing_scopes: ['user:read:moderated_channels'],
+			extra_scopes: [],
+			upgrade: { kind: 'idle' }
+		});
+		await flushUi();
+
+		// Fresh open directly into Settings -> App focuses the Update permissions button.
+		controller.open('settings', {
+			settingsCategory: 'app',
+			openFocusSelector: '[data-update-permissions-button]'
+		});
+		await flushUi();
+
+		expect(controller.phase).toBe('open');
+		expect(
+			document.querySelector('[data-settings-category="app"]')?.getAttribute('aria-current')
+		).toBe('page');
+		expect(document.activeElement?.hasAttribute('data-update-permissions-button')).toBe(true);
+
+		// Switch to Chat inside Settings, then re-open Settings targeting App -> Account & permissions.
+		document.querySelector<HTMLButtonElement>('[data-settings-category="chat"]')!.click();
+		await flushUi();
+		expect(
+			document.querySelector('[data-settings-category="chat"]')?.getAttribute('aria-current')
+		).toBe('page');
+
+		controller.open('settings', {
+			settingsCategory: 'app',
+			openFocusSelector: '[data-update-permissions-button]'
+		});
+		await flushUi();
+
+		expect(
+			document.querySelector('[data-settings-category="app"]')?.getAttribute('aria-current')
+		).toBe('page');
+		expect(document.activeElement?.hasAttribute('data-update-permissions-button')).toBe(true);
+	});
 });

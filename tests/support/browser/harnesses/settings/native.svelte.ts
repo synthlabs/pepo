@@ -85,6 +85,14 @@ export const native: any = (window.settingsNative = {
 		store.committed = structuredClone(next);
 		store.revision = (store.revision ?? 0) + 1;
 	},
+	setAuthPermissions(next: any) {
+		const store = this.states.auth_permissions;
+		if (!store) return;
+		const merged = { ...$state.snapshot(store.obj), ...structuredClone(next) };
+		store.obj = merged;
+		store.committed = structuredClone(merged);
+		store.revision = (store.revision ?? 0) + 1;
+	},
 	clickDesktopNotification(target: { provider: string; channel_login: string }, sequence?: number) {
 		if (typeof sequence === 'number') {
 			const store = this.states.session_notifications;
@@ -155,6 +163,22 @@ export class SyncedState {
 			native.states[key] = this;
 		}
 		if (key === 'session_notifications') {
+			native.states[key] = this;
+		}
+		if (key === 'auth_permissions') {
+			value = {
+				account_user_id: '2',
+				account_login: 'jerod',
+				scope_status: 'up_to_date',
+				desired_scopes: ['user:read:chat'],
+				granted_scopes: ['user:read:chat'],
+				missing_scopes: [],
+				extra_scopes: [],
+				upgrade: { kind: 'idle' }
+			};
+			native.states[key] = this;
+		}
+		if (key === 'moderation_capabilities') {
 			native.states[key] = this;
 		}
 		if (key === 'app_settings') {

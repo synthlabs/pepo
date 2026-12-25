@@ -56,6 +56,7 @@
 	} = $props();
 
 	let selected = $state<SettingsCategory>(untrack(() => initialCategory));
+	let lastOverlayFocusToken = untrack(() => overlayController?.focusToken ?? 0);
 	let query = $state('');
 	let advanced = $state(false);
 	let more = $state<Record<SettingsCategory, boolean>>({
@@ -121,6 +122,36 @@
 				)
 			)
 	);
+	$effect.pre(() => {
+		const focusToken = overlayController?.focusToken ?? 0;
+		if (focusToken === lastOverlayFocusToken) return;
+		lastOverlayFocusToken = focusToken;
+		const nextCategory = overlayController?.settingsCategory;
+		if (!nextCategory) return;
+		selected = nextCategory;
+		query = '';
+		if (advanced) {
+			advanced = false;
+			overlayController?.popSubview('translation-advanced');
+		}
+	});
+	$effect(() => {
+		const openSequence = overlayController?.openSequence ?? 0;
+		const focusToken = overlayController?.focusToken ?? 0;
+		void openSequence;
+		void focusToken;
+		const selector = untrack(() => overlayController?.peekPendingOpenFocusSelector() ?? null);
+		if (!selector) return;
+		untrack(() => {
+			void tick().then(() => {
+				const content = document.querySelector<HTMLElement>('[data-settings-content]');
+				const target = content?.querySelector<HTMLElement>(selector);
+				if (!target) return;
+				const scrollTarget = target.closest<HTMLElement>('[data-settings-section]') ?? target;
+				scrollTarget.scrollIntoView?.({ block: 'nearest' });
+			});
+		});
+	});
 	$effect(() => {
 		if (!searching && selected === 'translation' && advanced)
 			untrack(() => {
