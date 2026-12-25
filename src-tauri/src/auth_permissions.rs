@@ -115,10 +115,7 @@ pub(crate) fn build_permissions_state(
             upgrade,
         };
     };
-    let granted_scopes = token
-        .scopes
-        .as_ref()
-        .map(|scopes| types::normalize_scope_strings(scopes));
+    let granted_scopes = token.scopes.as_ref().map(types::normalize_scope_strings);
     let (scope_status, missing_scopes, extra_scopes) =
         compute_scope_diff(&desired_scopes, granted_scopes.as_deref());
     AuthPermissionsState {

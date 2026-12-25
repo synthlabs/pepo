@@ -1,6 +1,7 @@
 ROOT := $(CURDIR)
 TOKE ?= toke
 PNPM ?= pnpm
+CARGO ?= cargo
 POWERSHELL ?= powershell
 
 ifeq ($(OS),Windows_NT)
@@ -39,6 +40,7 @@ include utils/packaging/tauri/tauri.mk
 .PHONY: format
 format:
 	$(TOKE) -v $(PNPM) run format
+	$(TOKE) -v $(CARGO) fmt --all
 
 .PHONY: lint
 lint:

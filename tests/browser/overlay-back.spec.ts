@@ -807,6 +807,11 @@ interface PanelReturnFrameSample {
 	overlayPresent: boolean;
 	cardOpacity: number;
 	cardRect: { left: number; top: number; width: number; height: number } | null;
+	collapseAnim: {
+		fromRect: { left: number; top: number; width: number; height: number };
+		toRect: { left: number; top: number; width: number; height: number };
+		progress: number;
+	} | null;
 	scrimKind: string | null;
 	scrimOpacity: number;
 	innerOpacity: number;
@@ -819,6 +824,15 @@ test('returning from Settings to Notifications collapses smoothly with continuou
 
 	const installPanelSampler = async () => {
 		await evaluate(`(() => {
+			const parseRectKeyframe = (kf) => {
+				if (!kf) return null;
+				const left = parseFloat(String(kf.left ?? ''));
+				const top = parseFloat(String(kf.top ?? ''));
+				const width = parseFloat(String(kf.width ?? ''));
+				const height = parseFloat(String(kf.height ?? ''));
+				if ([left, top, width, height].some((value) => !Number.isFinite(value))) return null;
+				return { left, top, width, height };
+			};
 			const snapshot = () => {
 				const overlay = document.querySelector('[data-content-overlay]');
 				const overlayStyle = overlay ? getComputedStyle(overlay) : null;
@@ -827,6 +841,25 @@ test('returning from Settings to Notifications collapses smoothly with continuou
 				const scrimStyle = scrim ? getComputedStyle(scrim) : null;
 				const inner = overlay?.firstElementChild ?? null;
 				const innerStyle = inner ? getComputedStyle(inner) : null;
+				let collapseAnim = null;
+				if (
+					overlay &&
+					overlay.getAttribute('data-overlay-panel') === 'settings' &&
+					overlay.getAttribute('data-overlay-state') === 'closing'
+				) {
+					for (const animation of overlay.getAnimations?.() ?? []) {
+						const effect = animation.effect;
+						if (!(effect instanceof KeyframeEffect)) continue;
+						const keyframes = effect.getKeyframes();
+						const fromRect = parseRectKeyframe(keyframes[0]);
+						const toRect = parseRectKeyframe(keyframes.at(-1));
+						const progress = effect.getComputedTiming().progress;
+						if (fromRect && toRect && typeof progress === 'number') {
+							collapseAnim = { fromRect, toRect, progress };
+							break;
+						}
+					}
+				}
 				return {
 					panel: overlay ? overlay.getAttribute('data-overlay-panel') : null,
 					size: overlay ? overlay.getAttribute('data-overlay-size') : null,
@@ -841,6 +874,7 @@ test('returning from Settings to Notifications collapses smoothly with continuou
 								height: overlayRectRaw.height
 							}
 						: null,
+					collapseAnim,
 					scrimKind: scrim ? scrim.getAttribute('data-overlay-scrim') : null,
 					scrimOpacity: scrimStyle ? parseFloat(scrimStyle.opacity) : 0,
 					innerOpacity: innerStyle ? parseFloat(innerStyle.opacity) : 0
@@ -944,16 +978,50 @@ test('returning from Settings to Notifications collapses smoothly with continuou
 
 			const firstNotifIndex = frames.findIndex((frame) => frame.panel === 'notifications');
 			assert.ok(firstNotifIndex > 0, `${options.label}: observed transition into Notifications`);
-			const handoffPrev = frames[firstNotifIndex - 1]?.cardRect;
+			const handoffPrevFrame = frames[firstNotifIndex - 1];
+			const handoffPrev = handoffPrevFrame?.cardRect;
 			const handoffNext = frames[firstNotifIndex]?.cardRect;
 			assert.ok(handoffPrev && handoffNext, `${options.label}: captured handoff boundary rects`);
 			assert.equal(
-				Math.abs(handoffPrev.left - handoffNext.left) <= 2 &&
-					Math.abs(handoffPrev.top - handoffNext.top) <= 2 &&
-					Math.abs(handoffPrev.width - handoffNext.width) <= 2 &&
-					Math.abs(handoffPrev.height - handoffNext.height) <= 2,
+				handoffPrevFrame.state,
+				'closing',
+				`${options.label}: last Settings frame before swap is still in closing collapse`
+			);
+			assert.ok(
+				handoffPrevFrame.collapseAnim,
+				`${options.label}: captured active collapse geometry animation before handoff`
+			);
+			const { fromRect, toRect, progress } = handoffPrevFrame.collapseAnim;
+			assert.equal(
+				Math.abs(toRect.left - handoffNext.left) <= 2 &&
+					Math.abs(toRect.top - handoffNext.top) <= 2 &&
+					Math.abs(toRect.width - handoffNext.width) <= 2 &&
+					Math.abs(toRect.height - handoffNext.height) <= 2,
 				true,
-				`${options.label}: card rect stays aligned across Settings->Notifications handoff (prev=${JSON.stringify(handoffPrev)}, next=${JSON.stringify(handoffNext)})`
+				`${options.label}: collapse target rect aligns with Notifications handoff rect (target=${JSON.stringify(toRect)}, next=${JSON.stringify(handoffNext)})`
+			);
+			assert.equal(
+				Math.abs(handoffNext.left - finalFrame.cardRect.left) <= 2 &&
+					Math.abs(handoffNext.top - finalFrame.cardRect.top) <= 2 &&
+					Math.abs(handoffNext.width - finalFrame.cardRect.width) <= 2 &&
+					Math.abs(handoffNext.height - finalFrame.cardRect.height) <= 2,
+				true,
+				`${options.label}: Notifications arrives at its settled compact rect (next=${JSON.stringify(handoffNext)}, final=${JSON.stringify(finalFrame.cardRect)})`
+			);
+			const lerp = (start: number, end: number, t: number) => start + (end - start) * t;
+			const expectedPrev = {
+				left: lerp(fromRect.left, handoffNext.left, progress),
+				top: lerp(fromRect.top, handoffNext.top, progress),
+				width: lerp(fromRect.width, handoffNext.width, progress),
+				height: lerp(fromRect.height, handoffNext.height, progress)
+			};
+			assert.equal(
+				Math.abs(handoffPrev.left - expectedPrev.left) <= 2 &&
+					Math.abs(handoffPrev.top - expectedPrev.top) <= 2 &&
+					Math.abs(handoffPrev.width - expectedPrev.width) <= 2 &&
+					Math.abs(handoffPrev.height - expectedPrev.height) <= 2,
+				true,
+				`${options.label}: last Settings frame tracks collapse trajectory into Notifications (prev=${JSON.stringify(handoffPrev)}, expected=${JSON.stringify(expectedPrev)}, progress=${progress}, next=${JSON.stringify(handoffNext)})`
 			);
 		}
 

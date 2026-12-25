@@ -40,8 +40,12 @@ const ciSteps = [
 	['-v', 'ci-pnpm', 'verify'],
 	['-v', 'ci-pnpm', 'tauri', 'build', '--no-bundle', '--', '--locked']
 ];
+const formatSteps = [
+	['-v', 'ci-pnpm', 'run', 'format'],
+	['-v', 'ci-cargo', 'fmt', '--all']
+];
 
-function runLocalCi(t, args = [], failStep = 0) {
+function runLocalMakeTarget(t, target, args = [], failStep = 0) {
 	const directory = path.join(fixture(t), 'project (ci)');
 	mkdirSync(path.join(directory, 'utils/packaging/tauri'), { recursive: true });
 	writeFileSync(path.join(directory, 'Makefile'), readFileSync(path.join(root, 'Makefile')));
@@ -60,9 +64,10 @@ process.exitCode = count === Number(process.env.CI_FAIL_STEP) ? 23 : 0;
 		[
 			'--no-print-directory',
 			...args,
-			'ci',
+			target,
 			`TOKE="${process.execPath.replaceAll('\\', '/')}" record.mjs`,
-			'PNPM=ci-pnpm'
+			'PNPM=ci-pnpm',
+			'CARGO=ci-cargo'
 		],
 		{
 			cwd: directory,
@@ -84,7 +89,7 @@ process.exitCode = count === Number(process.env.CI_FAIL_STEP) ? 23 : 0;
 
 for (const args of [[], ['-j4']]) {
 	test(`make ci runs the README sequence with args ${JSON.stringify(args)}`, makeOptions, (t) => {
-		const { result, steps } = runLocalCi(t, args);
+		const { result, steps } = runLocalMakeTarget(t, 'ci', args);
 		assert.equal(result.status, 0, result.stdout + result.stderr);
 		assert.deepEqual(steps, ciSteps);
 	});
@@ -92,11 +97,17 @@ for (const args of [[], ['-j4']]) {
 
 for (let index = 0; index < ciSteps.length; index++) {
 	test(`make ci stops when step ${index + 1} fails`, makeOptions, (t) => {
-		const { result, steps } = runLocalCi(t, ['-j4'], index + 1);
+		const { result, steps } = runLocalMakeTarget(t, 'ci', ['-j4'], index + 1);
 		assert.notEqual(result.status, 0, result.stdout + result.stderr);
 		assert.deepEqual(steps, ciSteps.slice(0, index + 1));
 	});
 }
+
+test('make format runs frontend formatting and cargo fmt --all', makeOptions, (t) => {
+	const { result, steps } = runLocalMakeTarget(t, 'format');
+	assert.equal(result.status, 0, result.stdout + result.stderr);
+	assert.deepEqual(steps, formatSteps);
+});
 
 const eslint = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.js') });
 
