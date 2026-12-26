@@ -1,6 +1,6 @@
 {
 	"name": "pepo",
-	"version": "0.2.41",
+	"version": "0.3.0",
 	"private": false,
 	"scripts": {
 		"build": "pnpm run check && vite build",

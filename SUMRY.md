@@ -1,22 +1,23 @@
-[commit]: # 'c5e40fe4db393e9bda3aca5235c3f9add91220ce'
+[commit]: # '8b9017a733fca974a8a4249bfab6a74b22197b96'
 
 Features:
 
-- (chat): virtualize main chat timeline viewport
-- (diagnostics): add opt-in memory-diagnostics cargo feature
-- (chat): add message history to composer
+- (chat): support rendering moderation actions
+- (account-menu): show permissions update notice and deep-link to app settings
+- (moderation): establish channel moderation capabilities and authorization
+- (dev): add procedural mock generator and synthetic dev traffic driver
+- (dev): add debug-only dev chat provider with role channels
 
 Fixes:
 
+- (tests): expect both pnpm and cargo steps in make patch test
+- (tests): verify collapse trajectory across settings-to-notifications handoff
+- (internal): remove unused import and regenerate starter bindings
+- (chat): avoid logout deadlock and eventsub closed-channel error
+- (build): restore missing subpath imports
 - (chat): preserve virtual scroll anchors and stabilize browser animation tests
-- (chat): evict unjoined channel history and metadata scopes
-- (user-card): share webview2 renderer process across windows
-- (build): restore #lib subpath imports dropped by version bump
 
 Misc:
 
-- (chat): share interned badge and emote data via arc
-- (cache): move emote and badge metadata caches to sqlite
-- (users): stream user_directory on demand via SyncedMap and avoid per-message clones
-- (updater): version bump 0.2.40
-- (deps): update 2026-16-12
+- (chat): redesign chat composer for future features
+- (updater): version bump 0.2.41
