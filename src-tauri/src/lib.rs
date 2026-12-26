@@ -24,6 +24,7 @@ mod badgemanager;
 mod badgepersist;
 mod cache_db;
 pub mod chat;
+pub mod chat_history_db;
 use chat::runtime::{
     acknowledge_chat, format_chat_timestamps, get_chat_engine_status, get_chat_feed_context,
     post_system_message, subscribe_chat, subscribe_user_history, unsubscribe_chat, ChatRuntime,
