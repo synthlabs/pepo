@@ -291,4 +291,22 @@ describe('message history scheduling', () => {
 		expect(trim).toHaveBeenCalledExactlyOnceWith(3, true);
 		expect(messages).toEqual([4, 5]);
 	});
+
+	it('transforms queued pending messages before flush and cancels the timer when emptied', () => {
+		const { messages, append, scheduler } = createHistory(true);
+		scheduler.enqueue(4);
+		scheduler.enqueue(5);
+		expect(vi.getTimerCount()).toBe(1);
+
+		scheduler.transformPending((pending) => pending.map((value) => (value === 4 ? 40 : value)));
+		vi.advanceTimersByTime(200);
+		expect(append).toHaveBeenCalledExactlyOnceWith([40, 5]);
+		expect(messages).toEqual([1, 2, 3, 40, 5]);
+
+		scheduler.enqueue(6);
+		expect(vi.getTimerCount()).toBe(1);
+		scheduler.transformPending(() => []);
+		expect(scheduler.pendingMessages()).toEqual([]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });

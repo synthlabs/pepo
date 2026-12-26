@@ -162,7 +162,7 @@ for (const scenario of cases) {
 			};
 		})()`);
 		assert.equal(layout.overflow, false, scenario.name + ' page overflow');
-		assert.equal(layout.rows, 9, scenario.name + ' Chat essentials');
+		assert.equal(layout.rows, 10, scenario.name + ' Chat essentials');
 		assert.equal(
 			layout.direction,
 			layout.shellWidth < 640 ? 'row' : 'column',
@@ -466,6 +466,7 @@ for (const scenario of cases) {
 		await waitFor(`document.querySelectorAll('[data-model-row]').length === 2`);
 		for (const field of [
 			'translate_history',
+			'translate_deleted_messages',
 			'detection_policy',
 			'queue_policy',
 			'queue_capacity',

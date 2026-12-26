@@ -1697,3 +1697,374 @@ fn chat_engine_evicts_unjoined_rooms_while_pinning_joined_foreground_and_user_ca
     );
     assert!(e.history_for(ProviderId::TWITCH, "cardroom").is_empty());
 }
+
+fn moderation_event(
+    notification_id: &str,
+    broadcaster_id: &str,
+    broadcaster_login: &str,
+    action: moderation::ModerationAction,
+) -> moderation::ModerationEvent {
+    moderation::ModerationEvent {
+        notification_id: notification_id.into(),
+        ts: "2026-12-25T12:00:00Z".into(),
+        broadcaster_user_id: broadcaster_id.into(),
+        broadcaster_user_login: broadcaster_login.into(),
+        broadcaster_user_name: broadcaster_login.into(),
+        action,
+    }
+}
+
+fn mod_user(user_id: &str, login: &str) -> moderation::ModerationUser {
+    moderation::ModerationUser {
+        user_id: user_id.into(),
+        login: login.into(),
+        display_name: login.into(),
+    }
+}
+
+#[test]
+fn moderation_marks_deleted_messages_in_retained_history_snapshots_and_lag_resets() {
+    use super::timeline::{SystemMessageIcon, SystemMessageInput, SystemMessageSegment};
+
+    let e = engine(4);
+    assert!(e.insert(chat_from("c1", "alpha", "u1", "alice", "m-evicted", "old")));
+    assert!(e.insert(chat_from("c1", "alpha", "u1", "alice", "m1", "first")));
+    assert!(e.insert(chat_from("c1", "alpha", "u2", "bob", "m2", "second")));
+    assert!(e.insert(chat_from("c1", "alpha", "u1", "alice", "m3", "third")));
+    assert!(e
+        .insert_system_for(
+            ProviderId::TWITCH,
+            room_info("c1", "alpha"),
+            SystemMessageInput {
+                message_id: "sys-1".into(),
+                ts: "2026-12-25T12:00:01Z".into(),
+                segments: vec![SystemMessageSegment::Text {
+                    text: "notice".into(),
+                }],
+                icon: Some(SystemMessageIcon::Info),
+            },
+        )
+        .unwrap());
+    // m-evicted has now been evicted because history limit is 4.
+    assert!(e.insert(chat_from("c2", "beta", "u1", "alice", "b1", "other room")));
+
+    let live_feed = e.subscribe(FeedScope::Channel("alpha".into()));
+    let _ = live_feed.poll();
+
+    // Single-message delete marks only m2.
+    assert!(e.moderate(moderation_event(
+        "mod-1",
+        "c1",
+        "alpha",
+        moderation::ModerationAction::MessageDeleted {
+            target: mod_user("u2", "bob"),
+            message_id: "m2".into(),
+        },
+    )));
+    // Duplicate notification_id is rejected cleanly.
+    assert!(!e.moderate(moderation_event(
+        "mod-1",
+        "c1",
+        "alpha",
+        moderation::ModerationAction::MessageDeleted {
+            target: mod_user("u2", "bob"),
+            message_id: "m2".into(),
+        },
+    )));
+
+    // Evicted message moderation still publishes on the live feed for paused UIs.
+    assert!(e.moderate(moderation_event(
+        "mod-evicted",
+        "c1",
+        "alpha",
+        moderation::ModerationAction::MessageDeleted {
+            target: mod_user("u1", "alice"),
+            message_id: "m-evicted".into(),
+        },
+    )));
+    let frames = live_feed.poll();
+    assert_eq!(frames.len(), 2);
+    assert!(matches!(
+        &frames[1].event,
+        FeedEvent::Moderation { event }
+            if matches!(&event.action, moderation::ModerationAction::MessageDeleted { message_id, .. } if message_id == "m-evicted")
+    ));
+
+    // User clear marks all retained messages from alice in alpha, leaving system notice and beta untouched.
+    assert!(e.moderate(moderation_event(
+        "mod-2",
+        "c1",
+        "alpha",
+        moderation::ModerationAction::UserMessagesCleared {
+            target: mod_user("u1", "alice"),
+        },
+    )));
+
+    let snapshot_feed = e.subscribe(FeedScope::Channel("alpha".into()));
+    let FeedEvent::Snapshot { messages } = &snapshot_feed.poll()[0].event else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(messages.len(), 4);
+    assert!(messages[0].as_chat().unwrap().deleted); // m1
+    assert!(messages[1].as_chat().unwrap().deleted); // m2
+    assert!(messages[2].as_chat().unwrap().deleted); // m3
+    assert!(matches!(messages[3], ChatTimelineEntry::System(_)));
+    // Other channel's messages by alice remain untouched.
+    assert!(
+        !e.history_for(ProviderId::TWITCH, "beta")[0]
+            .as_chat()
+            .unwrap()
+            .deleted
+    );
+
+    // Lag reset preserves deleted flags from repository.
+    let lag_feed = e.subscribe(FeedScope::Channel("alpha".into()));
+    let _ = lag_feed.poll();
+    for i in 0..=FEED_CAPACITY {
+        assert!(e.moderate(moderation_event(
+            &format!("mod-lag-{i}"),
+            "c1",
+            "alpha",
+            moderation::ModerationAction::MessageDeleted {
+                target: mod_user("u2", "bob"),
+                message_id: "m2".into(),
+            },
+        )));
+    }
+    let reset_frames = lag_feed.poll();
+    let FeedEvent::Reset { messages, .. } = &reset_frames[0].event else {
+        panic!("expected reset after feed lag");
+    };
+    assert_eq!(messages.len(), 4);
+    assert!(messages[0].as_chat().unwrap().deleted);
+    assert!(messages[1].as_chat().unwrap().deleted);
+    assert!(messages[2].as_chat().unwrap().deleted);
+}
+
+#[test]
+fn chat_cleared_respects_opt_in_setting_and_clears_chat_and_notices_with_accurate_metrics() {
+    use super::timeline::{SystemMessageIcon, SystemMessageInput, SystemMessageSegment};
+    use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
+
+    let e = engine(20);
+    assert!(e.insert(chat_from("c1", "alpha", "u1", "alice", "m1", "hello")));
+    assert!(e
+        .insert_system_for(
+            ProviderId::TWITCH,
+            room_info("c1", "alpha"),
+            SystemMessageInput {
+                message_id: "sys-1".into(),
+                ts: "2026-12-25T12:00:01Z".into(),
+                segments: vec![SystemMessageSegment::Text {
+                    text: "existing notice".into(),
+                }],
+                icon: Some(SystemMessageIcon::Info),
+            },
+        )
+        .unwrap());
+    assert!(e.insert(chat_from("c2", "beta", "u1", "alice", "b1", "keep beta")));
+
+    let user_feed = e.subscribe(FeedScope::User {
+        scope: UserHistoryScope::Channel {
+            channel_id: "c1".into(),
+            channel_login: "alpha".into(),
+        },
+        target: UserHistoryTarget {
+            user_id: Some("u1".into()),
+            login: "alice".into(),
+        },
+    });
+    let _ = user_feed.poll();
+
+    // Default clear_chat_on_chat_cleared = false leaves history untouched and does not route to user feed.
+    assert!(e.moderate(moderation_event(
+        "clear-ignored",
+        "c1",
+        "alpha",
+        moderation::ModerationAction::ChatCleared,
+    )));
+    assert_eq!(e.history_for(ProviderId::TWITCH, "alpha").len(), 2);
+    assert!(user_feed.poll().is_empty());
+
+    // Opting in clears both chat messages and system notices in alpha and updates StoreMetrics.
+    e.configure(ChatSettings {
+        clear_chat_on_chat_cleared: true,
+        ..Default::default()
+    });
+    let metrics_before = e.metrics();
+    assert_eq!(metrics_before.channels_with_history, 2);
+    assert_eq!(metrics_before.retained_messages, 3);
+
+    assert!(e.moderate(moderation_event(
+        "clear-enabled",
+        "c1",
+        "alpha",
+        moderation::ModerationAction::ChatCleared,
+    )));
+    assert!(e.history_for(ProviderId::TWITCH, "alpha").is_empty());
+    assert_eq!(e.history_for(ProviderId::TWITCH, "beta").len(), 1);
+    let metrics_after = e.metrics();
+    assert_eq!(metrics_after.channels_with_history, 1);
+    assert_eq!(metrics_after.retained_messages, 1);
+    assert!(metrics_after.estimated_history_bytes < metrics_before.estimated_history_bytes);
+
+    // User feed receives ChatCleared when enabled.
+    let user_frames = user_feed.poll();
+    assert_eq!(user_frames.len(), 1);
+    assert!(matches!(
+        &user_frames[0].event,
+        FeedEvent::Moderation { event }
+            if matches!(event.action, moderation::ModerationAction::ChatCleared)
+    ));
+
+    // Returning to alpha gets an empty snapshot; inserting again restores metrics accurately.
+    let return_feed = e.subscribe(FeedScope::Channel("alpha".into()));
+    let FeedEvent::Snapshot { messages } = &return_feed.poll()[0].event else {
+        panic!("expected snapshot");
+    };
+    assert!(messages.is_empty());
+
+    assert!(e.insert(chat_from("c1", "alpha", "u1", "alice", "m2", "fresh")));
+    let metrics_repopulated = e.metrics();
+    assert_eq!(metrics_repopulated.channels_with_history, 2);
+    assert_eq!(metrics_repopulated.retained_messages, 2);
+}
+
+#[test]
+fn moderation_routes_to_matching_user_feeds_and_stays_provider_scoped() {
+    use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
+
+    let dev = ProviderId::new("dev");
+    let e = ChatEngine::new(ChatSettings {
+        clear_chat_on_chat_cleared: true,
+        ..Default::default()
+    });
+    assert!(e.insert_entry_for(
+        ProviderId::TWITCH,
+        ChatTimelineEntry::Chat(chat_from("c1", "alpha", "u1", "alice", "m1", "twitch hi")),
+    ));
+    assert!(e.insert_entry_for(
+        dev,
+        ChatTimelineEntry::Chat(chat_from("c1", "alpha", "u1", "alice", "m1", "dev hi")),
+    ));
+
+    let twitch_channel =
+        e.subscribe_provider(ProviderId::TWITCH, FeedScope::Channel("alpha".into()));
+    let twitch_user_channel = e.subscribe_provider(
+        ProviderId::TWITCH,
+        FeedScope::User {
+            scope: UserHistoryScope::Channel {
+                channel_id: "c1".into(),
+                channel_login: "alpha".into(),
+            },
+            target: UserHistoryTarget {
+                user_id: Some("u1".into()),
+                login: "alice".into(),
+            },
+        },
+    );
+    let twitch_user_all = e.subscribe_provider(
+        ProviderId::TWITCH,
+        FeedScope::User {
+            scope: UserHistoryScope::All,
+            target: UserHistoryTarget {
+                user_id: Some("u1".into()),
+                login: "alice".into(),
+            },
+        },
+    );
+    let twitch_other_user = e.subscribe_provider(
+        ProviderId::TWITCH,
+        FeedScope::User {
+            scope: UserHistoryScope::All,
+            target: UserHistoryTarget {
+                user_id: Some("u2".into()),
+                login: "bob".into(),
+            },
+        },
+    );
+    let dev_user = e.subscribe_provider(
+        dev,
+        FeedScope::User {
+            scope: UserHistoryScope::All,
+            target: UserHistoryTarget {
+                user_id: Some("u1".into()),
+                login: "alice".into(),
+            },
+        },
+    );
+    for feed in [
+        &twitch_channel,
+        &twitch_user_channel,
+        &twitch_user_all,
+        &twitch_other_user,
+        &dev_user,
+    ] {
+        let _ = feed.poll();
+    }
+
+    // Moderation on dev provider must not touch Twitch history or Twitch feeds.
+    assert!(e.moderate_from(
+        dev,
+        moderation_event(
+            "dev-del-1",
+            "c1",
+            "alpha",
+            moderation::ModerationAction::MessageDeleted {
+                target: mod_user("u1", "alice"),
+                message_id: "m1".into(),
+            },
+        ),
+    ));
+    assert!(e.history_for(dev, "alpha")[0].as_chat().unwrap().deleted);
+    assert!(
+        !e.history_for(ProviderId::TWITCH, "alpha")[0]
+            .as_chat()
+            .unwrap()
+            .deleted
+    );
+    assert_eq!(dev_user.poll().len(), 1);
+    assert!(twitch_channel.poll().is_empty());
+    assert!(twitch_user_channel.poll().is_empty());
+    assert!(twitch_user_all.poll().is_empty());
+
+    // Moderation on Twitch routes only to matching Twitch user feeds (not bob or dev).
+    assert!(e.moderate_from(
+        ProviderId::TWITCH,
+        moderation_event(
+            "tw-del-1",
+            "c1",
+            "alpha",
+            moderation::ModerationAction::UserMessagesCleared {
+                target: mod_user("u1", "alice"),
+            },
+        ),
+    ));
+    assert!(
+        e.history_for(ProviderId::TWITCH, "alpha")[0]
+            .as_chat()
+            .unwrap()
+            .deleted
+    );
+    assert_eq!(twitch_channel.poll().len(), 1);
+    assert_eq!(twitch_user_channel.poll().len(), 1);
+    assert_eq!(twitch_user_all.poll().len(), 1);
+    assert!(twitch_other_user.poll().is_empty());
+    assert!(dev_user.poll().is_empty());
+
+    // ChatCleared on dev clears only dev history and notifies only dev feeds.
+    assert!(e.moderate_from(
+        dev,
+        moderation_event(
+            "dev-clear-1",
+            "c1",
+            "alpha",
+            moderation::ModerationAction::ChatCleared,
+        ),
+    ));
+    assert!(e.history_for(dev, "alpha").is_empty());
+    assert_eq!(e.history_for(ProviderId::TWITCH, "alpha").len(), 1);
+    assert_eq!(dev_user.poll().len(), 1);
+    assert!(twitch_channel.poll().is_empty());
+    assert!(twitch_user_channel.poll().is_empty());
+}

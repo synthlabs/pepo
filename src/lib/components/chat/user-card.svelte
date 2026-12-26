@@ -32,6 +32,7 @@
 		chatSettings = DEFAULT_APP_SETTINGS.chat,
 		emoteSettings = DEFAULT_APP_SETTINGS.emotes,
 		translationLayout = DEFAULT_APP_SETTINGS.translation.layout,
+		translateDeletedMessages = DEFAULT_APP_SETTINGS.translation.translate_deleted_messages,
 		historyLoading = false,
 		historyError = null,
 		hideHistoryScrollbar = false,
@@ -50,6 +51,7 @@
 		chatSettings?: ChatSettings;
 		emoteSettings?: EmoteSettings;
 		translationLayout?: ChatTranslationLayout;
+		translateDeletedMessages?: boolean;
 		historyLoading?: boolean;
 		historyError?: string | null;
 		hideHistoryScrollbar?: boolean;
@@ -324,6 +326,7 @@
 							{chatSettings}
 							{emoteSettings}
 							{translationLayout}
+							{translateDeletedMessages}
 							{onactivate}
 							showAuthor={false}
 							showBadges={false}

@@ -795,6 +795,7 @@ describe('settings page', () => {
 			)
 		).toEqual([
 			'translation.translate_history',
+			'translation.translate_deleted_messages',
 			'translation.detection_policy',
 			'translation.queue_policy',
 			'translation.queue_capacity',
@@ -876,7 +877,7 @@ describe('settings page', () => {
 	});
 
 	it('starts with Chat essentials and searches editable collapsed controls and choice labels', async () => {
-		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(9);
+		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(10);
 		expect(element('#setting-chat-highlight_mentions').ariaChecked).toBe('true');
 		expect(document.querySelector('#setting-notifications-mention_alert_mode')).toBeNull();
 		await search('only when pepo is unfocused');

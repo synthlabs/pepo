@@ -21,9 +21,22 @@ struct Job {
     id: u64,
     room: RoomRoute,
     message_id: String,
+    chatter_user_id: String,
+    chatter_user_login: String,
     index: u64,
     live: bool,
     request: TranslationRequest,
+}
+
+impl Job {
+    fn matches_author(&self, target_user_id: &str, target_login: &str) -> bool {
+        if !target_user_id.is_empty() && !self.chatter_user_id.is_empty() {
+            return self.chatter_user_id == target_user_id;
+        }
+        !target_login.is_empty()
+            && !self.chatter_user_login.is_empty()
+            && self.chatter_user_login.eq_ignore_ascii_case(target_login)
+    }
 }
 
 struct Room {
@@ -52,6 +65,7 @@ impl Coordinator {
         let changed = old.enabled != settings.enabled
             || old.target_language != settings.target_language
             || old.translate_history != settings.translate_history
+            || old.translate_deleted_messages != settings.translate_deleted_messages
             || old.detection_policy != settings.detection_policy
             || old.queue_policy != settings.queue_policy
             || old.queue_capacity != settings.queue_capacity
@@ -61,6 +75,10 @@ impl Coordinator {
             self.cancel_all();
             self.seed_history(cursor);
         }
+    }
+
+    pub(super) fn translate_deleted_messages(&self) -> bool {
+        self.settings.translate_deleted_messages
     }
 
     pub(super) fn open(&mut self, room: RoomRoute, cursor: u64) {
@@ -90,6 +108,62 @@ impl Coordinator {
         self.history_exclusions.clear();
         for (_, flight) in self.running.drain() {
             flight.cancel.send_replace(true);
+        }
+    }
+
+    pub(super) fn cancel_for_moderation(
+        &mut self,
+        room: &RoomRoute,
+        action: &super::moderation::ModerationAction,
+    ) {
+        use super::moderation::ModerationAction;
+        match action {
+            ModerationAction::MessageDeleted { message_id, .. } => {
+                if self.settings.translate_deleted_messages {
+                    return;
+                }
+                self.waiting
+                    .retain(|job| !(&job.room == room && job.message_id == *message_id));
+                self.running.retain(|_, flight| {
+                    if &flight.job.room == room && flight.job.message_id == *message_id {
+                        flight.cancel.send_replace(true);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            ModerationAction::UserMessagesCleared { target } => {
+                if self.settings.translate_deleted_messages {
+                    return;
+                }
+                let matches = |job: &Job| {
+                    &job.room == room && job.matches_author(&target.user_id, &target.login)
+                };
+                self.waiting.retain(|job| !matches(job));
+                self.running.retain(|_, flight| {
+                    if matches(&flight.job) {
+                        flight.cancel.send_replace(true);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            ModerationAction::ChatCleared => {
+                self.waiting.retain(|job| &job.room != room);
+                self.running.retain(|_, flight| {
+                    if &flight.job.room == room {
+                        flight.cancel.send_replace(true);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if let Some(cursor) = self.rooms.get_mut(room) {
+                    cursor.before = 0;
+                }
+            }
         }
     }
 
@@ -130,6 +204,7 @@ impl Coordinator {
         if !self.settings.enabled
             || !self.rooms.contains_key(room)
             || message.translation.is_some()
+            || (message.deleted && !self.settings.translate_deleted_messages)
             || self.contains(room, &message.message_id)
         {
             return;
@@ -163,6 +238,8 @@ impl Coordinator {
             id: self.next_id,
             room: room.clone(),
             message_id: message.message_id.clone(),
+            chatter_user_id: message.chatter_user_id.clone(),
+            chatter_user_login: message.chatter_user_login.clone(),
             index: message.index,
             live,
             request,
@@ -228,6 +305,7 @@ impl EngineState {
                     room.before,
                     newest,
                     limit,
+                    coordinator.settings.translate_deleted_messages,
                 );
                 candidates.extend(messages.into_iter().map(|message| (route.clone(), message)));
             }

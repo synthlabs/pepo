@@ -520,6 +520,8 @@ pub struct ChatSettings {
     pub center_system_messages: bool,
     pub show_system_message_background: bool,
     pub moderation_notices_enabled: bool,
+    pub deleted_message_display: DeletedMessageDisplayMode,
+    pub clear_chat_on_chat_cleared: bool,
     pub retry_rejected_sends: bool,
     pub show_login_for_different_display_name: bool,
     pub use_display_names_in_mentions: bool,
@@ -553,6 +555,8 @@ impl Default for ChatSettings {
             center_system_messages: false,
             show_system_message_background: true,
             moderation_notices_enabled: true,
+            deleted_message_display: DeletedMessageDisplayMode::Muted,
+            clear_chat_on_chat_cleared: false,
             retry_rejected_sends: true,
             show_login_for_different_display_name: true,
             use_display_names_in_mentions: false,
@@ -681,6 +685,15 @@ pub enum VisibleMentionAlertMode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
+pub enum DeletedMessageDisplayMode {
+    #[default]
+    Muted,
+    Marker,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
 pub enum UserCardChrome {
     #[default]
     Compact,
@@ -744,6 +757,7 @@ pub struct TranslationSettings {
     pub target_language: String,
     pub layout: ChatTranslationLayout,
     pub translate_history: bool,
+    pub translate_deleted_messages: bool,
     pub detection_policy: ChatDetectionPolicy,
     pub queue_policy: TranslationQueuePolicy,
     pub queue_capacity: usize,
@@ -757,6 +771,7 @@ impl Default for TranslationSettings {
             target_language: "eng".to_owned(),
             layout: ChatTranslationLayout::Connector,
             translate_history: true,
+            translate_deleted_messages: false,
             detection_policy: ChatDetectionPolicy::BestGuess,
             queue_policy: TranslationQueuePolicy::NewestFirst,
             queue_capacity: 256,
@@ -1309,6 +1324,9 @@ pub struct ChannelMessage {
     /// Whether this message mentions the signed-in user according to the mention matching rules at ingress.
     #[serde(default)]
     pub mentions_current_user: bool,
+    /// Whether this message has been deleted or cleared by channel moderation.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 pub(crate) fn translation_input_from_fragments(fragments: &[message::Fragment]) -> Option<String> {
@@ -1326,6 +1344,72 @@ pub(crate) fn translation_input_from_fragments(fragments: &[message::Fragment]) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deleted_message_settings_default_and_round_trip() {
+        use super::{ChannelMessage, ChatSettings, DeletedMessageDisplayMode, TranslationSettings};
+
+        let chat_defaults: ChatSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            chat_defaults.deleted_message_display,
+            DeletedMessageDisplayMode::Muted
+        );
+        assert!(!chat_defaults.clear_chat_on_chat_cleared);
+
+        let translation_defaults: TranslationSettings = serde_json::from_str("{}").unwrap();
+        assert!(!translation_defaults.translate_deleted_messages);
+
+        let chat_saved: ChatSettings = serde_json::from_value(serde_json::json!({
+            "deleted_message_display": "marker",
+            "clear_chat_on_chat_cleared": true
+        }))
+        .unwrap();
+        let chat_round_trip: ChatSettings =
+            serde_json::from_value(serde_json::to_value(chat_saved).unwrap()).unwrap();
+        assert_eq!(
+            chat_round_trip.deleted_message_display,
+            DeletedMessageDisplayMode::Marker
+        );
+        assert!(chat_round_trip.clear_chat_on_chat_cleared);
+
+        let remove_saved: ChatSettings = serde_json::from_value(serde_json::json!({
+            "deleted_message_display": "remove"
+        }))
+        .unwrap();
+        assert_eq!(
+            remove_saved.deleted_message_display,
+            DeletedMessageDisplayMode::Remove
+        );
+
+        let translation_saved: TranslationSettings = serde_json::from_value(serde_json::json!({
+            "translate_deleted_messages": true
+        }))
+        .unwrap();
+        let translation_round_trip: TranslationSettings =
+            serde_json::from_value(serde_json::to_value(translation_saved).unwrap()).unwrap();
+        assert!(translation_round_trip.translate_deleted_messages);
+
+        let legacy_message: ChannelMessage = serde_json::from_value(serde_json::json!({
+            "ts": "2026-12-25T00:00:00Z",
+            "broadcaster_user_id": "b1",
+            "broadcaster_user_name": "Alpha",
+            "broadcaster_user_login": "alpha",
+            "chatter_user_id": "u1",
+            "chatter_user_name": "User",
+            "chatter_user_login": "user",
+            "message_id": "m1",
+            "text": "hello",
+            "fragments": [],
+            "message_type": "text",
+            "badges": [],
+            "color": "#ffffff",
+            "translation": null,
+            "index": 1,
+            "channel_sequence": 0
+        }))
+        .unwrap();
+        assert!(!legacy_message.deleted);
+    }
+
     #[test]
     fn user_card_preferences_default_and_preserve_explicit_choices() {
         let defaults: super::ChatSettings = serde_json::from_str("{}").unwrap();

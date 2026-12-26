@@ -14,6 +14,10 @@
 		timeline?.applyFrame(frame);
 	}
 
+	export function clear() {
+		timeline?.clear();
+	}
+
 	export function updateSettings(patch: Partial<ChatSettings>) {
 		chatSettings = { ...chatSettings, ...patch };
 	}

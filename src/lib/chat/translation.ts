@@ -41,13 +41,22 @@ export class HistoryTranslationBuffer {
 		else this.pending.set(message.message_id, translation);
 	}
 
-	reset<T extends TranslationEntry>(current: T[], incoming: T[], cursor: number): T[] {
+	reset<T extends TranslationEntry>(
+		current: T[],
+		incoming: T[],
+		cursor: number,
+		translateDeletedMessages = false
+	): T[] {
 		this.cursor ??= cursor;
 		const previous = new Map(
 			current.filter(isChatMessage).map((message) => [message.message_id, message])
 		);
 		const messages = incoming.map((message) => {
 			if (!isChatMessage(message)) return message;
+			if (message.deleted && !translateDeletedMessages) {
+				this.pending.delete(message.message_id);
+				return message;
+			}
 			const displayed = previous.get(message.message_id);
 			if (!displayed || !isChatMessage(displayed) || !this.isHistorical(message)) return message;
 
@@ -60,19 +69,31 @@ export class HistoryTranslationBuffer {
 
 	flush<T extends TranslationEntry>(
 		messages: T[],
-		canPresent: (message: ChannelMessage) => boolean
+		canPresent: (message: ChannelMessage) => boolean,
+		translateDeletedMessages = false
 	): TranslationApplyResult<T> {
 		let next = messages;
 		for (const [index, message] of messages.entries()) {
 			if (!isChatMessage(message)) continue;
 			const translation = this.pending.get(message.message_id);
-			if (!translation || !canPresent(message)) continue;
+			if (!translation) continue;
+			if (message.deleted && !translateDeletedMessages) {
+				this.pending.delete(message.message_id);
+				continue;
+			}
+			if (!canPresent(message)) continue;
 			this.pending.delete(message.message_id);
 			if (sameTranslation(message.translation, translation)) continue;
 			if (next === messages) next = messages.slice();
 			next[index] = { ...message, translation };
 		}
 		return { messages: next, changed: next !== messages };
+	}
+
+	drop(predicate: (messageId: string) => boolean): void {
+		for (const id of this.pending.keys()) {
+			if (predicate(id)) this.pending.delete(id);
+		}
 	}
 
 	retain(messages: TranslationEntry[]): void {
@@ -101,13 +122,16 @@ export function isRowOutsideViewport(
 
 export function attachPendingTranslation<T extends TranslationEntry>(
 	message: T,
-	pendingTranslations: PendingTranslations
+	pendingTranslations: PendingTranslations,
+	translateDeletedMessages = false
 ): T {
 	if (!isChatMessage(message)) return message;
 	const pendingTranslation = pendingTranslations.get(message.message_id);
 	if (pendingTranslation) {
 		pendingTranslations.delete(message.message_id);
-		return { ...message, translation: pendingTranslation };
+		if (!message.deleted || translateDeletedMessages) {
+			return { ...message, translation: pendingTranslation };
+		}
 	}
 
 	const translation = normalizeTranslation(message.translation);
@@ -117,7 +141,8 @@ export function attachPendingTranslation<T extends TranslationEntry>(
 export function applyTranslationUpdate<T extends TranslationEntry>(
 	messages: T[],
 	update: ChannelMessageTranslationUpdate,
-	pendingTranslations: PendingTranslations
+	pendingTranslations: PendingTranslations,
+	translateDeletedMessages = false
 ): TranslationApplyResult<T> {
 	const translation = normalizeTranslation(update.translation);
 	if (!translation) return { messages, changed: false };
@@ -132,6 +157,10 @@ export function applyTranslationUpdate<T extends TranslationEntry>(
 
 	const current = messages[index];
 	if (!isChatMessage(current)) return { messages, changed: false };
+	if (current.deleted && !translateDeletedMessages) {
+		pendingTranslations.delete(update.message_id);
+		return { messages, changed: false };
+	}
 	if (sameTranslation(current.translation, translation)) {
 		return { messages, changed: false };
 	}

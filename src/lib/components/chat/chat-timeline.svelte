@@ -10,8 +10,10 @@
 		ChatSettings,
 		ChatTimelineEntry,
 		ChatTranslationLayout,
+		DeletedMessageDisplayMode,
 		EmoteSettings,
-		FeedFrame
+		FeedFrame,
+		ModerationEvent
 	} from '#lib/bindings.ts';
 	import type { ChatNoticeItem, ChatNoticePauseReason } from '#lib/chat/notices.svelte.ts';
 	import Badges from '#lib/components/chat/+badges.svelte';
@@ -33,6 +35,12 @@
 		translationHasBadgePlaceholder,
 		translationHasTimestampPlaceholder
 	} from '#lib/chat/message-layout.ts';
+	import {
+		applyModerationToEntries,
+		filterVisibleEntries,
+		hasVisibleTranslation,
+		isDeletedChatMessage
+	} from '#lib/chat/moderation.ts';
 	import { ChatScrollController } from '#lib/chat/scroll-controller.ts';
 	import { reducedMotion } from '#lib/motion.svelte.ts';
 	import { TimelineTimestamps } from '#lib/chat/timestamps.svelte.ts';
@@ -67,6 +75,7 @@
 		chatSettings,
 		emoteSettings,
 		translationLayout,
+		translateDeletedMessages = false,
 		onactivate,
 		showAuthor = true,
 		showBadges = true,
@@ -91,6 +100,7 @@
 		chatSettings: ChatSettings;
 		emoteSettings: EmoteSettings;
 		translationLayout: ChatTranslationLayout;
+		translateDeletedMessages?: boolean;
 		onactivate?: (target: UsernameActivation) => void;
 		showAuthor?: boolean;
 		showBadges?: boolean;
@@ -122,6 +132,8 @@
 	let initialHistoryLoaded = $state(false);
 	let atLiveEdge = $derived(initialHistoryLoaded && autoScrollPinned);
 	let msgs: ChatTimelineEntry[] = $state.raw([]);
+	const revealedDeletedIndices = new SvelteSet<number>();
+	let visibleMsgs = $derived(filterVisibleEntries(msgs, chatSettings.deleted_message_display));
 	let virtualStart = $state(0);
 	let virtualEnd = $state(0);
 	let virtualTopSpacerHeight = $state(0);
@@ -131,7 +143,9 @@
 	let resumeTrimGeneration = 0;
 	let resumeTrimFrame: number | undefined;
 	let resumeTrimTimer: ReturnType<typeof setTimeout> | undefined;
-	let renderedMessages = $derived(virtualize ? msgs.slice(virtualStart, virtualEnd) : msgs);
+	let renderedMessages = $derived(
+		virtualize ? visibleMsgs.slice(virtualStart, virtualEnd) : visibleMsgs
+	);
 	let renderOffset = $derived(virtualize ? virtualStart : 0);
 	let effectiveHistorySpacerHeight = $derived(
 		virtualize ? virtualOriginPhasePx : historySpacerHeight
@@ -207,7 +221,7 @@
 			const restore = scrollController.beforeContentChange('timestamp');
 			apply();
 			if (restore) scrollController.afterContentChange();
-			onContentChange?.(msgs.length);
+			onContentChange?.(visibleMsgs.length);
 		}
 	);
 	$effect(() => {
@@ -262,6 +276,24 @@
 			if (previous === undefined || previous === next) return;
 			virtualizer.invalidateAllHeights();
 			syncVirtualizerItems(true);
+		});
+	});
+
+	let previousDeletedDisplayMode: DeletedMessageDisplayMode | undefined;
+	$effect.pre(() => {
+		const mode = chatSettings.deleted_message_display;
+		untrack(() => {
+			const previous = previousDeletedDisplayMode;
+			previousDeletedDisplayMode = mode;
+			if (previous === undefined || previous === mode) return;
+			if (!msgs.some((entry) => isDeletedChatMessage(entry))) return;
+			const shouldRestore = scrollController.beforeContentChange('moderation');
+			if (virtualize) {
+				virtualizer.invalidateAllHeights();
+				syncVirtualizerItems(true);
+			}
+			if (shouldRestore) scrollController.afterContentChange();
+			onContentChange?.(filterVisibleEntries(msgs, mode).length);
 		});
 	});
 
@@ -382,7 +414,11 @@
 	function toVirtualItems(entries: readonly ChatTimelineEntry[]): VirtualItem[] {
 		return entries.map((entry) => ({
 			index: entry.index,
-			hasTranslation: entry.kind === 'chat' && Boolean(entry.translation)
+			hasTranslation: hasVisibleTranslation(
+				entry,
+				chatSettings.deleted_message_display,
+				revealedDeletedIndices
+			)
 		}));
 	}
 
@@ -446,8 +482,30 @@
 		pinnedOverride?: boolean
 	): void {
 		if (!virtualize) return;
-		virtualizer.syncItems(toVirtualItems(msgs), findDividerAfterPosition(msgs));
+		const visible = filterVisibleEntries(msgs, chatSettings.deleted_message_display);
+		virtualizer.syncItems(toVirtualItems(visible), findDividerAfterPosition(visible));
 		syncVirtualRange(force, scrollTopOverride, pinnedOverride);
+	}
+
+	function pruneRevealedDeletedIndices(entries: readonly ChatTimelineEntry[]): void {
+		if (revealedDeletedIndices.size === 0) return;
+		const retained = new Set(
+			entries.filter((entry) => isDeletedChatMessage(entry)).map((entry) => entry.index)
+		);
+		for (const index of revealedDeletedIndices) {
+			if (!retained.has(index)) revealedDeletedIndices.delete(index);
+		}
+	}
+
+	function toggleRevealDeleted(index: number): void {
+		const shouldRestore = scrollController.beforeContentChange('moderation');
+		if (revealedDeletedIndices.has(index)) revealedDeletedIndices.delete(index);
+		else revealedDeletedIndices.add(index);
+		if (virtualize) {
+			virtualizer.invalidateHeight(index);
+			syncVirtualizerItems(false);
+		}
+		if (shouldRestore) scrollController.afterContentChange();
 	}
 
 	function measureMountedElements(elements: Iterable<HTMLElement>): void {
@@ -619,14 +677,20 @@
 					initialHistoryLoaded = true;
 				}
 				const wasPinned = scrollController.beforeReset();
-				msgs = historyTranslations.reset(msgs, frame.event.messages, frame.cursor);
+				msgs = historyTranslations.reset(
+					msgs,
+					frame.event.messages,
+					frame.cursor,
+					translateDeletedMessages
+				);
+				pruneRevealedDeletedIndices(msgs);
 				if (virtualize) {
 					virtualOriginPhasePx = 0;
 					syncVirtualizerItems(true, undefined, wasPinned);
 				}
 				scrollController.afterReset(wasPinned);
 				scheduleHistoryTranslations();
-				onContentChange?.(msgs.length);
+				onContentChange?.(visibleMsgs.length);
 				break;
 			}
 			case 'message':
@@ -635,6 +699,9 @@
 				break;
 			case 'translation':
 				applyTranslation(frame.event.update);
+				break;
+			case 'moderation':
+				applyModeration(frame.event.event);
 				break;
 		}
 	}
@@ -645,6 +712,7 @@
 		messageHistory.reset();
 		pendingTranslations.clear();
 		historyTranslations.clear();
+		revealedDeletedIndices.clear();
 		historyBoundary = null;
 		initialHistoryLoaded = false;
 		unreadMessageCount = 0;
@@ -668,30 +736,40 @@
 	}
 
 	const addMessage = (message: ChatTimelineEntry) => {
-		if (!autoScrollPinned || scrollController.interacting) unreadMessageCount += 1;
+		if (
+			(!autoScrollPinned || scrollController.interacting) &&
+			!(chatSettings.deleted_message_display === 'remove' && isDeletedChatMessage(message))
+		) {
+			unreadMessageCount += 1;
+		}
 		messageHistory.enqueue(message);
 	};
 
 	const appendMessages = (messages: ChatTimelineEntry[]) => {
 		const shouldRestore = scrollController.beforeContentChange('append');
 		const appended = messages.map((message) =>
-			attachPendingTranslation(message, pendingTranslations)
+			attachPendingTranslation(message, pendingTranslations, translateDeletedMessages)
 		);
 		msgs = [...msgs, ...appended];
 		if (virtualize) syncVirtualizerItems(false);
 
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
-		onContentChange?.(msgs.length);
+		onContentChange?.(visibleMsgs.length);
 	};
 
 	const trimMessageHistory = (count: number, replacesAll: boolean) => {
 		const shouldRestore = scrollController.beforeContentChange('trim');
+		const removedEntries = msgs.slice(0, count);
+		const removedVisibleCount =
+			chatSettings.deleted_message_display === 'remove'
+				? filterVisibleEntries(removedEntries, 'remove').length
+				: count;
 		let adjustedScrollTop: number | undefined;
 		if (virtualize && replacesAll) {
 			virtualOriginPhasePx = 0;
 		} else if (virtualize) {
-			const removedHeight = virtualizer.measurePrefixHeight(count);
+			const removedHeight = virtualizer.measurePrefixHeight(removedVisibleCount);
 			virtualOriginPhasePx = getHistoryOriginSpacer(
 				virtualOriginPhasePx,
 				[removedHeight],
@@ -704,29 +782,124 @@
 			historySpacerHeight = measurePrefixHistoryOriginSpacer(
 				historySpacerDIV,
 				messageListDIV?.querySelectorAll<HTMLElement>(CHAT_MESSAGE_SELECTOR) ?? [],
-				count,
+				removedVisibleCount,
 				window.devicePixelRatio
 			);
 		}
 		msgs = msgs.slice(count);
+		for (const entry of removedEntries) revealedDeletedIndices.delete(entry.index);
 		historyTranslations.retain(msgs);
 		if (virtualize) syncVirtualizerItems(true, adjustedScrollTop);
 		if (shouldRestore) scrollController.afterContentChange();
 		scheduleHistoryTranslations();
-		onContentChange?.(msgs.length);
+		onContentChange?.(visibleMsgs.length);
+	};
+
+	const applyModeration = (event: ModerationEvent) => {
+		const options = { clearOnChatCleared: chatSettings.clear_chat_on_chat_cleared };
+		let pendingAffectedIds: string[] = [];
+		messageHistory.transformPending((pending) => {
+			const pendingResult = applyModerationToEntries(pending, event, options);
+			pendingAffectedIds = pendingResult.affectedMessageIds;
+			if (!pendingResult.changed) return pending as ChatTimelineEntry[];
+			if (pendingResult.clearedChannel) {
+				unreadMessageCount = Math.max(0, unreadMessageCount - pendingResult.removedEntries.length);
+			} else if (chatSettings.deleted_message_display === 'remove') {
+				unreadMessageCount = Math.max(0, unreadMessageCount - pendingResult.newlyDeletedCount);
+			}
+			return pendingResult.entries;
+		});
+
+		const result = applyModerationToEntries(msgs, event, options);
+		const shouldDropTranslations =
+			event.action.type === 'chat_cleared' ? options.clearOnChatCleared : !translateDeletedMessages;
+
+		if (shouldDropTranslations) {
+			const droppedIds = new SvelteSet<string>([
+				...pendingAffectedIds,
+				...result.affectedMessageIds
+			]);
+			if (event.action.type === 'message_deleted') {
+				droppedIds.add(event.action.message_id);
+			}
+			if (droppedIds.size > 0) {
+				for (const id of droppedIds) pendingTranslations.delete(id);
+				historyTranslations.drop((id) => droppedIds.has(id));
+			}
+		}
+
+		if (!result.changed) return;
+
+		if (result.clearedChannel) {
+			const clearedAll = result.entries.length === 0;
+			const shouldRestore = clearedAll ? false : scrollController.beforeContentChange('moderation');
+			msgs = result.entries;
+			pruneRevealedDeletedIndices(msgs);
+			historyTranslations.retain(msgs);
+			if (clearedAll) {
+				historyBoundary = null;
+				historySpacerHeight = 0;
+				virtualOriginPhasePx = 0;
+				selectionPin = null;
+				unreadMessageCount = 0;
+				if (virtualize) {
+					virtualizer.reset();
+					virtualStart = 0;
+					virtualEnd = 0;
+					virtualTopSpacerHeight = 0;
+					virtualBottomSpacerHeight = 0;
+				}
+				scrollController.resumeToBottom();
+			} else {
+				if (virtualize) {
+					virtualizer.invalidateAllHeights();
+					syncVirtualizerItems(true);
+				}
+				if (shouldRestore) scrollController.afterContentChange();
+			}
+			scheduleHistoryTranslations();
+			onContentChange?.(visibleMsgs.length);
+			return;
+		}
+
+		const shouldRestore = scrollController.beforeContentChange('moderation');
+		msgs = result.entries;
+		if (virtualize) {
+			for (const index of result.affectedIndices) virtualizer.invalidateHeight(index);
+			syncVirtualizerItems(chatSettings.deleted_message_display === 'remove');
+		}
+		if (shouldRestore) scrollController.afterContentChange();
+		scheduleHistoryTranslations();
+		onContentChange?.(visibleMsgs.length);
 	};
 
 	const applyTranslation = (update: ChannelMessageTranslationUpdate) => {
 		const message = msgs.find(
 			(entry) => entry.kind === 'chat' && entry.message_id === update.message_id
 		);
-		if (!message && ignoreUnknownTranslations) return;
+		const pendingMessage = !message
+			? messageHistory
+					.pendingMessages()
+					.find((entry) => entry.kind === 'chat' && entry.message_id === update.message_id)
+			: undefined;
+		const target = message ?? pendingMessage;
+		if (target?.kind === 'chat' && target.deleted && !translateDeletedMessages) {
+			pendingTranslations.delete(update.message_id);
+			historyTranslations.drop((id) => id === update.message_id);
+			return;
+		}
+		if (!target && ignoreUnknownTranslations) return;
 		if (message?.kind === 'chat' && historyTranslations.isHistorical(message)) {
 			historyTranslations.defer(message, update.translation);
 			scheduleHistoryTranslations();
 			return;
 		}
-		const result = applyTranslationUpdate(msgs, update, pendingTranslations);
+		const result = applyTranslationUpdate(
+			msgs,
+			update,
+			pendingTranslations,
+			translateDeletedMessages
+		);
 		if (!result.changed) return;
 
 		const shouldRestore = scrollController.beforeContentChange('translation');
@@ -737,7 +910,7 @@
 			syncVirtualizerItems(false);
 		}
 		if (shouldRestore) scrollController.afterContentChange();
-		onContentChange?.(msgs.length);
+		onContentChange?.(visibleMsgs.length);
 	};
 
 	const observeHistoryTranslations = (rows: HTMLElement[]) => {
@@ -777,12 +950,16 @@
 				.map((row) => row.dataset.chatMessageIndex)
 		);
 		const flushedIndexes: number[] = [];
-		const result = historyTranslations.flush(msgs, (message) => {
-			const key = String(message.index);
-			const canReveal = (virtualize && !mountedIndexes.has(key)) || offscreen.has(key);
-			if (canReveal) flushedIndexes.push(message.index);
-			return canReveal;
-		});
+		const result = historyTranslations.flush(
+			msgs,
+			(message) => {
+				const key = String(message.index);
+				const canReveal = (virtualize && !mountedIndexes.has(key)) || offscreen.has(key);
+				if (canReveal) flushedIndexes.push(message.index);
+				return canReveal;
+			},
+			translateDeletedMessages
+		);
 		if (result.changed) {
 			const shouldRestore = scrollController.beforeContentChange('translation');
 			msgs = result.messages;
@@ -793,7 +970,7 @@
 				syncVirtualizerItems(false);
 			}
 			if (shouldRestore) scrollController.afterContentChange();
-			onContentChange?.(msgs.length);
+			onContentChange?.(visibleMsgs.length);
 		}
 		observeHistoryTranslations(rows);
 	};
@@ -916,7 +1093,7 @@
 				style="height: {virtualTopSpacerHeight}px;"
 			></div>
 		{/if}
-		{#if msgs.length === 0 && empty}
+		{#if visibleMsgs.length === 0 && empty}
 			{@render empty()}
 		{:else}
 			{#each renderedMessages as msg, messagePosition (msg.index)}
@@ -945,11 +1122,20 @@
 					{@const altEven = alternateByPosition
 						? (renderOffset + messagePosition) % 2 === 0
 						: msg.channel_sequence % 2 === 0}
+					{@const isDeleted = Boolean(msg.deleted)}
+					{@const deletedMode = chatSettings.deleted_message_display}
+					{@const isRevealedMarker =
+						isDeleted && deletedMode === 'marker' && revealedDeletedIndices.has(msg.index)}
+					{@const isCollapsedMarker = isDeleted && deletedMode === 'marker' && !isRevealedMarker}
+					{@const isDimmed = isDeleted && (deletedMode === 'muted' || isRevealedMarker)}
 					{@const mentionHighlighted =
-						chatSettings.highlight_mentions && Boolean(msg.mentions_current_user)}
+						chatSettings.highlight_mentions && Boolean(msg.mentions_current_user) && !isDeleted}
 					<div
 						data-chat-message-index={msg.index}
 						data-chat-mention-highlight={mentionHighlighted ? 'true' : undefined}
+						data-chat-message-deleted={isDeleted ? 'true' : undefined}
+						data-chat-deleted-mode={isDeleted ? deletedMode : undefined}
+						data-chat-deleted-revealed={isRevealedMarker ? 'true' : undefined}
 						class={cn(
 							'block w-full px-2 py-1 text-sm',
 							mentionHighlighted
@@ -959,45 +1145,69 @@
 						)}
 					>
 						<div class="min-w-0 text-wrap wrap-anywhere">
-							{@render timestampCell(msg)}
-							{#if chatSettings.show_timestamps}
-								<span aria-hidden="true"> </span>
-							{/if}
-							{@render badgeCell(msg)}
-							{#if showBadges && chatSettings.show_badges && msg.badges.length > 0}
-								<span aria-hidden="true"> </span>
-							{/if}
-							{#if showAuthor}
-								<span class="whitespace-nowrap">
-									<Username
-										user={author}
-										kind="author"
-										{onactivate}
+							<span class={cn(isDimmed && 'opacity-55')}>
+								{@render timestampCell(msg)}
+								{#if chatSettings.show_timestamps}
+									<span aria-hidden="true"> </span>
+								{/if}
+								{@render badgeCell(msg)}
+								{#if showBadges && chatSettings.show_badges && msg.badges.length > 0}
+									<span aria-hidden="true"> </span>
+								{/if}
+								{#if showAuthor}
+									<span class="whitespace-nowrap">
+										<Username
+											user={author}
+											kind="author"
+											{onactivate}
+											channelId={msg.broadcaster_user_id}
+											channelLogin={msg.broadcaster_user_login}
+											settings={chatSettings}
+										/>:&#32;
+									</span>
+								{/if}
+								{#if isCollapsedMarker}
+									<span class="text-muted-foreground italic" data-chat-deleted-marker>
+										&lt;message deleted&gt;
+									</span>
+								{:else}
+									<MessageFragments
+										fragments={msg.fragments}
+										{provider}
+										{users}
 										channelId={msg.broadcaster_user_id}
 										channelLogin={msg.broadcaster_user_login}
-										settings={chatSettings}
-									/>:&#32;
-								</span>
+										{chatSettings}
+										{emoteSettings}
+										{onactivate}
+									/>
+									{#if isDimmed}
+										<span class="text-muted-foreground ml-1 text-xs italic" data-chat-deleted-label>
+											(deleted)
+										</span>
+									{/if}
+								{/if}
+							</span>
+							{#if isDeleted && deletedMode === 'marker'}
+								<button
+									type="button"
+									data-chat-deleted-toggle
+									aria-expanded={isRevealedMarker ? 'true' : 'false'}
+									class="text-muted-foreground hover:text-foreground ml-1.5 cursor-pointer text-xs underline underline-offset-2 focus-visible:outline-1 focus-visible:outline-offset-1"
+									onclick={() => toggleRevealDeleted(msg.index)}
+								>
+									{isRevealedMarker ? 'Hide' : 'Show'}
+								</button>
 							{/if}
-							<MessageFragments
-								fragments={msg.fragments}
-								{provider}
-								{users}
-								channelId={msg.broadcaster_user_id}
-								channelLogin={msg.broadcaster_user_login}
-								{chatSettings}
-								{emoteSettings}
-								{onactivate}
-							/>
 						</div>
-						{#if msg.translation}
+						{#if msg.translation && !isCollapsedMarker}
 							<div
 								data-chat-translation
 								transition:slide={{
 									easing: quadInOut,
 									duration: historyTranslations.isHistorical(msg) || reducedMotion.active ? 0 : 40
 								}}
-								class="min-w-0 text-wrap wrap-anywhere"
+								class={cn('min-w-0 text-wrap wrap-anywhere', isDimmed && 'opacity-55')}
 							>
 								{@render translationPrefix(msg, effectiveTranslationLayout)}
 								<Translation
@@ -1015,7 +1225,7 @@
 						{/if}
 					</div>
 				{/if}
-				{#if showHistoryDivider && showDividerAfter(msgs, renderOffset + messagePosition, historyBoundary, chatSettings.show_history_divider)}
+				{#if showHistoryDivider && showDividerAfter(visibleMsgs, renderOffset + messagePosition, historyBoundary, chatSettings.show_history_divider)}
 					<HistoryDivider />
 				{/if}
 			{/each}

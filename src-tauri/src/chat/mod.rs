@@ -1187,9 +1187,37 @@ impl ChatEngine {
         {
             return false;
         }
-        let login = event.broadcaster_user_login.to_lowercase();
+        let room = RoomRoute::new(provider, &event.broadcaster_user_login);
+        match &event.action {
+            moderation::ModerationAction::MessageDeleted { message_id, .. } => {
+                s.repository.mark_message_deleted(
+                    provider,
+                    &event.broadcaster_user_id,
+                    &room.login,
+                    message_id,
+                );
+                s.translations.cancel_for_moderation(&room, &event.action);
+            }
+            moderation::ModerationAction::UserMessagesCleared { target } => {
+                s.repository.mark_user_messages_deleted(
+                    provider,
+                    &event.broadcaster_user_id,
+                    &room.login,
+                    &target.user_id,
+                    &target.login,
+                );
+                s.translations.cancel_for_moderation(&room, &event.action);
+            }
+            moderation::ModerationAction::ChatCleared => {
+                if s.settings.clear_chat_on_chat_cleared {
+                    s.repository
+                        .clear_room(provider, &event.broadcaster_user_id, &room.login);
+                    s.translations.cancel_for_moderation(&room, &event.action);
+                }
+            }
+        }
         s.cursor += 1;
-        s.publish_event(provider, &login, FeedEvent::Moderation { event }, None);
+        s.publish_event(provider, &room.login, FeedEvent::Moderation { event }, None);
         drop(s);
         self.wake();
         true
@@ -1996,6 +2024,13 @@ impl EngineState {
     }
 
     fn apply_translation(&mut self, room: &RoomRoute, update: ChannelMessageTranslationUpdate) {
+        if !self.translations.translate_deleted_messages()
+            && self
+                .repository
+                .message_deleted(room.provider, &room.login, &update.message_id)
+        {
+            return;
+        }
         // A paused UI can retain messages already evicted by backend retention.
         let author = self
             .repository
@@ -2102,6 +2137,23 @@ impl EngineState {
                             && translation_author.as_ref().is_none_or(|author| {
                                 target.matches_author(&author.user_id, &author.login)
                             })
+                    }
+                    FeedEvent::Moderation { event } => {
+                        scope.matches_channel(
+                            &event.broadcaster_user_id,
+                            &event.broadcaster_user_login,
+                        ) && match &event.action {
+                            moderation::ModerationAction::MessageDeleted {
+                                target: mod_target,
+                                ..
+                            }
+                            | moderation::ModerationAction::UserMessagesCleared {
+                                target: mod_target,
+                            } => target.matches_author(&mod_target.user_id, &mod_target.login),
+                            moderation::ModerationAction::ChatCleared => {
+                                self.settings.clear_chat_on_chat_cleared
+                            }
+                        }
                     }
                     _ => false,
                 },

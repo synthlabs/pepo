@@ -2,6 +2,7 @@ import type {
 	AppearanceTheme,
 	AppSettings,
 	BackgroundChatCollection,
+	DeletedMessageDisplayMode,
 	EmoteProviderId,
 	GoLiveChannel,
 	ReduceMotionPreference
@@ -46,6 +47,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		center_system_messages: false,
 		show_system_message_background: true,
 		moderation_notices_enabled: true,
+		deleted_message_display: 'muted',
+		clear_chat_on_chat_cleared: false,
 		retry_rejected_sends: true,
 		show_login_for_different_display_name: true,
 		use_display_names_in_mentions: false,
@@ -73,6 +76,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		target_language: 'eng',
 		layout: 'connector',
 		translate_history: true,
+		translate_deleted_messages: false,
 		detection_policy: 'best_guess',
 		queue_policy: 'newest_first',
 		queue_capacity: 256,
@@ -233,6 +237,11 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				typeof chat.moderation_notices_enabled === 'boolean'
 					? chat.moderation_notices_enabled
 					: true,
+			deleted_message_display: normalizeDeletedMessageDisplay(chat.deleted_message_display),
+			clear_chat_on_chat_cleared:
+				typeof chat.clear_chat_on_chat_cleared === 'boolean'
+					? chat.clear_chat_on_chat_cleared
+					: false,
 			show_login_for_different_display_name:
 				typeof chat.show_login_for_different_display_name === 'boolean'
 					? chat.show_login_for_different_display_name
@@ -314,6 +323,10 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 				typeof translation.translate_history === 'boolean'
 					? translation.translate_history
 					: DEFAULT_APP_SETTINGS.translation.translate_history,
+			translate_deleted_messages:
+				typeof translation.translate_deleted_messages === 'boolean'
+					? translation.translate_deleted_messages
+					: DEFAULT_APP_SETTINGS.translation.translate_deleted_messages,
 			detection_policy:
 				translation.detection_policy === 'reliable_only' ? 'reliable_only' : 'best_guess',
 			queue_policy: translation.queue_policy === 'oldest_first' ? 'oldest_first' : 'newest_first',
@@ -509,6 +522,10 @@ export function px(value: number): string {
 
 function normalizeReduceMotion(value: unknown): ReduceMotionPreference {
 	return value === 'on' || value === 'off' ? value : 'system';
+}
+
+function normalizeDeletedMessageDisplay(value: unknown): DeletedMessageDisplayMode {
+	return value === 'marker' || value === 'remove' ? value : 'muted';
 }
 
 function positive(value: number, fallback: number): number {

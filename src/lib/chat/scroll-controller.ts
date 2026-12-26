@@ -76,7 +76,7 @@ export class ChatScrollController {
 	}
 
 	beforeContentChange(
-		kind: 'append' | 'prepend' | 'trim' | 'translation' | 'username' | 'timestamp'
+		kind: 'append' | 'prepend' | 'trim' | 'translation' | 'username' | 'timestamp' | 'moderation'
 	): boolean {
 		const shouldRestore =
 			!this.disposed &&
@@ -84,6 +84,7 @@ export class ChatScrollController {
 			(kind === 'translation' ||
 				kind === 'username' ||
 				kind === 'timestamp' ||
+				kind === 'moderation' ||
 				!this.resumingToBottom) &&
 			(kind !== 'trim' || this.viewport !== undefined);
 		if (shouldRestore && this.viewport && !this.pinned) {

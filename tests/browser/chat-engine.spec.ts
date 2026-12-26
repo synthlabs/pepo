@@ -1436,3 +1436,144 @@ test('mention highlight renders full-bleed tint across dark/light themes and tog
 		await context.close();
 	}
 });
+
+test('live moderation updates virtualized timeline, preserves paused anchor across modes/toggles, and honors opt-in chat clear', async ({
+	browser
+}) => {
+	const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+	const page = await context.newPage();
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	const evaluate = <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>;
+	const waitFor = (expression: string) => waitForExpression(page, expression, 10000);
+
+	try {
+		await page.goto(`${capturedBaseURL()}/app/chat/twitch/rooma?harness=chat-engine`, {
+			waitUntil: 'domcontentloaded'
+		});
+		await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 3");
+
+		// Seed a virtualized room with 120 rows and open it.
+		await evaluate(`(() => {
+			chatNative.settings.obj.chat.batch_live_messages = false;
+			chatNative.settings.obj.chat.deleted_message_display = 'muted';
+			chatNative.settings.obj.chat.clear_chat_on_chat_cleared = false;
+			return chatNative.settings.sync();
+		})()`);
+		await evaluate(`chatNative.seed('modroom', 120, false); chatNative.go('modroom');`);
+		await waitFor("document.querySelectorAll('[data-chat-message-index]').length > 20");
+
+		// Pause in the middle of history and pick an offscreen row above the viewport, the visible anchor, and a visible target below the anchor.
+		const pausedAnchor = await evaluate<{
+			index: string;
+			top: number;
+			aboveViewportId: string;
+			visibleTargetId: string;
+		}>(`(async () => {
+			const viewport = document.querySelector('[data-chat-timeline]');
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
+			viewport.scrollTop = Math.floor(viewport.scrollHeight / 2);
+			viewport.dispatchEvent(new Event('scroll'));
+			await new Promise((r) => setTimeout(r, 320));
+			for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+			const box = viewport.getBoundingClientRect();
+			const rows = [...viewport.querySelectorAll('[data-chat-message-index]')];
+			const aboveViewport = rows.filter((row) => row.getBoundingClientRect().bottom <= box.top);
+			const visible = rows.filter(
+				(row) =>
+					row.getBoundingClientRect().top >= box.top &&
+					row.getBoundingClientRect().bottom <= box.bottom
+			);
+			const anchor = visible[0];
+			const visibleTarget = visible[2];
+			return {
+				index: anchor.dataset.chatMessageIndex,
+				top: anchor.getBoundingClientRect().top,
+				aboveViewportId: aboveViewport.at(-1).dataset.chatMessageIndex,
+				visibleTargetId: visibleTarget.dataset.chatMessageIndex
+			};
+		})()`);
+
+		// Delete both the offscreen row above the viewport and the visible row below the anchor in muted mode.
+		await evaluate(`chatNative.moderate('modroom', {
+			type: 'message_deleted',
+			target: { user_id: 'user', login: 'user', display_name: 'User' },
+			message_id: ${JSON.stringify(pausedAnchor.aboveViewportId)}
+		})`);
+		await evaluate(`chatNative.moderate('modroom', {
+			type: 'message_deleted',
+			target: { user_id: 'user', login: 'user', display_name: 'User' },
+			message_id: ${JSON.stringify(pausedAnchor.visibleTargetId)}
+		})`);
+		await waitFor(
+			`document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"]')?.getAttribute('data-chat-message-deleted') === 'true'`
+		);
+
+		// Live switch to marker mode and toggle Show / Hide on the visible deleted row.
+		await evaluate(
+			`chatNative.settings.obj.chat.deleted_message_display = 'marker'; chatNative.settings.sync()`
+		);
+		await waitFor(
+			`!!document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"] [data-chat-deleted-marker]')`
+		);
+		await evaluate(
+			`document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"] [data-chat-deleted-toggle]').click()`
+		);
+		await waitFor(
+			`document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"]')?.getAttribute('data-chat-deleted-revealed') === 'true'`
+		);
+		await evaluate(
+			`document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"] [data-chat-deleted-toggle]').click()`
+		);
+		await waitFor(
+			`!!document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"] [data-chat-deleted-marker]')`
+		);
+
+		// Live switch to remove mode hides both deleted rows (including the one above the viewport) without drifting the paused anchor.
+		await evaluate(
+			`chatNative.settings.obj.chat.deleted_message_display = 'remove'; chatNative.settings.sync()`
+		);
+		await waitFor(
+			`!document.querySelector('[data-chat-message-index="${pausedAnchor.visibleTargetId}"]')`
+		);
+		const anchorDrift = await evaluate<number>(`(async () => {
+			for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+			const el = document.querySelector('[data-chat-message-index="${pausedAnchor.index}"]');
+			return el ? Math.abs(el.getBoundingClientRect().top - ${pausedAnchor.top}) : 999;
+		})()`);
+		assert(anchorDrift < 2, `Paused anchor drifted after remove-mode moderation: ${anchorDrift}`);
+
+		// Add a notice, verify ChatCleared is ignored while clear_chat_on_chat_cleared is false.
+		await evaluate(
+			`chatNative.system('modroom', { segments: [{ type: 'text', text: 'Existing notice' }] })`
+		);
+		await evaluate(`chatNative.moderate('modroom', { type: 'chat_cleared' })`);
+		await evaluate(`new Promise((r) => setTimeout(r, 100))`);
+		assert.equal(
+			await evaluate(`document.querySelectorAll('[data-chat-message-index]').length > 10`),
+			true,
+			'ChatCleared must not clear history when opt-in is false'
+		);
+
+		// Enable clear_chat_on_chat_cleared: ChatCleared empties chat + notices and persists across channel return.
+		await evaluate(
+			`chatNative.settings.obj.chat.clear_chat_on_chat_cleared = true; chatNative.settings.sync()`
+		);
+		await evaluate(`chatNative.moderate('modroom', { type: 'chat_cleared' })`);
+		await waitFor(`document.querySelectorAll('[data-chat-message-index]').length === 0`);
+
+		await evaluate(`chatNative.go('rooma')`);
+		await waitFor(`document.querySelectorAll('[data-chat-message-index]').length === 3`);
+		await evaluate(`chatNative.go('modroom')`);
+		await evaluate(`new Promise((r) => setTimeout(r, 100))`);
+		assert.equal(
+			await evaluate(`document.querySelectorAll('[data-chat-message-index]').length`),
+			0,
+			'Returning to a cleared channel must stay empty'
+		);
+
+		assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+	} finally {
+		await context.close();
+	}
+});

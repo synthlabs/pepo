@@ -66,6 +66,29 @@ describe('chat translation helpers', () => {
 		expect(result.changed).toBe(true);
 		expect(result.messages[0].translation?.translated_text).toBe('new');
 	});
+
+	it('ignores late translations for deleted messages by default and allows them when opted in', () => {
+		const pending = new Map<string, ChannelMessageTranslation>();
+		const deleted = { ...message('del'), deleted: true };
+
+		const ignored = applyTranslationUpdate([deleted], update('del', 'late'), pending, false);
+		expect(ignored.changed).toBe(false);
+		expect(ignored.messages[0].translation).toBeNull();
+		expect(pending.size).toBe(0);
+
+		pending.set('del', update('del', 'queued').translation);
+		const attachedIgnored = attachPendingTranslation(deleted, pending, false);
+		expect(attachedIgnored.translation).toBeNull();
+		expect(pending.size).toBe(0);
+
+		const allowed = applyTranslationUpdate([deleted], update('del', 'allowed'), pending, true);
+		expect(allowed.changed).toBe(true);
+		expect(allowed.messages[0].translation?.translated_text).toBe('allowed');
+
+		pending.set('del', update('del', 'queued-allowed').translation);
+		const attachedAllowed = attachPendingTranslation(deleted, pending, true);
+		expect(attachedAllowed.translation?.translated_text).toBe('queued-allowed');
+	});
 });
 
 describe('historical translation presentation', () => {
@@ -217,6 +240,34 @@ describe('historical translation presentation', () => {
 
 	it('waits for measurable geometry before revealing translations', () => {
 		expect(isRowOutsideViewport({ top: 100, bottom: 120 }, { top: 0, bottom: 0 })).toBe(false);
+	});
+
+	it('drops deferred translations on moderation and skips deleted messages during flush/reset unless opted in', () => {
+		const { buffer, messages } = fixture();
+		buffer.defer(messages[0], update('one', 'deferred one').translation);
+		buffer.defer(messages[1], update('two', 'deferred two').translation);
+		buffer.drop((id) => id === 'one');
+		expect(buffer.has('one')).toBe(false);
+		expect(buffer.has('two')).toBe(true);
+
+		const deletedTwo = { ...messages[1], deleted: true };
+		const flushedOff = buffer.flush([messages[0], deletedTwo], () => true, false);
+		expect(flushedOff.changed).toBe(false);
+		expect(buffer.has('two')).toBe(false);
+
+		buffer.defer(deletedTwo, update('two', 'deferred allowed').translation);
+		const flushedOn = buffer.flush([messages[0], deletedTwo], () => true, true);
+		expect(flushedOn.changed).toBe(true);
+		expect(flushedOn.messages[1].translation?.translated_text).toBe('deferred allowed');
+
+		const existing = {
+			...messages[0],
+			deleted: true,
+			translation: update('one', 'pre-existing').translation
+		};
+		const reset = buffer.reset([messages[0]], [existing], 20, false);
+		expect(reset[0].translation?.translated_text).toBe('pre-existing');
+		expect(buffer.has('one')).toBe(false);
 	});
 });
 

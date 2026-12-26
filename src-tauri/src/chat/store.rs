@@ -43,6 +43,21 @@ impl UserHistoryScope {
         }
     }
 
+    pub fn matches_channel(&self, channel_id: &str, channel_login: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Channel {
+                channel_id: scope_id,
+                channel_login: scope_login,
+            } => {
+                (!scope_id.is_empty() && !channel_id.is_empty() && scope_id == channel_id)
+                    || (!scope_login.is_empty()
+                        && !channel_login.is_empty()
+                        && scope_login.eq_ignore_ascii_case(channel_login))
+            }
+        }
+    }
+
     pub fn matches_entry(&self, entry: &ChatTimelineEntry) -> bool {
         match self {
             Self::All => true,
@@ -104,6 +119,7 @@ pub trait MessageRepository: Send {
         user_id: &str,
         normalized_text: &str,
     ) -> Option<String>;
+    #[allow(clippy::too_many_arguments)]
     fn translation_candidates(
         &self,
         provider: ProviderId,
@@ -112,7 +128,25 @@ pub trait MessageRepository: Send {
         before: u64,
         newest: bool,
         limit: usize,
+        include_deleted: bool,
     ) -> Vec<ChannelMessage>;
+    fn mark_message_deleted(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+        message_id: &str,
+    ) -> bool;
+    fn mark_user_messages_deleted(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+        target_user_id: &str,
+        target_login: &str,
+    ) -> usize;
+    fn clear_room(&mut self, provider: ProviderId, broadcaster_id: &str, login: &str) -> bool;
+    fn message_deleted(&self, provider: ProviderId, login: &str, message_id: &str) -> bool;
     fn update(
         &mut self,
         provider: ProviderId,
@@ -173,6 +207,20 @@ impl MemoryRepository {
         let provider = self.providers.get(&provider)?;
         let id = provider.logins.get(&login.to_lowercase())?;
         provider.rooms.get(id)
+    }
+
+    fn room_mut_by_identity(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+    ) -> Option<&mut VecDeque<Entry>> {
+        let provider = self.providers.get_mut(&provider)?;
+        if !broadcaster_id.is_empty() && provider.rooms.contains_key(broadcaster_id) {
+            return provider.rooms.get_mut(broadcaster_id);
+        }
+        let id = provider.logins.get(&login.to_lowercase())?.clone();
+        provider.rooms.get_mut(&id)
     }
 
     fn trim(&mut self) {
@@ -325,6 +373,7 @@ impl MessageRepository for MemoryRepository {
         before: u64,
         newest: bool,
         limit: usize,
+        include_deleted: bool,
     ) -> Vec<ChannelMessage> {
         let Some(room) = self.room(provider, login) else {
             return vec![];
@@ -333,6 +382,7 @@ impl MessageRepository for MemoryRepository {
             message.index > after
                 && message.index < before
                 && message.translation.is_none()
+                && (include_deleted || !message.deleted)
                 && crate::types::translation_input_from_fragments(&message.fragments).is_some()
         };
         if newest {
@@ -351,6 +401,79 @@ impl MessageRepository for MemoryRepository {
                 .cloned()
                 .collect()
         }
+    }
+    fn mark_message_deleted(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+        message_id: &str,
+    ) -> bool {
+        let Some(room) = self.room_mut_by_identity(provider, broadcaster_id, login) else {
+            return false;
+        };
+        let Some(entry) = room.iter_mut().find(|entry| {
+            entry
+                .message
+                .as_chat()
+                .is_some_and(|chat| chat.message_id == message_id)
+        }) else {
+            return false;
+        };
+        let ChatTimelineEntry::Chat(chat) = &mut entry.message else {
+            return false;
+        };
+        if chat.deleted {
+            return false;
+        }
+        chat.deleted = true;
+        true
+    }
+    fn mark_user_messages_deleted(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+        target_user_id: &str,
+        target_login: &str,
+    ) -> usize {
+        let Some(room) = self.room_mut_by_identity(provider, broadcaster_id, login) else {
+            return 0;
+        };
+        let mut marked = 0;
+        for entry in room.iter_mut() {
+            if let ChatTimelineEntry::Chat(chat) = &mut entry.message {
+                if !chat.deleted && matches_moderation_author(chat, target_user_id, target_login) {
+                    chat.deleted = true;
+                    marked += 1;
+                }
+            }
+        }
+        marked
+    }
+    fn clear_room(&mut self, provider: ProviderId, broadcaster_id: &str, login: &str) -> bool {
+        let Some(room) = self.room_mut_by_identity(provider, broadcaster_id, login) else {
+            return false;
+        };
+        if room.is_empty() {
+            return false;
+        }
+        let removed = room.len();
+        let bytes: usize = room.iter().map(|entry| entry.bytes).sum();
+        room.clear();
+        self.metrics.channels_with_history = self.metrics.channels_with_history.saturating_sub(1);
+        self.metrics.retained_messages = self.metrics.retained_messages.saturating_sub(removed);
+        self.metrics.estimated_history_bytes =
+            self.metrics.estimated_history_bytes.saturating_sub(bytes);
+        true
+    }
+    fn message_deleted(&self, provider: ProviderId, login: &str, message_id: &str) -> bool {
+        self.room(provider, login)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.message.as_chat())
+            .find(|message| message.message_id == message_id)
+            .is_some_and(|message| message.deleted)
     }
     fn update(
         &mut self,
@@ -507,6 +630,21 @@ impl MessageRepository for MemoryRepository {
             ..Default::default()
         };
     }
+}
+
+fn matches_moderation_author(
+    message: &ChannelMessage,
+    target_user_id: &str,
+    target_login: &str,
+) -> bool {
+    if !target_user_id.is_empty() && !message.chatter_user_id.is_empty() {
+        return message.chatter_user_id == target_user_id;
+    }
+    !target_login.is_empty()
+        && !message.chatter_user_login.is_empty()
+        && message
+            .chatter_user_login
+            .eq_ignore_ascii_case(target_login)
 }
 
 pub fn estimated_entry_bytes(entry: &ChatTimelineEntry) -> usize {

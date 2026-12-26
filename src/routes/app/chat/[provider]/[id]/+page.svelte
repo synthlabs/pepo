@@ -826,6 +826,7 @@
 					{emoteSettings}
 					virtualize
 					translationLayout={normalizedAppSettings.translation.layout}
+					translateDeletedMessages={normalizedAppSettings.translation.translate_deleted_messages}
 					onactivate={(target) => void openUserCard(provider, target)}
 					onLiveEdgeChange={(atLiveEdge) => {
 						timelineLiveEdge = atLiveEdge;

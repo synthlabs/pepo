@@ -240,6 +240,8 @@ export type ChannelMessage = {
 	channel_sequence: number,
 	/**  Whether this message mentions the signed-in user according to the mention matching rules at ingress. */
 	mentions_current_user?: boolean,
+	/**  Whether this message has been deleted or cleared by channel moderation. */
+	deleted?: boolean,
 };
 
 export type ChannelMessageTranslation = {
@@ -365,6 +367,8 @@ export type ChatSettings = {
 	center_system_messages: boolean,
 	show_system_message_background: boolean,
 	moderation_notices_enabled: boolean,
+	deleted_message_display: DeletedMessageDisplayMode,
+	clear_chat_on_chat_cleared: boolean,
 	retry_rejected_sends: boolean,
 	show_login_for_different_display_name: boolean,
 	use_display_names_in_mentions: boolean,
@@ -401,6 +405,8 @@ export type CheerFragment = {
 	index: number,
 	text: string,
 };
+
+export type DeletedMessageDisplayMode = "muted" | "marker" | "remove";
 
 /**  Controls whether updates are sent as adaptive deltas or full snapshots. */
 export type DeliveryMode = "delta" | "snapshot";
@@ -836,6 +842,7 @@ export type TranslationSettings = {
 	target_language: string,
 	layout: ChatTranslationLayout,
 	translate_history: boolean,
+	translate_deleted_messages: boolean,
 	detection_policy: ChatDetectionPolicy,
 	queue_policy: TranslationQueuePolicy,
 	queue_capacity: number,

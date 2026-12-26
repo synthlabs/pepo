@@ -11,7 +11,7 @@ function chatEntry(
 	messageId: string,
 	text: string,
 	channelSequence = 0
-): ChatTimelineEntry {
+): Extract<ChatTimelineEntry, { kind: 'chat' }> {
 	return {
 		kind: 'chat',
 		ts: '2026-11-25T12:00:00Z',
@@ -812,5 +812,297 @@ describe('shared ChatTimeline component', () => {
 		expect(dismissButton).not.toBeNull();
 		dismissButton!.click();
 		expect(dismissed).toEqual(['n1']);
+	});
+
+	it('renders muted, marker (with ephemeral Show/Hide toggle), and remove modes, switches live, and suppresses mention highlights on deleted rows', () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const onContentChange = vi.fn();
+		const instance = mount(ChatTimelineFixture, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'language_tag',
+				onContentChange
+			}
+		});
+		mounted = instance;
+		flushSync(() => instance.updateSettings({ batch_live_messages: false }));
+
+		const mentionMsg: Extract<ChatTimelineEntry, { kind: 'chat' }> = {
+			...chatEntry(1, 'm1', 'hey @viewer hello', 0),
+			mentions_current_user: true,
+			translation: {
+				source_language: 'es',
+				target_language: 'en',
+				translated_text: 'hola translated'
+			}
+		};
+		const otherMsg = chatEntry(2, 'm2', 'still visible', 1);
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 2,
+				event: { type: 'snapshot', messages: [mentionMsg, otherMsg] }
+			})
+		);
+
+		expect(
+			target
+				.querySelector('[data-chat-message-index="1"]')
+				?.getAttribute('data-chat-mention-highlight')
+		).toBe('true');
+
+		// Delete m1 in default muted mode.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 3,
+				event: {
+					type: 'moderation',
+					event: {
+						notification_id: 'mod-1',
+						ts: '2026-12-25T12:00:00Z',
+						broadcaster_user_id: 'c1',
+						broadcaster_user_login: 'room',
+						broadcaster_user_name: 'Room',
+						action: {
+							type: 'message_deleted',
+							target: { user_id: 'u1', login: 'maya', display_name: 'Maya' },
+							message_id: 'm1'
+						}
+					}
+				}
+			})
+		);
+
+		const mutedRow = target.querySelector<HTMLElement>('[data-chat-message-index="1"]')!;
+		expect(mutedRow.getAttribute('data-chat-message-deleted')).toBe('true');
+		expect(mutedRow.getAttribute('data-chat-deleted-mode')).toBe('muted');
+		expect(mutedRow.getAttribute('data-chat-mention-highlight')).toBeNull();
+		expect(mutedRow.querySelector('[data-chat-deleted-label]')?.textContent).toBe('(deleted)');
+		expect(mutedRow.querySelector('.line-through')).toBeNull();
+		expect(mutedRow.querySelector('.opacity-55')).not.toBeNull();
+		expect(mutedRow.textContent).toContain('hey @viewer hello');
+		expect(mutedRow.querySelector('[data-chat-translation]')?.textContent).toContain(
+			'hola translated'
+		);
+
+		// Live switch to marker mode collapses body & translation while keeping timestamp/badges/author.
+		flushSync(() => instance.updateSettings({ deleted_message_display: 'marker' }));
+		const markerRow = target.querySelector<HTMLElement>('[data-chat-message-index="1"]')!;
+		expect(markerRow.getAttribute('data-chat-deleted-mode')).toBe('marker');
+		expect(markerRow.querySelector('[data-chat-username="author"]')).not.toBeNull();
+		expect(markerRow.querySelector('[data-chat-deleted-marker]')?.textContent).toBe(
+			'<message deleted>'
+		);
+		expect(markerRow.textContent).not.toContain('hey @viewer hello');
+		expect(markerRow.querySelector('[data-chat-translation]')).toBeNull();
+
+		const toggle = markerRow.querySelector<HTMLButtonElement>('[data-chat-deleted-toggle]')!;
+		expect(toggle.textContent?.trim()).toBe('Show');
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+		// Clicking Show reveals dimmed message + (deleted) + translation + Hide.
+		flushSync(() => toggle.click());
+		expect(markerRow.getAttribute('data-chat-deleted-revealed')).toBe('true');
+		expect(toggle.textContent?.trim()).toBe('Hide');
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		expect(markerRow.textContent).toContain('hey @viewer hello');
+		expect(markerRow.querySelector('[data-chat-deleted-label]')?.textContent).toBe('(deleted)');
+		expect(markerRow.querySelector('[data-chat-translation]')?.textContent).toContain(
+			'hola translated'
+		);
+
+		// Live switch to remove mode hides deleted row and updates visible count.
+		flushSync(() => instance.updateSettings({ deleted_message_display: 'remove' }));
+		expect(target.querySelector('[data-chat-message-index="1"]')).toBeNull();
+		expect(target.querySelector('[data-chat-message-index="2"]')).not.toBeNull();
+		expect(onContentChange).toHaveBeenLastCalledWith(1);
+
+		// Switching back to marker restores the row; clear() resets ephemeral revealed state.
+		flushSync(() => instance.updateSettings({ deleted_message_display: 'marker' }));
+		expect(target.querySelector('[data-chat-message-index="1"]')).not.toBeNull();
+		expect(onContentChange).toHaveBeenLastCalledWith(2);
+
+		flushSync(() => instance.clear());
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 4,
+				event: { type: 'snapshot', messages: [{ ...mentionMsg, deleted: true }] }
+			})
+		);
+		expect(
+			target
+				.querySelector('[data-chat-message-index="1"]')
+				?.getAttribute('data-chat-deleted-revealed')
+		).toBeNull();
+		expect(
+			target.querySelector('[data-chat-message-index="1"] [data-chat-deleted-marker]')
+		).not.toBeNull();
+	});
+
+	it('moderates queued pending messages before flush, ignores late translations unless opted in, and respects clear_chat_on_chat_cleared', async () => {
+		vi.useFakeTimers();
+		try {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+			const onContentChange = vi.fn();
+			const instance = mount(ChatTimelineFixture, {
+				target,
+				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'language_tag',
+					translateDeletedMessages: false,
+					onContentChange
+				}
+			});
+			mounted = instance;
+			flushSync(() =>
+				instance.updateSettings({
+					batch_live_messages: true,
+					message_batch_interval_ms: 200,
+					deleted_message_display: 'remove',
+					clear_chat_on_chat_cleared: false
+				})
+			);
+
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 2,
+					event: {
+						type: 'snapshot',
+						messages: [chatEntry(1, 'm1', 'existing'), systemEntry(2, 'sys1')]
+					}
+				})
+			);
+
+			// Pause chat, queue a live message m2, then delete m2 while still pending in scheduler.
+			const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+			let scrollTop = 400;
+			Object.defineProperties(viewport, {
+				clientHeight: { configurable: true, value: 200 },
+				scrollHeight: { configurable: true, value: 600 },
+				scrollTop: {
+					configurable: true,
+					get: () => scrollTop,
+					set: (value: number) => {
+						scrollTop = value;
+					}
+				}
+			});
+			scrollTop = 100;
+			flushSync(() => {
+				viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+				viewport.dispatchEvent(new Event('scroll'));
+			});
+
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 3,
+					event: { type: 'message', message: chatEntry(3, 'm2', 'queued bad message', 2) }
+				})
+			);
+			expect(
+				target.querySelector('button[aria-label^="Jump to"]')?.getAttribute('aria-label')
+			).toContain('1 new message');
+
+			// Delete m2 before the 200ms batch flushes and send a late translation for it.
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 4,
+					event: {
+						type: 'moderation',
+						event: {
+							notification_id: 'mod-pending',
+							ts: '2026-12-25T12:00:00Z',
+							broadcaster_user_id: 'c1',
+							broadcaster_user_login: 'room',
+							broadcaster_user_name: 'Room',
+							action: {
+								type: 'message_deleted',
+								target: { user_id: 'u1', login: 'maya', display_name: 'Maya' },
+								message_id: 'm2'
+							}
+						}
+					}
+				})
+			);
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 5,
+					event: {
+						type: 'translation',
+						update: {
+							message_id: 'm2',
+							translation: {
+								source_language: 'ru',
+								target_language: 'en',
+								translated_text: 'should be ignored'
+							}
+						}
+					}
+				})
+			);
+
+			// Unread count drops back to 0 in remove mode; flushing never shows m2 or its late translation.
+			expect(
+				target.querySelector('button[aria-label^="Jump to"]')?.getAttribute('aria-label')
+			).not.toContain('new message');
+			await vi.advanceTimersByTimeAsync(250);
+			flushSync();
+			expect(target.querySelector('[data-chat-message-index="3"]')).toBeNull();
+			expect(target.textContent).not.toContain('queued bad message');
+
+			// Switching to muted reveals m2 as deleted without the ignored late translation.
+			flushSync(() => instance.updateSettings({ deleted_message_display: 'muted' }));
+			const m2Row = target.querySelector('[data-chat-message-index="3"]');
+			expect(m2Row?.getAttribute('data-chat-message-deleted')).toBe('true');
+			expect(m2Row?.querySelector('[data-chat-translation]')).toBeNull();
+
+			// ChatCleared is ignored while clear_chat_on_chat_cleared is false.
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 6,
+					event: {
+						type: 'moderation',
+						event: {
+							notification_id: 'mod-clear-off',
+							ts: '2026-12-25T12:00:00Z',
+							broadcaster_user_id: 'c1',
+							broadcaster_user_login: 'room',
+							broadcaster_user_name: 'Room',
+							action: { type: 'chat_cleared' }
+						}
+					}
+				})
+			);
+			expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(3);
+
+			// Enabling clear_chat_on_chat_cleared clears both chat messages and system notices.
+			flushSync(() => instance.updateSettings({ clear_chat_on_chat_cleared: true }));
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 7,
+					event: {
+						type: 'moderation',
+						event: {
+							notification_id: 'mod-clear-on',
+							ts: '2026-12-25T12:00:00Z',
+							broadcaster_user_id: 'c1',
+							broadcaster_user_login: 'room',
+							broadcaster_user_name: 'Room',
+							action: { type: 'chat_cleared' }
+						}
+					}
+				})
+			);
+			expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(0);
+			expect(onContentChange).toHaveBeenLastCalledWith(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

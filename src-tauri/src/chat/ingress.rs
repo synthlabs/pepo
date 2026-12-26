@@ -164,6 +164,7 @@ impl ChatIngress {
             index: 0,
             channel_sequence: 0,
             mentions_current_user: false,
+            deleted: false,
         };
         let mentions_current_user = self.context.mention_recipient().is_some_and(|recipient| {
             notifications::mentions_recipient(

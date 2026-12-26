@@ -93,6 +93,14 @@ export class MessageHistoryScheduler<T> {
 		return this.pending;
 	}
 
+	transformPending(transform: (pending: readonly T[]) => T[]): void {
+		if (this.disposed || this.pending.length === 0) return;
+		const next = transform(this.pending);
+		if (next === this.pending) return;
+		this.pending = next;
+		if (this.pending.length === 0) this.cancelMessageTimer();
+	}
+
 	dispose(): void {
 		this.disposed = true;
 		this.cancelMessageTimer();

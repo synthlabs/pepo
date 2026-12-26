@@ -524,4 +524,39 @@ describe('chat engine settings', () => {
 		old.chat.moderation_notices_enabled = false;
 		expect(normalizeAppSettings(old).chat.moderation_notices_enabled).toBe(false);
 	});
+
+	it('defaults and normalizes deleted-message display, channel clear, and deleted-message translation settings', () => {
+		expect(DEFAULT_APP_SETTINGS.chat.deleted_message_display).toBe('muted');
+		expect(DEFAULT_APP_SETTINGS.chat.clear_chat_on_chat_cleared).toBe(false);
+		expect(DEFAULT_APP_SETTINGS.translation.translate_deleted_messages).toBe(false);
+
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.chat.deleted_message_display;
+		delete legacy.chat.clear_chat_on_chat_cleared;
+		delete legacy.translation.translate_deleted_messages;
+		const normalizedLegacy = normalizeAppSettings(legacy);
+		expect(normalizedLegacy.chat.deleted_message_display).toBe('muted');
+		expect(normalizedLegacy.chat.clear_chat_on_chat_cleared).toBe(false);
+		expect(normalizedLegacy.translation.translate_deleted_messages).toBe(false);
+
+		const invalid = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		invalid.chat.deleted_message_display = 'strikethrough';
+		invalid.chat.clear_chat_on_chat_cleared = 'yes';
+		invalid.translation.translate_deleted_messages = 'yes';
+		const normalizedInvalid = normalizeAppSettings(invalid);
+		expect(normalizedInvalid.chat.deleted_message_display).toBe('muted');
+		expect(normalizedInvalid.chat.clear_chat_on_chat_cleared).toBe(false);
+		expect(normalizedInvalid.translation.translate_deleted_messages).toBe(false);
+
+		for (const mode of ['muted', 'marker', 'remove'] as const) {
+			const next = structuredClone(DEFAULT_APP_SETTINGS);
+			next.chat.deleted_message_display = mode;
+			next.chat.clear_chat_on_chat_cleared = true;
+			next.translation.translate_deleted_messages = true;
+			const normalized = normalizeAppSettings(next);
+			expect(normalized.chat.deleted_message_display).toBe(mode);
+			expect(normalized.chat.clear_chat_on_chat_cleared).toBe(true);
+			expect(normalized.translation.translate_deleted_messages).toBe(true);
+		}
+	});
 });

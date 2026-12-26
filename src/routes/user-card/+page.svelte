@@ -22,6 +22,9 @@
 	let chatSettings = $derived(normalizedAppSettings.chat);
 	let emoteSettings = $derived(normalizedAppSettings.emotes);
 	let translationLayout = $derived(normalizedAppSettings.translation.layout);
+	let translateDeletedMessages = $derived(
+		normalizedAppSettings.translation.translate_deleted_messages
+	);
 	let closeOnUnfocus = $derived(chatSettings.user_card_close_on_unfocus);
 	let session: UserCardSession;
 	let card = $state<UserCard>();
@@ -345,6 +348,7 @@
 			{chatSettings}
 			{emoteSettings}
 			{translationLayout}
+			{translateDeletedMessages}
 			{historyLoading}
 			{historyError}
 			hideHistoryScrollbar={autoGrowing}

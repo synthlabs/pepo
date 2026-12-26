@@ -701,3 +701,169 @@ fn old_settings_receive_defaults_and_limits_round_trip_without_a_schema_bump() {
     let restored: TranslationSettings = serde_json::from_str(&saved).unwrap();
     assert_eq!(serde_json::to_string(&restored).unwrap(), saved);
 }
+
+fn user_message(login: &str, id: &str, user_id: &str, user_login: &str) -> ChannelMessage {
+    serde_json::from_value(json!({
+        "ts": "2026-11-08T00:00:00Z",
+        "broadcaster_user_id": login,
+        "broadcaster_user_login": login,
+        "broadcaster_user_name": login,
+        "chatter_user_id": user_id,
+        "chatter_user_login": user_login,
+        "chatter_user_name": user_login,
+        "message_id": id,
+        "text": format!("privet {id}"),
+        "fragments": [{"Text": {"index": 0, "text": format!("privet {id}")}}],
+        "message_type": "text",
+        "badges": [],
+        "color": "",
+        "translation": null,
+        "index": 0,
+        "channel_sequence": 0
+    }))
+    .unwrap()
+}
+
+fn mod_event(
+    notification_id: &str,
+    login: &str,
+    action: crate::chat::moderation::ModerationAction,
+) -> crate::chat::moderation::ModerationEvent {
+    crate::chat::moderation::ModerationEvent {
+        notification_id: notification_id.into(),
+        ts: "2026-12-25T12:00:00Z".into(),
+        broadcaster_user_id: login.into(),
+        broadcaster_user_login: login.into(),
+        broadcaster_user_name: login.into(),
+        action,
+    }
+}
+
+#[test]
+fn moderation_cancels_and_ignores_translations_unless_translate_deleted_messages_is_enabled() {
+    use crate::chat::moderation::{ModerationAction, ModerationUser};
+
+    let mut settings = enabled();
+    settings.max_in_flight = 1;
+    let engine = engine(settings);
+    let feed = engine.subscribe(FeedScope::Channel("a".into()));
+    let _ = feed.poll();
+    open(&engine, "window", "a", 1);
+
+    // Insert 3 messages from alice and 1 from bob.
+    assert!(engine.insert(user_message("a", "m1", "u1", "alice")));
+    assert!(engine.insert(user_message("a", "m2", "u1", "alice")));
+    assert!(engine.insert(user_message("a", "m3", "u1", "alice")));
+    assert!(engine.insert(user_message("a", "m4", "u2", "bob")));
+    let _ = feed.poll();
+
+    // Start translating m3 (newest_first puts m4 in flight first, so take m4 -> finish, then take m3).
+    let (job_m4, _) = take(&engine);
+    assert_eq!(job_m4.message_id, "m4");
+    engine.finish_translation(job_m4.id, result("bob translated"));
+    let _ = feed.poll();
+
+    // Put m3 in flight while m2 and m1 remain queued.
+    let (job_m3, cancel_m3) = take(&engine);
+    assert_eq!(job_m3.message_id, "m3");
+    assert!(!*cancel_m3.borrow());
+
+    // MessageDeleted cancels in-flight m3 and ignores late finish_translation + direct translate_for.
+    assert!(engine.moderate(mod_event(
+        "del-m3",
+        "a",
+        ModerationAction::MessageDeleted {
+            target: ModerationUser {
+                user_id: "u1".into(),
+                login: "alice".into(),
+                display_name: "alice".into(),
+            },
+            message_id: "m3".into(),
+        },
+    )));
+    assert!(*cancel_m3.borrow());
+    engine.finish_translation(job_m3.id, result("late in-flight"));
+    engine.translate_for(
+        ProviderId::TWITCH,
+        "a",
+        ChannelMessageTranslationUpdate {
+            message_id: "m3".into(),
+            translation: ChannelMessageTranslation {
+                source_language: "rus".into(),
+                target_language: "eng".into(),
+                translated_text: "late direct".into(),
+            },
+        },
+    );
+    let frames = feed.poll();
+    assert!(frames
+        .iter()
+        .all(|frame| !matches!(frame.event, FeedEvent::Translation { .. })));
+
+    // UserMessagesCleared cancels remaining queued jobs (m2, m1) for alice.
+    assert!(engine.moderate(mod_event(
+        "clear-alice",
+        "a",
+        ModerationAction::UserMessagesCleared {
+            target: ModerationUser {
+                user_id: "u1".into(),
+                login: "alice".into(),
+                display_name: "alice".into(),
+            },
+        },
+    )));
+    {
+        let mut state = engine.state.lock().unwrap();
+        state.refill_translations();
+        assert_eq!(state.translations.unfinished(), 0);
+    }
+
+    // Enabling translate_deleted_messages re-seeds history so deleted messages translate.
+    engine.configure_translation(TranslationSettings {
+        translate_deleted_messages: true,
+        max_in_flight: 1,
+        ..enabled()
+    });
+    let (reseeded, cancel_reseeded) = take(&engine);
+    assert!(matches!(reseeded.message_id.as_str(), "m1" | "m2" | "m3"));
+
+    // While translate_deleted_messages is true, deleting another message does NOT cancel or ignore it.
+    assert!(engine.insert(user_message("a", "m5", "u1", "alice")));
+    assert!(engine.moderate(mod_event(
+        "del-m5",
+        "a",
+        ModerationAction::MessageDeleted {
+            target: ModerationUser {
+                user_id: "u1".into(),
+                login: "alice".into(),
+                display_name: "alice".into(),
+            },
+            message_id: "m5".into(),
+        },
+    )));
+    assert!(!*cancel_reseeded.borrow());
+    engine.finish_translation(reseeded.id, result("translated deleted"));
+    let translated_m3 = engine
+        .history_for(ProviderId::TWITCH, "a")
+        .into_iter()
+        .filter_map(|entry| match entry {
+            crate::chat::ChatTimelineEntry::Chat(chat) => Some(chat),
+            _ => None,
+        })
+        .find(|chat| chat.message_id == reseeded.message_id)
+        .unwrap();
+    assert_eq!(
+        translated_m3.translation.as_ref().unwrap().translated_text,
+        "translated deleted"
+    );
+
+    // Even with translate_deleted_messages = true, an enabled ChatCleared cancels all room jobs.
+    engine.configure(ChatSettings {
+        clear_chat_on_chat_cleared: true,
+        ..Default::default()
+    });
+    let (_in_flight, cancel_on_clear) = take(&engine);
+    assert!(engine.moderate(mod_event("clear-room", "a", ModerationAction::ChatCleared)));
+    assert!(*cancel_on_clear.borrow());
+    assert_eq!(engine.state.lock().unwrap().translations.unfinished(), 0);
+}

@@ -68,6 +68,7 @@ const message = (channel: string, text: string) => {
 		broadcaster_user_login: channel,
 		broadcaster_user_name: channel,
 		chatter_user_id: 'user',
+		chatter_user_login: 'user',
 		chatter_user_name: 'User',
 		message_id: String(++sequence),
 		index: sequence,
@@ -78,7 +79,8 @@ const message = (channel: string, text: string) => {
 		message_type: 'text',
 		badges: [],
 		color: '#ffffff',
-		translation: null
+		translation: null,
+		deleted: false
 	};
 };
 
@@ -220,6 +222,45 @@ native.translate = (channel: string, text: string, id?: string) => {
 	for (const feed of native.feeds.values()) {
 		if (feed.channel === channel) {
 			feed.onmessage({ cursor, event: { type: 'translation', update } });
+		}
+	}
+};
+
+native.moderate = (channel: string, action: any) => {
+	const history = histories.get(channel) ?? [];
+	const clearOnChatCleared = Boolean(native.settings?.obj.chat.clear_chat_on_chat_cleared);
+	if (action.type === 'message_deleted') {
+		for (const item of history) {
+			if (item.kind === 'chat' && item.message_id === action.message_id) {
+				item.deleted = true;
+			}
+		}
+	} else if (action.type === 'user_messages_cleared') {
+		for (const item of history) {
+			if (
+				item.kind === 'chat' &&
+				((action.target?.user_id && item.chatter_user_id === action.target.user_id) ||
+					(action.target?.login &&
+						(item.chatter_user_login ?? '').toLowerCase() === action.target.login.toLowerCase()))
+			) {
+				item.deleted = true;
+			}
+		}
+	} else if (action.type === 'chat_cleared' && clearOnChatCleared) {
+		histories.set(channel, []);
+	}
+	const cursor = ++sequence;
+	const event = {
+		notification_id: 'mod-' + cursor,
+		ts: '2026-12-25T12:00:00Z',
+		broadcaster_user_id: channel,
+		broadcaster_user_login: channel,
+		broadcaster_user_name: channel,
+		action
+	};
+	for (const feed of native.feeds.values()) {
+		if (feed.channel === channel) {
+			feed.onmessage({ cursor, event: { type: 'moderation', event } });
 		}
 	}
 };

@@ -104,6 +104,21 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		keywords: ['history'],
 		kind: 'toggle'
 	},
+	{
+		id: 'chat.deleted_message_display',
+		path: 'chat.deleted_message_display',
+		category: 'chat',
+		group: 'Display',
+		label: 'Deleted messages',
+		description: 'Choose how messages deleted or cleared by moderators appear in chat.',
+		keywords: ['moderation', 'removed', 'tombstone', 'muted', 'marker', 'cleared'],
+		kind: 'select',
+		options: [
+			{ value: 'muted', label: 'Show muted' },
+			{ value: 'marker', label: 'Show deleted marker' },
+			{ value: 'remove', label: 'Completely remove' }
+		]
+	},
 
 	// Chat — Mentions
 	{
@@ -224,6 +239,17 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		label: 'Moderation notices',
 		description: 'Show moderation events in chat when someone is timed out, banned, etc.',
 		keywords: ['ban', 'timeout', 'clear'],
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
+		id: 'chat.clear_chat_on_chat_cleared',
+		path: 'chat.clear_chat_on_chat_cleared',
+		label: 'Clear chat on channel clear',
+		description:
+			'Erase chat messages and system notices for a channel when a moderator clears the whole chat.',
+		info: 'Off by default so whole-chat clears leave existing messages visible. When enabled, clearing a channel also empties its retained history in memory.',
+		keywords: ['clear chat', 'chat cleared', 'wipe', 'moderation'],
 		kind: 'toggle'
 	},
 	{
@@ -703,6 +729,16 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		label: 'Translate loaded history',
 		description: 'Also translate older messages already sitting in the chat room when you open it.',
 		keywords: ['retained'],
+		kind: 'toggle'
+	},
+	{
+		...translationMore,
+		id: 'translation.translate_deleted_messages',
+		path: 'translation.translate_deleted_messages',
+		label: 'Translate deleted messages',
+		description: 'Keep translating messages after moderators delete or clear them.',
+		info: 'Off by default so moderation cancels queued and in-flight translations and ignores late translation updates for deleted messages.',
+		keywords: ['moderation', 'deleted', 'cleared'],
 		kind: 'toggle'
 	},
 	{

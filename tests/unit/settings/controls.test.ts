@@ -538,4 +538,65 @@ describe('settings controls', () => {
 		expect(all.translation).toEqual(DEFAULT_APP_SETTINGS.translation);
 		expect(all.channel_cache.poll_interval_secs).toBe(99);
 	});
+
+	it('exposes deleted-message display, channel clear, and deleted-message translation controls with search, autosave, and reset', async () => {
+		const deletedDisplay = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'chat.deleted_message_display'
+		)!;
+		const clearOnClear = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'chat.clear_chat_on_chat_cleared'
+		)!;
+		const translateDeleted = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'translation.translate_deleted_messages'
+		)!;
+
+		expect(deletedDisplay).toMatchObject({
+			category: 'chat',
+			group: 'Display',
+			kind: 'select',
+			options: [
+				{ value: 'muted', label: 'Show muted' },
+				{ value: 'marker', label: 'Show deleted marker' },
+				{ value: 'remove', label: 'Completely remove' }
+			]
+		});
+		expect(deletedDisplay.more ?? false).toBe(false);
+		expect(clearOnClear).toMatchObject({
+			category: 'chat',
+			more: true,
+			kind: 'toggle'
+		});
+		expect(translateDeleted).toMatchObject({
+			category: 'translation',
+			more: true,
+			kind: 'toggle'
+		});
+
+		expect(matchingControls('tombstone')).toContain(deletedDisplay);
+		expect(matchingControls('clear chat')).toContain(clearOnClear);
+		expect(matchingControls('translate deleted')).toContain(translateDeleted);
+
+		let saved = structuredClone(DEFAULT_APP_SETTINGS);
+		const writer = new SettingsAutosave(
+			async (settings) => {
+				saved = structuredClone(settings);
+				return true;
+			},
+			() => {}
+		);
+		writer.receive(saved);
+
+		expect(await writer.update(controlUpdate(deletedDisplay, 'marker'))).toBe(true);
+		expect(await writer.update(controlUpdate(clearOnClear, true))).toBe(true);
+		expect(await writer.update(controlUpdate(translateDeleted, true))).toBe(true);
+		expect(saved.chat.deleted_message_display).toBe('marker');
+		expect(saved.chat.clear_chat_on_chat_cleared).toBe(true);
+		expect(saved.translation.translate_deleted_messages).toBe(true);
+
+		expect(resetSettingsPatch('chat').chat).toMatchObject({
+			deleted_message_display: 'muted',
+			clear_chat_on_chat_cleared: false
+		});
+		expect(resetSettingsPatch('translation').translation?.translate_deleted_messages).toBe(false);
+	});
 });
