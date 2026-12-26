@@ -1005,13 +1005,11 @@ pub(super) async fn handle_channel_cache_poll_error(
     }
     let error = failure.failure;
     let retryable = error.is_auth_rejection()
-        || error.status.map_or_else(
-            || {
-                matches!(
-                    error.category,
-                    "timeout" | "connect" | "response_body" | "request"
-                )
-            },
+        || error.status.map_or(
+            matches!(
+                error.category,
+                "timeout" | "connect" | "response_body" | "request"
+            ),
             |status| status == 408 || status == 429 || (500..600).contains(&status),
         );
     let failure = network::Failure::new(
