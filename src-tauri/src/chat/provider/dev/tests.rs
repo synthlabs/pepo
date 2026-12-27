@@ -216,6 +216,8 @@ fn default_registry_exposes_four_channels_with_wide_metadata_spread_and_no_persi
     let provider = DevChatProvider::with_channels(entries);
     let snapshot = provider.directory_snapshot(&HashSet::new(), OffsetDateTime::UNIX_EPOCH);
     assert!(provider.persist_directory(&snapshot).is_none());
+    assert!(!provider.persist_history());
+    assert!(TwitchChatProvider.persist_history());
 
     let registry = ProviderRegistry::new(
         Arc::new(TwitchChatProvider),

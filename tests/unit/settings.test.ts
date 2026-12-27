@@ -235,24 +235,32 @@ describe('settings helpers', () => {
 	});
 
 	it('defaults missing history policy fields and preserves explicit toggles', () => {
+		expect(DEFAULT_APP_SETTINGS.chat.history_persistence_enabled).toBe(true);
 		const legacy = structuredClone(DEFAULT_APP_SETTINGS) as Partial<AppSettings>;
 		legacy.chat = { message_limit: 500 } as AppSettings['chat'];
 		const defaults = normalizeAppSettings(legacy as AppSettings).chat;
+		expect(defaults.history_persistence_enabled).toBe(true);
 		expect(defaults.pause_message_gc_while_paused).toBe(true);
 		expect(defaults.batch_live_messages).toBe(true);
 		expect(defaults.message_batch_interval_ms).toBe(200);
 		expect(defaults.message_gc_interval_ms).toBe(250);
 
+		const invalidPersistence = structuredClone(DEFAULT_APP_SETTINGS);
+		invalidPersistence.chat.history_persistence_enabled = 'no' as unknown as boolean;
+		expect(normalizeAppSettings(invalidPersistence).chat.history_persistence_enabled).toBe(true);
+
 		const configured = normalizeAppSettings({
 			...DEFAULT_APP_SETTINGS,
 			chat: {
 				...DEFAULT_APP_SETTINGS.chat,
+				history_persistence_enabled: false,
 				pause_message_gc_while_paused: false,
 				batch_live_messages: false,
 				message_batch_interval_ms: 0,
 				message_gc_interval_ms: -1
 			}
 		}).chat;
+		expect(configured.history_persistence_enabled).toBe(false);
 		expect(configured.pause_message_gc_while_paused).toBe(false);
 		expect(configured.batch_live_messages).toBe(false);
 		expect(configured.message_batch_interval_ms).toBe(200);

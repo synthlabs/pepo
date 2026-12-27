@@ -12,6 +12,7 @@ mod timestamps;
 pub mod translation;
 pub mod users;
 
+use crate::chat_history_db::{ChannelLookup, ChatHistoryWriter, HistoryWriteOp};
 use crate::types::{
     ChannelMessage, ChannelMessageTranslationUpdate, ChannelStatus, ChatRoomInfo, ChatSettings,
     NotificationSettings, TimestampStyle,
@@ -373,6 +374,8 @@ pub(crate) struct ProviderRooms {
     pub directory: HashMap<String, ChatRoomInfo>,
     pub failures: HashMap<String, RoomFailure>,
     pub status: EngineStatus,
+    pub persist_history: bool,
+    pub mention_recipient: Option<notifications::MentionRecipient>,
     recent_limit: Option<usize>,
     recent_sends: RecentSends,
 }
@@ -397,6 +400,7 @@ pub struct EngineState {
     moderation_capabilities: moderation::ModerationCapabilityStore,
     visible_live_chat: Option<RoomRoute>,
     unjoined_eviction: UnjoinedEvictionTracker,
+    hydrated_rooms: std::collections::HashSet<(ProviderId, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -435,6 +439,8 @@ pub struct ChatEngine {
     moderation_refresh_wake: Arc<tokio::sync::Notify>,
     main_window_visibility: Option<MainWindowVisibilityProbe>,
     eviction_generation: AtomicU64,
+    history_writer: Option<ChatHistoryWriter>,
+    hydration_locks: tokio::sync::Mutex<HashMap<(ProviderId, String), Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl ChatEngine {
@@ -699,6 +705,24 @@ impl ChatEngine {
         moderation_publisher: Option<ModerationCapabilitiesPublisher>,
         main_window_visibility: Option<MainWindowVisibilityProbe>,
     ) -> Arc<Self> {
+        Self::with_all_publishers_and_history(
+            settings,
+            user_publisher,
+            notification_publisher,
+            moderation_publisher,
+            main_window_visibility,
+            None,
+        )
+    }
+
+    pub fn with_all_publishers_and_history(
+        settings: ChatSettings,
+        user_publisher: Option<UserDirectoryPublisher>,
+        notification_publisher: Option<SessionNotificationsPublisher>,
+        moderation_publisher: Option<ModerationCapabilitiesPublisher>,
+        main_window_visibility: Option<MainWindowVisibilityProbe>,
+        history_writer: Option<ChatHistoryWriter>,
+    ) -> Arc<Self> {
         let (changed, _) = watch::channel(0);
         let (users_changed, _) = watch::channel(0);
         let (users_sync_changed, _) = watch::channel(0);
@@ -726,6 +750,7 @@ impl ChatEngine {
                 moderation_capabilities: moderation::ModerationCapabilityStore::default(),
                 visible_live_chat: None,
                 unjoined_eviction: UnjoinedEvictionTracker::default(),
+                hydrated_rooms: std::collections::HashSet::new(),
             }),
             changed,
             user_publisher,
@@ -743,7 +768,33 @@ impl ChatEngine {
             moderation_refresh_wake: Arc::new(tokio::sync::Notify::new()),
             main_window_visibility,
             eviction_generation: AtomicU64::new(0),
+            history_writer,
+            hydration_locks: tokio::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(crate) fn configure_provider_persistence(
+        &self,
+        provider: ProviderId,
+        persist_history: bool,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .rooms_for_mut(provider)
+            .persist_history = persist_history;
+    }
+
+    pub(crate) fn configure_provider_account(
+        &self,
+        provider: ProviderId,
+        recipient: notifications::MentionRecipient,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .rooms_for_mut(provider)
+            .mention_recipient = Some(recipient);
     }
 
     #[allow(
@@ -1078,7 +1129,8 @@ impl ChatEngine {
             false
         };
         let mut state = self.state.lock().unwrap();
-        let (inserted, users_changed) = state.insert_entry(provider, entry);
+        let (inserted, users_changed) =
+            state.insert_entry(provider, entry, self.history_writer.as_ref());
         if !inserted {
             return IngestOutcome::Rejected;
         }
@@ -1159,8 +1211,11 @@ impl ChatEngine {
         }
         message.formatted_time = label;
         message.timestamp_generation = formatter.generation;
-        let (inserted, users_changed) =
-            s.insert_entry(provider, ChatTimelineEntry::System(message));
+        let (inserted, users_changed) = s.insert_entry(
+            provider,
+            ChatTimelineEntry::System(message),
+            self.history_writer.as_ref(),
+        );
         drop(s);
         if users_changed.any || users_changed.synced {
             self.mark_users_changed(users_changed);
@@ -1188,6 +1243,7 @@ impl ChatEngine {
             return false;
         }
         let room = RoomRoute::new(provider, &event.broadcaster_user_login);
+        let persist = s.should_persist(provider);
         match &event.action {
             moderation::ModerationAction::MessageDeleted { message_id, .. } => {
                 s.repository.mark_message_deleted(
@@ -1196,6 +1252,16 @@ impl ChatEngine {
                     &room.login,
                     message_id,
                 );
+                if persist {
+                    if let Some(writer) = &self.history_writer {
+                        writer.enqueue(HistoryWriteOp::MarkMessageDeleted {
+                            provider: provider.as_str().to_owned(),
+                            broadcaster_id: event.broadcaster_user_id.clone(),
+                            login: room.login.clone(),
+                            message_id: message_id.clone(),
+                        });
+                    }
+                }
                 s.translations.cancel_for_moderation(&room, &event.action);
             }
             moderation::ModerationAction::UserMessagesCleared { target } => {
@@ -1206,6 +1272,18 @@ impl ChatEngine {
                     &target.user_id,
                     &target.login,
                 );
+                if persist {
+                    if let Some(writer) = &self.history_writer {
+                        writer.enqueue(HistoryWriteOp::MarkUserMessagesDeleted {
+                            provider: provider.as_str().to_owned(),
+                            broadcaster_id: event.broadcaster_user_id.clone(),
+                            login: room.login.clone(),
+                            target_user_id: target.user_id.clone(),
+                            target_login: target.login.clone(),
+                            up_to_ts_ms: crate::chat_history_db::parse_timestamp_ms(&event.ts),
+                        });
+                    }
+                }
                 s.translations.cancel_for_moderation(&room, &event.action);
             }
             moderation::ModerationAction::ChatCleared => {
@@ -1239,7 +1317,8 @@ impl ChatEngine {
     fn insert_entry_for(&self, provider: ProviderId, mut message: ChatTimelineEntry) -> bool {
         self.timestamps.current().label_entry(&mut message);
         let mut s = self.state.lock().unwrap();
-        let (inserted, users_changed) = s.insert_entry(provider, message);
+        let (inserted, users_changed) =
+            s.insert_entry(provider, message, self.history_writer.as_ref());
         drop(s);
         if users_changed.any || users_changed.synced {
             self.mark_users_changed(users_changed);
@@ -1333,6 +1412,188 @@ impl ChatEngine {
             changed,
         }
     }
+    pub(crate) async fn hydrate_room_if_needed(
+        self: &Arc<Self>,
+        provider: ProviderId,
+        info: &ChatRoomInfo,
+        owner: &str,
+        request: &ChatFeedRequest,
+    ) {
+        let Some(writer) = self.history_writer.as_ref().filter(|w| w.is_available()) else {
+            return;
+        };
+        let broadcaster_id = info.broadcaster_id.trim();
+        if broadcaster_id.is_empty() {
+            return;
+        }
+        let room_key = (provider, broadcaster_id.to_owned());
+        let room_lock = {
+            let mut locks = self.hydration_locks.lock().await;
+            Arc::clone(
+                locks
+                    .entry(room_key.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = room_lock.lock().await;
+
+        let (limit, recipient, notification_settings) = {
+            let mut state = self.state.lock().unwrap();
+            if !state.request_pending(owner, request) || !state.should_persist(provider) {
+                return;
+            }
+            if state.hydrated_rooms.contains(&room_key) {
+                return;
+            }
+            let limit = state.settings.message_limit;
+            if state
+                .repository
+                .room_len(provider, broadcaster_id, &info.broadcaster_login)
+                >= limit
+            {
+                state.hydrated_rooms.insert(room_key);
+                return;
+            }
+            let recipient = state
+                .providers
+                .get(&provider)
+                .and_then(|rooms| rooms.mention_recipient.clone());
+            let notification_settings = state.notification_settings.clone();
+            (limit, recipient, notification_settings)
+        };
+
+        writer.flush().await;
+
+        let db = writer.db().clone();
+        let provider_name = provider.as_str().to_owned();
+        let lookup_id = broadcaster_id.to_owned();
+        let lookup_login = info.broadcaster_login.clone();
+        let page = match tokio::task::spawn_blocking(move || {
+            db.read_room_history(
+                &provider_name,
+                ChannelLookup::new(&lookup_id, &lookup_login),
+                None,
+                limit,
+            )
+        })
+        .await
+        {
+            Ok(Ok(page)) => page,
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    provider = provider.as_str(),
+                    broadcaster_id,
+                    %error,
+                    "failed to hydrate room history from sqlite; continuing with in-memory history"
+                );
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    provider = provider.as_str(),
+                    broadcaster_id,
+                    %error,
+                    "room history hydration task failed; continuing with in-memory history"
+                );
+                return;
+            }
+        };
+
+        let formatter = self.timestamps.current();
+        let mut hydrated_entries: Vec<ChatTimelineEntry> = page
+            .entries
+            .into_iter()
+            .map(|persisted| {
+                let mut entry = persisted.entry;
+                formatter.label_entry(&mut entry);
+                if let ChatTimelineEntry::Chat(chat) = &mut entry {
+                    chat.mentions_current_user = recipient.as_ref().is_some_and(|recipient| {
+                        notifications::message_mentions_recipient(
+                            chat,
+                            recipient,
+                            &notification_settings,
+                        )
+                    });
+                }
+                entry
+            })
+            .collect();
+
+        let users_changed = {
+            let mut state = self.state.lock().unwrap();
+            if !state.request_pending(owner, request)
+                || !state.should_persist(provider)
+                || state.hydrated_rooms.contains(&room_key)
+            {
+                return;
+            }
+            let mention_settings_changed = state.notification_settings.mention_match_case
+                != notification_settings.mention_match_case
+                || state.notification_settings.mention_match_whole_username
+                    != notification_settings.mention_match_whole_username
+                || state.notification_settings.mention_match_bare_username
+                    != notification_settings.mention_match_bare_username;
+            if mention_settings_changed {
+                let current_recipient = state
+                    .providers
+                    .get(&provider)
+                    .and_then(|rooms| rooms.mention_recipient.clone());
+                let current_settings = state.notification_settings.clone();
+                for entry in &mut hydrated_entries {
+                    if let ChatTimelineEntry::Chat(chat) = entry {
+                        chat.mentions_current_user =
+                            current_recipient.as_ref().is_some_and(|recipient| {
+                                notifications::message_mentions_recipient(
+                                    chat,
+                                    recipient,
+                                    &current_settings,
+                                )
+                            });
+                    }
+                }
+            }
+
+            state.hydrated_rooms.insert(room_key);
+            if hydrated_entries.is_empty() {
+                users::ObserveChange::default()
+            } else {
+                {
+                    let directory = state.users.entry(provider).or_default();
+                    for entry in &mut hydrated_entries {
+                        directory.enrich(entry);
+                    }
+                }
+                let EngineState {
+                    repository,
+                    cursor,
+                    users,
+                    ..
+                } = &mut *state;
+                let outcome = repository.hydrate_room(
+                    provider,
+                    broadcaster_id,
+                    &info.broadcaster_login,
+                    hydrated_entries,
+                    cursor,
+                );
+                let directory = users.entry(provider).or_default();
+                let mut changed = users::ObserveChange::default();
+                for entry in &outcome.hydrated_entries {
+                    changed.merge(directory.observe(entry));
+                }
+                // Re-observe pre-existing live entries last so newer session metadata/badges win.
+                for entry in &outcome.existing_entries {
+                    changed.merge(directory.observe(entry));
+                }
+                changed
+            }
+        };
+
+        if users_changed.any || users_changed.synced {
+            self.mark_users_changed(users_changed);
+        }
+    }
+
     pub fn feed_context(&self, owner: &str) -> ChatFeedContext {
         let mut s = self.state.lock().unwrap();
         let record = s
@@ -1504,6 +1765,7 @@ impl ChatEngine {
     }
     pub fn configure(self: &Arc<Self>, settings: ChatSettings) {
         let settings = settings.normalized();
+        let persistence_enabled = settings.history_persistence_enabled;
         let formatter = self.timestamps.configure(&settings);
         let mut s = self.state.lock().unwrap();
         s.repository.set_limit(settings.message_limit);
@@ -1516,6 +1778,9 @@ impl ChatEngine {
         }
         s.refresh_notice_rosters();
         drop(s);
+        if let Some(writer) = &self.history_writer {
+            writer.set_enabled(persistence_enabled);
+        }
         if let Some(formatter) = formatter {
             let relabeled = {
                 let mut state = self.state.lock().unwrap();
@@ -1748,6 +2013,9 @@ impl ChatEngine {
         let mut evicted_twitch_scopes = Vec::new();
         for (provider, broadcaster_id) in evicted {
             state.repository.evict_room(provider, &broadcaster_id);
+            state
+                .hydrated_rooms
+                .remove(&(provider, broadcaster_id.clone()));
             if provider == ProviderId::TWITCH {
                 evicted_twitch_scopes.push(broadcaster_id);
             }
@@ -1873,6 +2141,7 @@ impl ChatEngine {
         s.active = false;
         s.translations.shutdown();
         s.repository.clear();
+        s.hydrated_rooms.clear();
         s.users.clear();
         s.notifications = SessionNotifications::default();
         s.visible_live_chat = None;
@@ -1938,21 +2207,48 @@ impl EngineState {
         out
     }
 
+    fn should_persist(&self, provider: ProviderId) -> bool {
+        self.settings.history_persistence_enabled
+            && self
+                .providers
+                .get(&provider)
+                .is_some_and(|rooms| rooms.persist_history)
+    }
+
+    fn request_pending(&self, owner: &str, request: &ChatFeedRequest) -> bool {
+        self.active
+            && self.owners.get(owner).is_some_and(|record| {
+                record.epoch == request.epoch
+                    && record.revision == request.revision
+                    && record.pending
+            })
+    }
+
     fn insert_entry(
         &mut self,
         provider: ProviderId,
         mut message: ChatTimelineEntry,
+        history_writer: Option<&ChatHistoryWriter>,
     ) -> (bool, users::ObserveChange) {
         if !self.active {
             return (false, users::ObserveChange::default());
         }
         let room = RoomRoute::new(provider, message.login());
+        let persist = self.should_persist(provider);
         message.set_index(self.cursor + 1);
         let directory = self.users.entry(provider).or_default();
         directory.enrich(&mut message);
         let Some(message) = self.repository.insert(provider, message) else {
             return (false, users::ObserveChange::default());
         };
+        if persist {
+            if let Some(writer) = history_writer {
+                writer.enqueue(HistoryWriteOp::InsertEntry {
+                    provider: provider.as_str().to_owned(),
+                    entry: Box::new(message.clone()),
+                });
+            }
+        }
         self.cursor += 1;
         if let Some(chat) = message.as_chat() {
             self.translations.admit(&room, chat, true);

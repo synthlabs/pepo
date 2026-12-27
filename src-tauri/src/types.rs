@@ -502,6 +502,7 @@ impl Default for DiagnosticsSettings {
 #[serde(default)]
 pub struct ChatSettings {
     pub background_collection: Vec<BackgroundChatCollection>,
+    pub history_persistence_enabled: bool,
     pub show_history_divider: bool,
     pub message_limit: usize,
     pub initial_history_rows: u32,
@@ -537,6 +538,7 @@ impl Default for ChatSettings {
     fn default() -> Self {
         Self {
             background_collection: BackgroundChatCollection::ALL.to_vec(),
+            history_persistence_enabled: true,
             show_history_divider: true,
             message_limit: 500,
             initial_history_rows: 40,
@@ -1354,13 +1356,15 @@ mod tests {
             DeletedMessageDisplayMode::Muted
         );
         assert!(!chat_defaults.clear_chat_on_chat_cleared);
+        assert!(chat_defaults.history_persistence_enabled);
 
         let translation_defaults: TranslationSettings = serde_json::from_str("{}").unwrap();
         assert!(!translation_defaults.translate_deleted_messages);
 
         let chat_saved: ChatSettings = serde_json::from_value(serde_json::json!({
             "deleted_message_display": "marker",
-            "clear_chat_on_chat_cleared": true
+            "clear_chat_on_chat_cleared": true,
+            "history_persistence_enabled": false
         }))
         .unwrap();
         let chat_round_trip: ChatSettings =
@@ -1370,6 +1374,7 @@ mod tests {
             DeletedMessageDisplayMode::Marker
         );
         assert!(chat_round_trip.clear_chat_on_chat_cleared);
+        assert!(!chat_round_trip.history_persistence_enabled);
 
         let remove_saved: ChatSettings = serde_json::from_value(serde_json::json!({
             "deleted_message_display": "remove"

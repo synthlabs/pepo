@@ -155,7 +155,13 @@ impl ChatRuntime {
         let notification_app = app.clone();
         let moderation_app = app.clone();
         let visibility_app = app.clone();
-        let engine = ChatEngine::with_all_publishers(
+        let history_writer = app
+            .try_state::<crate::chat_history_db::ChatHistoryWriter>()
+            .map(|writer| writer.inner().clone());
+        if let Some(writer) = &history_writer {
+            writer.set_enabled(settings.chat.history_persistence_enabled);
+        }
+        let engine = ChatEngine::with_all_publishers_and_history(
             settings.chat,
             Some(Arc::new(move |event| {
                 let syncer = publisher_app.state::<StateSyncer>();
@@ -189,12 +195,21 @@ impl ChatRuntime {
                             && !window.is_minimized().unwrap_or(true)
                     })
             })),
+            history_writer,
         );
-        for (provider, _) in &providers {
+        for (provider, account) in &providers {
             let url_provider = provider.clone();
             engine.register_provider_profile_url(
                 provider.id(),
                 Arc::new(move |login| url_provider.user_profile_url(login)),
+            );
+            engine.configure_provider_persistence(provider.id(), provider.persist_history());
+            engine.configure_provider_account(
+                provider.id(),
+                super::notifications::MentionRecipient {
+                    user_id: account.id.clone(),
+                    login: account.login.clone(),
+                },
             );
         }
         engine.configure_notifications(settings.notifications);
@@ -351,6 +366,12 @@ impl ChatRuntime {
             return;
         };
         Self::shutdown_session(session, |provider| provider.stop_session(app));
+        if let Some(writer) = app.try_state::<crate::chat_history_db::ChatHistoryWriter>() {
+            writer.flush_blocking();
+        }
+        if let Some(network) = app.try_state::<crate::network::NetworkRuntime>() {
+            network.recovered(app, crate::CHAT_HISTORY_PERSISTENCE_INCIDENT_OP);
+        }
         if let Some(desktop) = app.try_state::<crate::desktop_notifications::DesktopNotifications>()
         {
             desktop.clear_pending_channel();
@@ -543,6 +564,9 @@ pub(super) async fn prepare_feed(
         }
     };
     engine.observe_room_broadcaster_for(provider, &info);
+    engine
+        .hydrate_room_if_needed(provider, &info, owner, request)
+        .await;
     let feed = engine.subscribe_provider(provider, FeedScope::Channel(login.clone()));
     if !engine.attach_room(provider, owner, request, login, feed.id) {
         return Err("subscription canceled".into());
@@ -865,6 +889,41 @@ async fn run_diagnostics_with_app(engine: Arc<ChatEngine>, app: Option<AppHandle
                     retained_messages = metrics.retained_messages, history_limit_per_channel = metrics.history_limit_per_channel,
                     estimated_history_bytes = metrics.estimated_history_bytes,
                     estimated_history_gb = %format_args!("{estimated_history_gb:.9}"), "chat store summary");
+                if let Some(app) = &app {
+                    if let Some(writer) = app.try_state::<crate::chat_history_db::ChatHistoryWriter>() {
+                        let writer_metrics = writer.metrics();
+                        if writer.is_available() && writer.is_enabled() {
+                            let db = writer.db().clone();
+                            match tauri::async_runtime::spawn_blocking(move || db.stats()).await {
+                                Ok(Ok(stats)) => {
+                                    tracing::info!(
+                                        db_bytes = stats.db_bytes,
+                                        wal_bytes = stats.wal_bytes,
+                                        total_bytes = stats.total_bytes,
+                                        total_entries = stats.total_entries,
+                                        persisted_channels = stats.channels.len(),
+                                        queue_depth = writer_metrics.queue_depth,
+                                        enqueued_ops = writer_metrics.enqueued_ops,
+                                        written_ops = writer_metrics.written_ops,
+                                        inserted_entries = writer_metrics.inserted_entries,
+                                        duplicate_entries = writer_metrics.duplicate_entries,
+                                        deleted_messages = writer_metrics.deleted_messages,
+                                        batches_committed = writer_metrics.batches_committed,
+                                        dropped_ops = writer_metrics.dropped_ops,
+                                        write_errors = writer_metrics.write_errors,
+                                        "chat history persistence summary"
+                                    );
+                                }
+                                Ok(Err(error)) => {
+                                    tracing::warn!(%error, "failed to collect chat history db stats");
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "chat history db stats task failed");
+                                }
+                            }
+                        }
+                    }
+                }
                 #[cfg(feature = "memory-diagnostics")]
                 if let Some(app) = &app {
                     crate::memory_diagnostics::log_memory_diagnostics(app, &engine).await;

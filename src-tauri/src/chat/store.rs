@@ -84,6 +84,12 @@ pub struct StoreMetrics {
     pub history_limit_per_channel: usize,
 }
 
+#[derive(Debug, Default)]
+pub struct HydrateRoomOutcome {
+    pub hydrated_entries: Vec<ChatTimelineEntry>,
+    pub existing_entries: Vec<ChatTimelineEntry>,
+}
+
 #[cfg(feature = "memory-diagnostics")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HistoryDiagnostics {
@@ -165,6 +171,19 @@ pub trait MessageRepository: Send {
     }
     fn evict_room(&mut self, _provider: ProviderId, _broadcaster_id: &str) -> bool {
         false
+    }
+    fn room_len(&self, _provider: ProviderId, _broadcaster_id: &str, _login: &str) -> usize {
+        0
+    }
+    fn hydrate_room(
+        &mut self,
+        _provider: ProviderId,
+        _broadcaster_id: &str,
+        _login: &str,
+        _hydrated: Vec<ChatTimelineEntry>,
+        _cursor: &mut u64,
+    ) -> HydrateRoomOutcome {
+        HydrateRoomOutcome::default()
     }
     #[cfg(feature = "memory-diagnostics")]
     fn diagnostics(
@@ -585,6 +604,133 @@ impl MessageRepository for MemoryRepository {
                 self.metrics.estimated_history_bytes.saturating_sub(bytes);
         }
         true
+    }
+    fn room_len(&self, provider: ProviderId, broadcaster_id: &str, login: &str) -> usize {
+        let Some(provider_rooms) = self.providers.get(&provider) else {
+            return 0;
+        };
+        if !broadcaster_id.is_empty() {
+            if let Some(room) = provider_rooms.rooms.get(broadcaster_id) {
+                return room.len();
+            }
+        }
+        provider_rooms
+            .logins
+            .get(&login.to_ascii_lowercase())
+            .and_then(|id| provider_rooms.rooms.get(id))
+            .map_or(0, VecDeque::len)
+    }
+    fn hydrate_room(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+        hydrated: Vec<ChatTimelineEntry>,
+        cursor: &mut u64,
+    ) -> HydrateRoomOutcome {
+        if hydrated.is_empty() || broadcaster_id.is_empty() {
+            return HydrateRoomOutcome::default();
+        }
+
+        let limit = self.metrics.history_limit_per_channel;
+        let provider_rooms = self.providers.entry(provider).or_default();
+        let existing_entries: Vec<ChatTimelineEntry> =
+            if let Some(previous) = provider_rooms.rooms.remove(broadcaster_id) {
+                if !previous.is_empty() {
+                    let removed_bytes: usize = previous.iter().map(|entry| entry.bytes).sum();
+                    self.metrics.channels_with_history =
+                        self.metrics.channels_with_history.saturating_sub(1);
+                    self.metrics.retained_messages = self
+                        .metrics
+                        .retained_messages
+                        .saturating_sub(previous.len());
+                    self.metrics.estimated_history_bytes = self
+                        .metrics
+                        .estimated_history_bytes
+                        .saturating_sub(removed_bytes);
+                }
+                previous.into_iter().map(|entry| entry.message).collect()
+            } else {
+                Vec::new()
+            };
+
+        let existing_identities: HashSet<(std::mem::Discriminant<ChatTimelineEntry>, String)> =
+            existing_entries
+                .iter()
+                .map(|entry| (std::mem::discriminant(entry), entry.message_id().to_owned()))
+                .collect();
+
+        let mut merged: Vec<(bool, ChatTimelineEntry)> =
+            Vec::with_capacity(hydrated.len() + existing_entries.len());
+        let mut seen_hydrated: HashSet<(std::mem::Discriminant<ChatTimelineEntry>, String)> =
+            HashSet::with_capacity(hydrated.len());
+        for entry in hydrated {
+            let key = (
+                std::mem::discriminant(&entry),
+                entry.message_id().to_owned(),
+            );
+            if existing_identities.contains(&key) || !seen_hydrated.insert(key) {
+                continue;
+            }
+            merged.push((true, entry));
+        }
+        for entry in existing_entries {
+            merged.push((false, entry));
+        }
+
+        if merged.len() > limit {
+            let drop_count = merged.len() - limit;
+            merged.drain(..drop_count);
+        }
+
+        let mut next_sequence = 0u64;
+        let mut room = VecDeque::with_capacity(merged.len());
+        let mut outcome = HydrateRoomOutcome::default();
+        let mut total_bytes = 0usize;
+
+        if !login.is_empty() {
+            provider_rooms
+                .logins
+                .insert(login.to_ascii_lowercase(), broadcaster_id.to_owned());
+        }
+
+        for (is_hydrated, mut entry) in merged {
+            *cursor += 1;
+            entry.set_index(*cursor);
+            if let ChatTimelineEntry::Chat(chat) = &mut entry {
+                chat.channel_sequence = next_sequence;
+                next_sequence += 1;
+            }
+            if !entry.login().is_empty() {
+                provider_rooms.logins.insert(
+                    entry.login().to_ascii_lowercase(),
+                    broadcaster_id.to_owned(),
+                );
+            }
+            let bytes = estimated_entry_bytes(&entry);
+            total_bytes += bytes;
+            if is_hydrated {
+                outcome.hydrated_entries.push(entry.clone());
+            } else {
+                outcome.existing_entries.push(entry.clone());
+            }
+            room.push_back(Entry {
+                message: entry,
+                bytes,
+            });
+        }
+
+        provider_rooms
+            .next_chat_sequences
+            .insert(broadcaster_id.to_owned(), next_sequence);
+        if !room.is_empty() {
+            self.metrics.channels_with_history += 1;
+            self.metrics.retained_messages += room.len();
+            self.metrics.estimated_history_bytes += total_bytes;
+            provider_rooms.rooms.insert(broadcaster_id.to_owned(), room);
+        }
+
+        outcome
     }
     #[cfg(feature = "memory-diagnostics")]
     fn diagnostics(

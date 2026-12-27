@@ -416,6 +416,7 @@ impl SessionNotifications {
     }
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct MentionRecipient {
     pub(crate) user_id: String,
     pub(crate) login: String,
@@ -545,6 +546,86 @@ pub(super) fn mentions_recipient(
 ) -> bool {
     message.chatter_user_id != recipient.user_id
         && contains_mention(&message.text, &recipient.login, non_prose_ranges, settings)
+}
+
+pub(super) fn message_mentions_recipient(
+    message: &ChannelMessage,
+    recipient: &MentionRecipient,
+    settings: &NotificationSettings,
+) -> bool {
+    let non_prose_ranges = non_prose_ranges_from_fragments(message);
+    mentions_recipient(message, &non_prose_ranges, recipient, settings)
+}
+
+pub(super) fn non_prose_ranges_from_fragments(message: &ChannelMessage) -> Vec<Range<usize>> {
+    let text = message.text.as_str();
+    let mut ranges = Vec::new();
+    let mut cursor = 0usize;
+
+    for fragment in &message.fragments {
+        if cursor >= text.len() {
+            break;
+        }
+        match fragment {
+            Fragment::Text(f) => {
+                cursor = advance_fragment_cursor(text, cursor, &f.text);
+            }
+            Fragment::Mention(f) => {
+                cursor = advance_fragment_cursor(text, cursor, &f.text);
+            }
+            Fragment::Cheer(f) => {
+                if let Some(span) = find_fragment_span(text, cursor, &f.text) {
+                    cursor = span.end;
+                    ranges.push(span);
+                }
+            }
+            Fragment::Emote(f) => {
+                if let Some(span) = find_fragment_span(text, cursor, &f.emote.name) {
+                    cursor = span.end;
+                    ranges.push(span);
+                }
+            }
+        }
+    }
+
+    ranges
+}
+
+fn advance_fragment_cursor(text: &str, cursor: usize, needle: &str) -> usize {
+    find_fragment_span(text, cursor, needle).map_or(cursor, |span| span.end)
+}
+
+fn find_fragment_span(text: &str, cursor: usize, needle: &str) -> Option<Range<usize>> {
+    if needle.is_empty() || cursor >= text.len() {
+        return None;
+    }
+    let slice = &text[cursor..];
+    if slice.starts_with(needle) {
+        return Some(cursor..cursor + needle.len());
+    }
+    if let Some(rel) = slice.find(needle) {
+        let start = cursor + rel;
+        return Some(start..start + needle.len());
+    }
+    if needle.is_ascii() {
+        let needle_bytes = needle.as_bytes();
+        let slice_bytes = slice.as_bytes();
+        if slice_bytes.len() >= needle_bytes.len() {
+            for (rel, _) in slice.char_indices() {
+                let end = rel + needle_bytes.len();
+                if end > slice_bytes.len() {
+                    break;
+                }
+                if text.is_char_boundary(cursor + end)
+                    && slice_bytes[rel..end].eq_ignore_ascii_case(needle_bytes)
+                {
+                    let start = cursor + rel;
+                    return Some(start..start + needle_bytes.len());
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -399,9 +399,11 @@ describe('settings controls', () => {
 		expect(resetSettingsPatch('app')).not.toHaveProperty('layout');
 		expect(resetSettingsPatch('all')).not.toHaveProperty('layout');
 		const paths = [...new Set(SETTINGS_CONTROLS.map((control) => control.path))].sort();
-		const retiredPaths = new Set([
+		const excludedPaths = new Set([
 			// Retained in AppSettings for backwards-compatible saved configs after chat virtualization retired staged prepends.
-			'chat.initial_history_rows'
+			'chat.initial_history_rows',
+			// Settings UI control is wired in Task 5 (7ecb75f6-99a2-456d-8e51-fd53224919fe).
+			'chat.history_persistence_enabled'
 		]);
 		const expected = (
 			[
@@ -417,7 +419,7 @@ describe('settings controls', () => {
 			.flatMap((section) =>
 				Object.keys(DEFAULT_APP_SETTINGS[section]).map((key) => `${section}.${key}`)
 			)
-			.filter((path) => !retiredPaths.has(path))
+			.filter((path) => !excludedPaths.has(path))
 			.concat([
 				'providers.http_connect_timeout_secs',
 				'providers.http_request_timeout_secs',

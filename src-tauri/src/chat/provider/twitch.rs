@@ -393,6 +393,10 @@ impl ChatProvider for TwitchChatProvider {
         Some(persisted_channel_directory(snapshot))
     }
 
+    fn persist_history(&self) -> bool {
+        true
+    }
+
     fn resolve_channel<'a>(
         &self,
         app: &'a AppHandle,

@@ -349,6 +349,7 @@ export type ChatSendKeyEvent = {
 
 export type ChatSettings = {
 	background_collection: BackgroundChatCollection[],
+	history_persistence_enabled: boolean,
 	show_history_divider: boolean,
 	message_limit: number,
 	initial_history_rows: number,

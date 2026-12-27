@@ -2,6 +2,13 @@ mod ops;
 mod schema;
 #[cfg(test)]
 mod tests;
+mod writer;
+
+pub use writer::{
+    ChatHistoryWriter, ChatHistoryWriterConfig, ChatHistoryWriterMetrics,
+    HistoryWriterHealthCallback, HistoryWriterHealthEvent, DEFAULT_BATCH_CAP,
+    DEFAULT_FLUSH_TIMEOUT, DEFAULT_FLUSH_WINDOW, DEFAULT_QUEUE_CAPACITY,
+};
 
 use std::ffi::OsString;
 use std::fmt;
@@ -347,6 +354,10 @@ impl ChatHistoryDb {
     pub fn path(&self) -> Option<&Path> {
         self.inner.path.as_deref()
     }
+}
+
+pub fn parse_timestamp_ms(ts: &str) -> Option<i64> {
+    schema::parse_ts_ms(ts).ok()
 }
 
 fn open_and_init_writer(path: &Path) -> Result<Connection, ChatHistoryError> {

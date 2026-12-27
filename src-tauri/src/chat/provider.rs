@@ -65,6 +65,10 @@ pub(crate) trait ChatProvider: Send + Sync {
         None
     }
 
+    fn persist_history(&self) -> bool {
+        false
+    }
+
     fn resolve_channel<'a>(
         &self,
         app: &'a AppHandle,

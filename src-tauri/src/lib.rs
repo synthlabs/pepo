@@ -64,6 +64,7 @@ pub(crate) type SharedBadgeManager = Mutex<BadgeManager>;
 pub(crate) type SharedEmoteManager = Mutex<EmoteManager>;
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const CHAT_HISTORY_PERSISTENCE_INCIDENT_OP: &str = "chat.history.persistence";
 const APP_SETTINGS_KEY: &str = "app_settings";
 const MAIN_WINDOW_DEFAULT_WIDTH: f64 = 1140.0;
 const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 680.0;
@@ -103,6 +104,15 @@ fn update_state(
             settings.notifications.sound_enabled,
         );
         let user_card_chrome = settings.chat.user_card_chrome;
+        if let Some(writer) = app_handle.try_state::<chat_history_db::ChatHistoryWriter>() {
+            let was_enabled = writer.set_enabled(settings.chat.history_persistence_enabled);
+            if was_enabled && !settings.chat.history_persistence_enabled {
+                let writer = writer.inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    writer.flush().await;
+                });
+            }
+        }
         if let Some(chat_runtime) = app_handle.try_state::<ChatRuntime>() {
             if let Ok(engine) = chat_runtime.current() {
                 engine.configure_notifications(settings.notifications.clone());
@@ -871,6 +881,12 @@ fn strip_force_update_flag(args: &mut Vec<std::ffi::OsString>) {
 fn relaunch_after_update(app: AppHandle) {
     let mut env = app.env();
     strip_force_update_flag(&mut env.args_os);
+    if let Some(runtime) = app.try_state::<ChatRuntime>() {
+        runtime.stop(&app);
+    }
+    if let Some(writer) = app.try_state::<chat_history_db::ChatHistoryWriter>() {
+        writer.shutdown_blocking();
+    }
     app.cleanup_before_exit();
     tauri::process::restart(&env);
 }
@@ -1035,6 +1051,61 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
                 app.handle(),
                 &settings.providers,
             ));
+            let chat_history_db = chat_history_db::ChatHistoryDb::open_for_app(app.handle());
+            let history_health_app = app.handle().clone();
+            let chat_history_writer = chat_history_db::ChatHistoryWriter::new(
+                chat_history_db.clone(),
+                settings.chat.history_persistence_enabled,
+                Some(Arc::new(move |event| {
+                    let Some(network) = history_health_app.try_state::<NetworkRuntime>() else {
+                        return;
+                    };
+                    match event {
+                        chat_history_db::HistoryWriterHealthEvent::QueueOverflow {
+                            dropped_total,
+                        } => {
+                            network.failed(
+                                &history_health_app,
+                                CHAT_HISTORY_PERSISTENCE_INCIDENT_OP,
+                                "Chat history",
+                                &network::Failure::new(
+                                    "persistence",
+                                    format!(
+                                        "Chat history write queue overflowed ({dropped_total} updates dropped)."
+                                    ),
+                                    false,
+                                ),
+                                true,
+                                false,
+                                None,
+                            );
+                        }
+                        chat_history_db::HistoryWriterHealthEvent::WriteError { message } => {
+                            network.failed(
+                                &history_health_app,
+                                CHAT_HISTORY_PERSISTENCE_INCIDENT_OP,
+                                "Chat history",
+                                &network::Failure::new(
+                                    "persistence",
+                                    format!("Could not save chat history ({message})."),
+                                    false,
+                                ),
+                                true,
+                                false,
+                                None,
+                            );
+                        }
+                        chat_history_db::HistoryWriterHealthEvent::Recovered => {
+                            network.recovered(
+                                &history_health_app,
+                                CHAT_HISTORY_PERSISTENCE_INCIDENT_OP,
+                            );
+                        }
+                    }
+                })),
+            );
+            app.manage(chat_history_db);
+            app.manage(chat_history_writer);
             app.manage(DesktopNotifications::new(
                 app.handle(),
                 settings.notifications.desktop_enabled,
@@ -1156,8 +1227,18 @@ pub fn run(make_context: fn() -> tauri::Context<tauri::Wry>) {
 
             Ok(())
         })
-        .run(make_context())
-        .expect("error while running tauri application");
+        .build(make_context())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(runtime) = app_handle.try_state::<ChatRuntime>() {
+                    runtime.stop(app_handle);
+                }
+                if let Some(writer) = app_handle.try_state::<chat_history_db::ChatHistoryWriter>() {
+                    writer.shutdown_blocking();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

@@ -2068,3 +2068,784 @@ fn moderation_routes_to_matching_user_feeds_and_stays_provider_scoped() {
     assert!(twitch_channel.poll().is_empty());
     assert!(twitch_user_channel.poll().is_empty());
 }
+
+mod sqlite_persistence_tests {
+    use super::*;
+    use crate::badgemanager::Badge;
+    use crate::chat::notifications::MentionRecipient;
+    use crate::chat::runtime::prepare_feed;
+    use crate::chat::timeline::{
+        ChatTimelineEntry, SystemMessageIcon, SystemMessageInput, SystemMessageSegment,
+    };
+    use crate::chat_history_db::{
+        ChannelLookup, ChatHistoryDb, ChatHistoryWriter, ChatHistoryWriterConfig, DB_FILE,
+    };
+    use crate::emote::Emote;
+    use crate::message::{EmoteFragment, Fragment, MentionFragment, TextFragment};
+    use crate::types::{BadgeRef, ChannelMessage, ChannelMessageType, ChatRoomInfo, ChatSettings};
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_db(tag: &str) -> (TempDirGuard, ChatHistoryDb) {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "pepo-chat-engine-sqlite-{tag}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = ChatHistoryDb::open_at(&dir.join(DB_FILE));
+        assert!(db.is_available());
+        (TempDirGuard(dir), db)
+    }
+
+    fn new_writer(db: &ChatHistoryDb, enabled: bool) -> ChatHistoryWriter {
+        ChatHistoryWriter::with_config(
+            db.clone(),
+            enabled,
+            ChatHistoryWriterConfig {
+                queue_capacity: 128,
+                batch_cap: 32,
+                flush_window: Duration::from_millis(20),
+                ..ChatHistoryWriterConfig::default()
+            },
+            None,
+        )
+    }
+
+    fn engine_with_history(
+        settings: ChatSettings,
+        writer: ChatHistoryWriter,
+        account_id: &str,
+        account_login: &str,
+    ) -> Arc<ChatEngine> {
+        let engine = ChatEngine::with_all_publishers_and_history(
+            settings,
+            None,
+            None,
+            None,
+            None,
+            Some(writer),
+        );
+        engine.configure_provider_persistence(ProviderId::TWITCH, true);
+        engine.configure_provider_account(
+            ProviderId::TWITCH,
+            MentionRecipient {
+                user_id: account_id.to_owned(),
+                login: account_login.to_owned(),
+            },
+        );
+        engine.configure_provider_persistence(ProviderId::new("dev"), false);
+        engine
+    }
+
+    fn room_info(id: &str, login: &str) -> ChatRoomInfo {
+        ChatRoomInfo {
+            broadcaster_id: id.to_owned(),
+            broadcaster_login: login.to_owned(),
+            broadcaster_name: login.to_owned(),
+        }
+    }
+
+    fn make_chat(
+        broadcaster_id: &str,
+        login: &str,
+        message_id: &str,
+        user_id: &str,
+        user_login: &str,
+        user_name: &str,
+        ts: &str,
+        text: &str,
+    ) -> ChannelMessage {
+        ChannelMessage {
+            ts: ts.to_owned(),
+            formatted_time: String::new(),
+            timestamp_generation: 0,
+            broadcaster_user_id: broadcaster_id.to_owned(),
+            broadcaster_user_name: login.to_owned(),
+            broadcaster_user_login: login.to_owned(),
+            chatter_user_id: user_id.to_owned(),
+            chatter_user_name: user_name.to_owned(),
+            chatter_user_login: user_login.to_owned(),
+            message_id: message_id.to_owned(),
+            text: text.to_owned(),
+            fragments: vec![Fragment::Text(TextFragment {
+                index: 0,
+                text: text.to_owned(),
+            })],
+            message_type: ChannelMessageType::Text,
+            badges: Vec::new(),
+            color: "#9146ff".to_owned(),
+            translation: None,
+            index: 0,
+            channel_sequence: 0,
+            mentions_current_user: false,
+            deleted: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn hydrates_persisted_entries_dedupes_live_merge_and_excludes_dev_provider() {
+        let (_dir, db) = temp_db("hydrate-merge");
+        let writer = new_writer(&db, true);
+        let engine1 =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "alice");
+        let room = room_info("b1", "alpha");
+
+        let mut rich = make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "chatter1",
+            "OldDisplay",
+            "2026-12-27T10:00:01Z",
+            "KEKW hi @alice",
+        );
+        rich.badges = vec![Arc::new(BadgeRef {
+            set_id: "subscriber".to_owned(),
+            id: "12".to_owned(),
+            info: "12".to_owned(),
+            badge: Arc::new(Badge {
+                set_id: "subscriber".to_owned(),
+                id: "12".to_owned(),
+                image_url_1x: "https://cdn.example/sub12-1x.png".to_owned(),
+                image_url_2x: "https://cdn.example/sub12-2x.png".to_owned(),
+                image_url_4x: "https://cdn.example/sub12-4x.png".to_owned(),
+                title: "1-Year Subscriber".to_owned(),
+                description: "Subscribed for 12 months".to_owned(),
+            }),
+        })];
+        rich.fragments = vec![
+            Fragment::Emote(EmoteFragment {
+                index: 0,
+                emote: Arc::new(Emote {
+                    id: "emote-1".to_owned(),
+                    name: "KEKW".to_owned(),
+                    tier: String::new(),
+                    emote_type: "globals".to_owned(),
+                    emote_set_id: String::new(),
+                    format: vec!["static".to_owned()],
+                    scale: vec!["1.0".to_owned()],
+                    theme_mode: vec!["dark".to_owned()],
+                    url: "https://cdn.example/kekw.webp".to_owned(),
+                    provider: "7TV".to_owned(),
+                    scope: "Global".to_owned(),
+                }),
+            }),
+            Fragment::Text(TextFragment {
+                index: 1,
+                text: " hi ".to_owned(),
+            }),
+            Fragment::Mention(MentionFragment {
+                index: 2,
+                text: "@alice".to_owned(),
+                login: "alice".to_owned(),
+                user_id: Some("acc-1".to_owned()),
+                display_name: Some("Alice".to_owned()),
+            }),
+        ];
+        assert!(engine1.insert(rich));
+        assert!(engine1
+            .insert_system_for(
+                ProviderId::TWITCH,
+                room.clone(),
+                SystemMessageInput {
+                    message_id: "sys-1".to_owned(),
+                    ts: "2026-12-27T10:00:02Z".to_owned(),
+                    segments: vec![SystemMessageSegment::Text {
+                        text: "Slow mode enabled".to_owned(),
+                    }],
+                    icon: Some(SystemMessageIcon::Clock),
+                },
+            )
+            .unwrap());
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m2",
+            "u2",
+            "chatter2",
+            "Chatter2",
+            "2026-12-27T10:00:03Z",
+            "will be deleted",
+        )));
+        assert!(engine1.moderate(moderation_event(
+            "mod-del-m2",
+            "b1",
+            "alpha",
+            moderation::ModerationAction::MessageDeleted {
+                target: mod_user("u2", "chatter2"),
+                message_id: "m2".to_owned(),
+            },
+        )));
+
+        // Dev provider traffic must never write to SQLite.
+        let dev = ProviderId::new("dev");
+        assert!(engine1.insert_entry_for(
+            dev,
+            ChatTimelineEntry::Chat(make_chat(
+                "dev-b1",
+                "dev-room",
+                "dev-m1",
+                "dev-u1",
+                "devchatter",
+                "DevChatter",
+                "2026-12-27T10:00:04Z",
+                "dev only",
+            )),
+        ));
+
+        engine1.shutdown();
+        writer.flush().await;
+        let writes_before_hydrate = writer.metrics().enqueued_ops;
+        assert!(db
+            .read_room_history("dev", ChannelLookup::by_id("dev-b1"), None, 10)
+            .unwrap()
+            .entries
+            .is_empty());
+
+        // Restart into a new engine sharing the same DB; simulate concurrent/background
+        // live traffic arriving before the user opens #alpha (including a duplicate m2
+        // and a newer live message from u1 with an updated display name).
+        let engine2 =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "alice");
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "m2",
+            "u2",
+            "chatter2",
+            "Chatter2",
+            "2026-12-27T10:00:03Z",
+            "will be deleted",
+        )));
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "m3-live",
+            "u1",
+            "chatter1",
+            "FreshLiveDisplay",
+            "2026-12-27T10:00:05Z",
+            "live before open",
+        )));
+        let writes_after_live = writer.metrics().enqueued_ops;
+        assert_eq!(writes_after_live, writes_before_hydrate + 2);
+
+        let ctx = engine2.feed_context("main");
+        let req = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 1,
+        };
+        let (_info, feed) = prepare_feed(
+            &engine2,
+            ProviderId::TWITCH,
+            "main",
+            &req,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room.clone())),
+        )
+        .await
+        .unwrap();
+
+        let frames = feed.poll();
+        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+            panic!("expected snapshot frame");
+        };
+        let ids: Vec<_> = messages.iter().map(ChatTimelineEntry::message_id).collect();
+        assert_eq!(ids, vec!["m1", "sys-1", "m2", "m3-live"]);
+
+        // Monotonic session indices <= snapshot cursor (history divider invariant).
+        for pair in messages.windows(2) {
+            assert!(pair[0].index() < pair[1].index());
+        }
+        assert!(messages.last().unwrap().index() <= frames[0].cursor);
+
+        // Hydrated badges, emotes, mention flag, and formatted timestamps intact.
+        let m1 = messages[0].as_chat().unwrap();
+        assert_eq!(m1.badges.len(), 1);
+        assert_eq!(m1.badges[0].set_id, "subscriber");
+        assert!(matches!(m1.fragments[0], Fragment::Emote(_)));
+        assert!(m1.mentions_current_user);
+        assert!(!m1.formatted_time.is_empty());
+        assert_eq!(m1.channel_sequence, 0);
+        assert!(matches!(messages[1], ChatTimelineEntry::System(_)));
+        assert_eq!(messages[2].as_chat().unwrap().channel_sequence, 1);
+        assert_eq!(messages[3].as_chat().unwrap().channel_sequence, 2);
+
+        // UserDirectory populated from hydrated entries without clobbering fresher live metadata.
+        let u1 = engine2
+            .cached_user_for(ProviderId::TWITCH, Some("u1"), "chatter1")
+            .unwrap();
+        assert_eq!(u1.display_name, "FreshLiveDisplay");
+        let u2 = engine2
+            .cached_user_for(ProviderId::TWITCH, Some("u2"), "chatter2")
+            .unwrap();
+        assert_eq!(u2.display_name, "Chatter2");
+
+        // Hydrating must not double-persist restored rows.
+        assert_eq!(writer.metrics().enqueued_ops, writes_after_live);
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn evict_unjoined_rooms_preserves_sqlite_and_rehydrates_on_reopen() {
+        let (_dir, db) = temp_db("evict-reopen");
+        let writer = new_writer(&db, true);
+        let engine = engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "alice");
+        let room = room_info("b1", "alpha");
+
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "viewer",
+            "Viewer",
+            "2026-12-27T10:00:01Z",
+            "before eviction",
+        )));
+        writer.flush().await;
+
+        let t0 = Instant::now();
+        let empty_scopes = HashSet::new();
+        let empty_cards = HashMap::new();
+        assert!(engine
+            .evict_unjoined_rooms_at(t0, &empty_scopes, &empty_cards)
+            .is_empty());
+        let evicted =
+            engine.evict_unjoined_rooms_at(t0 + UNJOINED_ROOM_TTL, &empty_scopes, &empty_cards);
+        assert_eq!(evicted, vec!["b1"]);
+        assert!(engine.history_for(ProviderId::TWITCH, "alpha").is_empty());
+
+        let ctx = engine.feed_context("main");
+        let req = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 1,
+        };
+        let (_info, feed) = prepare_feed(
+            &engine,
+            ProviderId::TWITCH,
+            "main",
+            &req,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room)),
+        )
+        .await
+        .unwrap();
+        let frames = feed.poll();
+        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_id(), "m1");
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn account_switch_recalculates_mentions_with_non_prose_exclusion() {
+        let (_dir, db) = temp_db("account-switch");
+        let writer = new_writer(&db, true);
+        let engine_alice = engine_with_history(
+            ChatSettings::default(),
+            writer.clone(),
+            "acc-alice",
+            "alice",
+        );
+        let room = room_info("b1", "alpha");
+
+        assert!(engine_alice.insert(make_chat(
+            "b1",
+            "alpha",
+            "m-alice",
+            "u-other",
+            "other",
+            "Other",
+            "2026-12-27T10:00:01Z",
+            "hello @alice",
+        )));
+        assert!(engine_alice.insert(make_chat(
+            "b1",
+            "alpha",
+            "m-bob",
+            "u-other",
+            "other",
+            "Other",
+            "2026-12-27T10:00:02Z",
+            "hello @bob",
+        )));
+        let mut emote_named_bob = make_chat(
+            "b1",
+            "alpha",
+            "m-emote",
+            "u-other",
+            "other",
+            "Other",
+            "2026-12-27T10:00:03Z",
+            "bob",
+        );
+        emote_named_bob.fragments = vec![Fragment::Emote(EmoteFragment {
+            index: 0,
+            emote: Arc::new(Emote {
+                id: "emote-bob".to_owned(),
+                name: "bob".to_owned(),
+                tier: String::new(),
+                emote_type: "globals".to_owned(),
+                emote_set_id: String::new(),
+                format: vec!["static".to_owned()],
+                scale: vec!["1.0".to_owned()],
+                theme_mode: vec!["dark".to_owned()],
+                url: "https://cdn.example/bob.webp".to_owned(),
+                provider: "BTTV".to_owned(),
+                scope: "Global".to_owned(),
+            }),
+        })];
+        assert!(engine_alice.insert(emote_named_bob));
+        assert!(engine_alice.insert(make_chat(
+            "b1",
+            "alpha",
+            "m-self-bob",
+            "acc-bob",
+            "bob",
+            "Bob",
+            "2026-12-27T10:00:04Z",
+            "I am @bob",
+        )));
+        engine_alice.shutdown();
+        writer.flush().await;
+
+        let engine_bob =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-bob", "bob");
+        let ctx = engine_bob.feed_context("main");
+        let req = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 1,
+        };
+        let (_info, feed) = prepare_feed(
+            &engine_bob,
+            ProviderId::TWITCH,
+            "main",
+            &req,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room)),
+        )
+        .await
+        .unwrap();
+        let frames = feed.poll();
+        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+            panic!("expected snapshot");
+        };
+        let mention_flags: Vec<(&str, bool)> = messages
+            .iter()
+            .map(|entry| {
+                let chat = entry.as_chat().unwrap();
+                (chat.message_id.as_str(), chat.mentions_current_user)
+            })
+            .collect();
+        assert_eq!(
+            mention_flags,
+            vec![
+                ("m-alice", false),
+                ("m-bob", true),
+                ("m-emote", false),
+                ("m-self-bob", false),
+            ]
+        );
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn moderation_persists_off_ram_and_chat_cleared_keeps_sqlite_intact() {
+        let (_dir, db) = temp_db("moderation-clear");
+        let writer = new_writer(&db, true);
+        let settings = ChatSettings {
+            message_limit: 2,
+            clear_chat_on_chat_cleared: true,
+            ..ChatSettings::default()
+        };
+        let engine = engine_with_history(settings.clone(), writer.clone(), "acc-1", "alice");
+        let room = room_info("b1", "alpha");
+
+        // Open room first so it is marked hydrated.
+        let ctx = engine.feed_context("main");
+        let req1 = ChatFeedRequest {
+            epoch: ctx.epoch.clone(),
+            revision: 1,
+        };
+        let (_info, _feed1) = prepare_feed(
+            &engine,
+            ProviderId::TWITCH,
+            "main",
+            &req1,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room.clone())),
+        )
+        .await
+        .unwrap();
+
+        // Insert 3 messages with message_limit = 2 -> m1 rolls off RAM ring buffer.
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "user1",
+            "User1",
+            "2026-12-27T10:00:01Z",
+            "rolled off ram",
+        )));
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m2",
+            "u2",
+            "user2",
+            "User2",
+            "2026-12-27T10:00:02Z",
+            "before timeout",
+        )));
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m3",
+            "u2",
+            "user2",
+            "User2",
+            "2026-12-27T10:05:00Z",
+            "after timeout ts",
+        )));
+
+        // Delete off-RAM m1 and clear u2 up to 10:01:00Z.
+        assert!(engine.moderate(moderation_event(
+            "mod-del-off-ram",
+            "b1",
+            "alpha",
+            moderation::ModerationAction::MessageDeleted {
+                target: mod_user("u1", "user1"),
+                message_id: "m1".to_owned(),
+            },
+        )));
+        let mut user_clear = moderation_event(
+            "mod-timeout-u2",
+            "b1",
+            "alpha",
+            moderation::ModerationAction::UserMessagesCleared {
+                target: mod_user("u2", "user2"),
+            },
+        );
+        user_clear.ts = "2026-12-27T10:01:00Z".to_owned();
+        assert!(engine.moderate(user_clear));
+
+        // Room-wide /clear clears RAM only, never SQLite.
+        assert!(engine.moderate(moderation_event(
+            "mod-chat-clear",
+            "b1",
+            "alpha",
+            moderation::ModerationAction::ChatCleared,
+        )));
+        assert!(engine.history_for(ProviderId::TWITCH, "alpha").is_empty());
+
+        // Reopening within the same session keeps the room cleared.
+        let req2 = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 2,
+        };
+        let (_info, feed2) = prepare_feed(
+            &engine,
+            ProviderId::TWITCH,
+            "main",
+            &req2,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room.clone())),
+        )
+        .await
+        .unwrap();
+        let frames2 = feed2.poll();
+        let FeedEvent::Snapshot { messages } = &frames2[0].event else {
+            panic!("expected snapshot");
+        };
+        assert!(messages.is_empty());
+
+        engine.shutdown();
+        writer.flush().await;
+
+        // SQLite still has all 3 rows with m1 & m2 deleted and m3 (ts > cutoff) intact.
+        let persisted = db
+            .read_room_history("twitch", ChannelLookup::by_id("b1"), None, 10)
+            .unwrap();
+        let deleted_state: Vec<(&str, bool)> = persisted
+            .entries
+            .iter()
+            .map(|e| {
+                let chat = e.entry.as_chat().unwrap();
+                (chat.message_id.as_str(), chat.deleted)
+            })
+            .collect();
+        assert_eq!(
+            deleted_state,
+            vec![("m1", true), ("m2", true), ("m3", false)]
+        );
+
+        // Fresh engine after restart restores latest message_limit entries from SQLite.
+        let engine2 = engine_with_history(settings, writer.clone(), "acc-1", "alice");
+        let ctx2 = engine2.feed_context("main");
+        let req3 = ChatFeedRequest {
+            epoch: ctx2.epoch,
+            revision: 1,
+        };
+        let (_info, feed3) = prepare_feed(
+            &engine2,
+            ProviderId::TWITCH,
+            "main",
+            &req3,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room)),
+        )
+        .await
+        .unwrap();
+        let frames3 = feed3.poll();
+        let FeedEvent::Snapshot { messages } = &frames3[0].event else {
+            panic!("expected snapshot");
+        };
+        let restored: Vec<(&str, bool)> = messages
+            .iter()
+            .map(|e| {
+                let chat = e.as_chat().unwrap();
+                (chat.message_id.as_str(), chat.deleted)
+            })
+            .collect();
+        assert_eq!(restored, vec![("m2", true), ("m3", false)]);
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn persistence_toggle_off_and_on_pauses_io_without_data_loss() {
+        let (_dir, db) = temp_db("toggle-off-on");
+        let writer = new_writer(&db, true);
+        let engine1 =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "alice");
+        let room = room_info("b1", "alpha");
+
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "viewer",
+            "Viewer",
+            "2026-12-27T10:00:01Z",
+            "persisted before disable",
+        )));
+
+        // Disabling flushes m1 and stops persisting m2.
+        engine1.configure(ChatSettings {
+            history_persistence_enabled: false,
+            ..ChatSettings::default()
+        });
+        writer.flush().await;
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m2",
+            "u1",
+            "viewer",
+            "Viewer",
+            "2026-12-27T10:00:02Z",
+            "ram only while disabled",
+        )));
+        engine1.shutdown();
+        writer.flush().await;
+
+        // Restart with persistence OFF: opening #alpha does not hydrate from SQLite.
+        let engine2 = engine_with_history(
+            ChatSettings {
+                history_persistence_enabled: false,
+                ..ChatSettings::default()
+            },
+            writer.clone(),
+            "acc-1",
+            "alice",
+        );
+        let ctx = engine2.feed_context("main");
+        let req1 = ChatFeedRequest {
+            epoch: ctx.epoch.clone(),
+            revision: 1,
+        };
+        let (_info, feed1) = prepare_feed(
+            &engine2,
+            ProviderId::TWITCH,
+            "main",
+            &req1,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room.clone())),
+        )
+        .await
+        .unwrap();
+        let frames1 = feed1.poll();
+        let FeedEvent::Snapshot { messages } = &frames1[0].event else {
+            panic!("expected snapshot");
+        };
+        assert!(messages.is_empty());
+
+        // Re-enable persistence: existing DB data (m1) is still intact and hydrates on open,
+        // and new messages (m3) persist again.
+        engine2.configure(ChatSettings::default());
+        let req2 = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 2,
+        };
+        let (_info, feed2) = prepare_feed(
+            &engine2,
+            ProviderId::TWITCH,
+            "main",
+            &req2,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room)),
+        )
+        .await
+        .unwrap();
+        let frames2 = feed2.poll();
+        let FeedEvent::Snapshot { messages } = &frames2[0].event else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_id(), "m1");
+
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "m3",
+            "u1",
+            "viewer",
+            "Viewer",
+            "2026-12-27T10:00:03Z",
+            "persisted after re-enable",
+        )));
+        writer.flush().await;
+
+        let persisted = db
+            .read_room_history("twitch", ChannelLookup::by_id("b1"), None, 10)
+            .unwrap();
+        let ids: Vec<_> = persisted
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect();
+        assert_eq!(ids, vec!["m1", "m3"]);
+        writer.shutdown_blocking();
+    }
+}

@@ -29,6 +29,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 	},
 	chat: {
 		background_collection: ['recent', 'live', 'offline'],
+		history_persistence_enabled: true,
 		show_history_divider: true,
 		message_limit: 500,
 		initial_history_rows: 40,
@@ -232,6 +233,10 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					? chat.initial_history_rows
 					: DEFAULT_APP_SETTINGS.chat.initial_history_rows,
 			background_collection: normalizeBackgroundCollection(chat.background_collection),
+			history_persistence_enabled:
+				typeof chat.history_persistence_enabled === 'boolean'
+					? chat.history_persistence_enabled
+					: DEFAULT_APP_SETTINGS.chat.history_persistence_enabled,
 			retry_rejected_sends: chat.retry_rejected_sends !== false,
 			moderation_notices_enabled:
 				typeof chat.moderation_notices_enabled === 'boolean'
