@@ -93,7 +93,7 @@ fn room_and_user_feeds_deliver_prepared_timestamp_labels() {
     });
     for feed in [room, user] {
         let frame = e.prepare_frame(feed.poll()[0].as_ref().clone());
-        let FeedEvent::Snapshot { messages } = frame.event else {
+        let FeedEvent::Snapshot { messages, .. } = frame.event else {
             panic!("expected snapshot")
         };
         let clock = frame.timestamp_format.unwrap();
@@ -470,7 +470,7 @@ fn channel_feed_filters_and_starts_with_snapshot() {
     let frames = feed.poll();
     assert_eq!(frames.len(), 2);
     assert!(
-        matches!(&frames[0].event, FeedEvent::Snapshot { messages } if messages.len() == 1 && messages[0].as_chat().unwrap().channel_sequence == 0)
+        matches!(&frames[0].event, FeedEvent::Snapshot { messages, .. } if messages.len() == 1 && messages[0].as_chat().unwrap().channel_sequence == 0)
     );
     let FeedEvent::Message { message } = &frames[1].event else {
         panic!("expected live message");
@@ -510,7 +510,7 @@ fn concurrent_snapshot_and_arrivals_are_delivered_exactly_once() {
         }
         for frame in frames {
             match &frame.event {
-                FeedEvent::Snapshot { messages } => {
+                FeedEvent::Snapshot { messages, .. } => {
                     for m in messages {
                         assert!(ids.insert(m.message_id().to_owned()));
                     }
@@ -547,7 +547,7 @@ fn lag_resets_room_to_retained_history() {
     }
     let frames = feed.poll();
     assert_eq!(frames.len(), 1);
-    let FeedEvent::Reset { messages } = &frames[0].event else {
+    let FeedEvent::Reset { messages, .. } = &frames[0].event else {
         panic!("expected recovery snapshot");
     };
     assert_eq!(messages.len(), 20);
@@ -923,7 +923,7 @@ fn channel_sequences_survive_odd_even_trims_limit_changes_and_room_reopening() {
         e.detach("window", &r);
         let reopened = e.subscribe(FeedScope::Channel("a".into()));
         let frames = reopened.poll();
-        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames[0].event else {
             panic!("expected opening history");
         };
         assert_eq!(
@@ -999,7 +999,7 @@ fn subscription_eviction_preserves_channel_sequence_on_rejoin() {
     let rejoined = request(&e, 2);
     assert!(attach(&e, &rejoined, "visitor", feed.id));
     let frames = feed.poll();
-    let FeedEvent::Snapshot { messages } = &frames[0].event else {
+    let FeedEvent::Snapshot { messages, .. } = &frames[0].event else {
         panic!("expected retained history");
     };
     assert_eq!(
@@ -1215,7 +1215,7 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
 
     let initial = feed.poll();
     assert_eq!(initial.len(), 1);
-    let FeedEvent::Snapshot { messages } = &initial[0].event else {
+    let FeedEvent::Snapshot { messages, .. } = &initial[0].event else {
         panic!("expected snapshot");
     };
     assert_eq!(messages.len(), 1);
@@ -1298,7 +1298,7 @@ fn user_feed_streams_matching_messages_translations_lag_resets_and_is_passive() 
     assert!(e.insert(chat_from("c1", "room1", "u1", "maya", "m3", "after lag")));
     let recovery = feed.poll();
     assert_eq!(recovery.len(), 1);
-    let FeedEvent::Reset { messages } = &recovery[0].event else {
+    let FeedEvent::Reset { messages, .. } = &recovery[0].event else {
         panic!("expected reset after lag");
     };
     assert!(messages.iter().all(|entry| entry
@@ -1801,7 +1801,7 @@ fn moderation_marks_deleted_messages_in_retained_history_snapshots_and_lag_reset
     )));
 
     let snapshot_feed = e.subscribe(FeedScope::Channel("alpha".into()));
-    let FeedEvent::Snapshot { messages } = &snapshot_feed.poll()[0].event else {
+    let FeedEvent::Snapshot { messages, .. } = &snapshot_feed.poll()[0].event else {
         panic!("expected snapshot");
     };
     assert_eq!(messages.len(), 4);
@@ -1919,7 +1919,7 @@ fn chat_cleared_respects_opt_in_setting_and_clears_chat_and_notices_with_accurat
 
     // Returning to alpha gets an empty snapshot; inserting again restores metrics accurately.
     let return_feed = e.subscribe(FeedScope::Channel("alpha".into()));
-    let FeedEvent::Snapshot { messages } = &return_feed.poll()[0].event else {
+    let FeedEvent::Snapshot { messages, .. } = &return_feed.poll()[0].event else {
         panic!("expected snapshot");
     };
     assert!(messages.is_empty());
@@ -2363,7 +2363,7 @@ mod sqlite_persistence_tests {
         .unwrap();
 
         let frames = feed.poll();
-        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames[0].event else {
             panic!("expected snapshot frame");
         };
         let ids: Vec<_> = messages.iter().map(ChatTimelineEntry::message_id).collect();
@@ -2448,7 +2448,7 @@ mod sqlite_persistence_tests {
         .await
         .unwrap();
         let frames = feed.poll();
-        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames[0].event else {
             panic!("expected snapshot");
         };
         assert_eq!(messages.len(), 1);
@@ -2546,7 +2546,7 @@ mod sqlite_persistence_tests {
         .await
         .unwrap();
         let frames = feed.poll();
-        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames[0].event else {
             panic!("expected snapshot");
         };
         let mention_flags: Vec<(&str, bool)> = messages
@@ -2675,7 +2675,7 @@ mod sqlite_persistence_tests {
         .await
         .unwrap();
         let frames2 = feed2.poll();
-        let FeedEvent::Snapshot { messages } = &frames2[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames2[0].event else {
             panic!("expected snapshot");
         };
         assert!(messages.is_empty());
@@ -2718,7 +2718,7 @@ mod sqlite_persistence_tests {
         .await
         .unwrap();
         let frames3 = feed3.poll();
-        let FeedEvent::Snapshot { messages } = &frames3[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames3[0].event else {
             panic!("expected snapshot");
         };
         let restored: Vec<(&str, bool)> = messages
@@ -2796,7 +2796,7 @@ mod sqlite_persistence_tests {
         .await
         .unwrap();
         let frames1 = feed1.poll();
-        let FeedEvent::Snapshot { messages } = &frames1[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames1[0].event else {
             panic!("expected snapshot");
         };
         assert!(messages.is_empty());
@@ -2819,7 +2819,7 @@ mod sqlite_persistence_tests {
         .await
         .unwrap();
         let frames2 = feed2.poll();
-        let FeedEvent::Snapshot { messages } = &frames2[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames2[0].event else {
             panic!("expected snapshot");
         };
         assert_eq!(messages.len(), 1);
@@ -2846,6 +2846,409 @@ mod sqlite_persistence_tests {
             .map(|e| e.entry.message_id())
             .collect();
         assert_eq!(ids, vec!["m1", "m3"]);
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn room_snapshot_reset_and_load_older_channel_history_paginate_accurately() {
+        let (_dir, db) = temp_db("room-scrollback-pagination");
+        let writer = new_writer(&db, true);
+        let room = room_info("b1", "alpha");
+
+        // Seed 5 entries in SQLite: m1 (mentions bob), sys-1, m2, m3, m4.
+        let engine1 = engine_with_history(
+            ChatSettings::default(),
+            writer.clone(),
+            "acc-alice",
+            "alice",
+        );
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "chatter1",
+            "OldDisplayName",
+            "2026-12-27T10:00:01Z",
+            "hey @bob from long ago",
+        )));
+        assert!(engine1
+            .insert_system_for(
+                ProviderId::TWITCH,
+                room.clone(),
+                SystemMessageInput {
+                    message_id: "sys-1".to_owned(),
+                    ts: "2026-12-27T10:00:02Z".to_owned(),
+                    segments: vec![SystemMessageSegment::Text {
+                        text: "Notice in scrollback".to_owned(),
+                    }],
+                    icon: Some(SystemMessageIcon::Info),
+                },
+            )
+            .unwrap());
+        for (i, ts) in [
+            ("m2", "2026-12-27T10:00:03Z"),
+            ("m3", "2026-12-27T10:00:04Z"),
+            ("m4", "2026-12-27T10:00:05Z"),
+        ] {
+            assert!(engine1.insert(make_chat(
+                "b1",
+                "alpha",
+                i,
+                "u2",
+                "chatter2",
+                "Chatter2",
+                ts,
+                &format!("message {i}"),
+            )));
+        }
+        engine1.shutdown();
+        writer.flush().await;
+
+        // Reopen as bob with message_limit = 3 and 1 concurrent live message (m5-live)
+        // from u1 with a newer display name. Merging 3 hydrated + 1 live drains m2,
+        // so Snapshot should retain [m3, m4, m5-live] with oldest_cursor pointing at m3.
+        let settings = ChatSettings {
+            message_limit: 3,
+            ..ChatSettings::default()
+        };
+        let engine2 = engine_with_history(settings, writer.clone(), "acc-bob", "bob");
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "m5-live",
+            "u1",
+            "chatter1",
+            "FreshDisplayName",
+            "2026-12-27T10:00:06Z",
+            "live update",
+        )));
+
+        let ctx = engine2.feed_context("main");
+        let req = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 1,
+        };
+        let (_info, feed) = prepare_feed(
+            &engine2,
+            ProviderId::TWITCH,
+            "main",
+            &req,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room.clone())),
+        )
+        .await
+        .unwrap();
+
+        let frames = feed.poll();
+        let FeedEvent::Snapshot {
+            messages,
+            pagination,
+        } = &frames[0].event
+        else {
+            panic!("expected snapshot");
+        };
+        let snap_ids: Vec<_> = messages.iter().map(ChatTimelineEntry::message_id).collect();
+        assert_eq!(snap_ids, vec!["m3", "m4", "m5-live"]);
+        let snap_page = pagination.as_ref().expect("persisted snapshot pagination");
+        assert!(snap_page.has_more);
+        let cursor1 = snap_page
+            .oldest_cursor
+            .expect("hydrated front entry should expose oldest_cursor");
+
+        // Page 1 (limit 2): should return [sys-1, m2] with has_more = true.
+        let page1 = engine2
+            .load_older_channel_history(
+                ProviderId::TWITCH,
+                "b1",
+                "alpha",
+                HistoryCursor::EntryId { entry_id: cursor1 },
+                Some(2),
+            )
+            .await
+            .unwrap();
+        let page1_ids: Vec<_> = page1
+            .entries
+            .iter()
+            .map(ChatTimelineEntry::message_id)
+            .collect();
+        assert_eq!(page1_ids, vec!["sys-1", "m2"]);
+        assert!(page1.has_more);
+        assert!(page1.next_cursor.is_some());
+        assert!(!page1.entries[0].as_chat().is_some());
+        assert!(!page1.entries[1]
+            .as_chat()
+            .unwrap()
+            .formatted_time
+            .is_empty());
+
+        // Page 2 (limit 2): should return [m1] with has_more = false and bob mention evaluated.
+        let page2 = engine2
+            .load_older_channel_history(
+                ProviderId::TWITCH,
+                "b1",
+                "alpha",
+                HistoryCursor::EntryId {
+                    entry_id: page1.next_cursor.unwrap(),
+                },
+                Some(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page2.entries.len(), 1);
+        assert!(!page2.has_more);
+        let m1 = page2.entries[0].as_chat().unwrap();
+        assert_eq!(m1.message_id, "m1");
+        assert!(m1.mentions_current_user);
+        assert!(!m1.formatted_time.is_empty());
+
+        // Paginating older messages must NOT clobber u1's fresher display name in UserDirectory.
+        let u1 = engine2
+            .cached_user_for(ProviderId::TWITCH, Some("u1"), "chatter1")
+            .unwrap();
+        assert_eq!(u1.display_name, "FreshDisplayName");
+
+        // Non-persisting DevChatProvider emits pagination = None and returns empty page.
+        let dev_provider = ProviderId::new("dev");
+        let dev_feed = engine2.subscribe_provider(dev_provider, FeedScope::Channel("dev".into()));
+        let dev_frames = dev_feed.poll();
+        let FeedEvent::Snapshot { pagination, .. } = &dev_frames[0].event else {
+            panic!("expected dev snapshot");
+        };
+        assert!(pagination.is_none());
+        let dev_page = engine2
+            .load_older_channel_history(
+                dev_provider,
+                "dev-b1",
+                "dev",
+                HistoryCursor::EntryId { entry_id: 999 },
+                Some(10),
+            )
+            .await
+            .unwrap();
+        assert!(dev_page.entries.is_empty());
+        assert!(!dev_page.has_more);
+
+        // Lagged subscriber receives FeedEvent::Reset with pagination metadata intact.
+        for i in 0..=FEED_CAPACITY {
+            assert!(engine2.insert(make_chat(
+                "b1",
+                "alpha",
+                &format!("burst-{i}"),
+                "u2",
+                "chatter2",
+                "Chatter2",
+                "2026-12-27T10:01:00Z",
+                "burst",
+            )));
+        }
+        let reset_frames = feed.poll();
+        let FeedEvent::Reset {
+            messages: reset_msgs,
+            pagination: reset_pagination,
+        } = &reset_frames[0].event
+        else {
+            panic!("expected reset frame");
+        };
+        assert_eq!(reset_msgs.len(), 3);
+        let reset_page = reset_pagination.as_ref().expect("reset pagination");
+        assert!(reset_page.has_more);
+
+        // Disabling persistence causes load_older_channel_history to return empty page.
+        engine2.configure(ChatSettings {
+            history_persistence_enabled: false,
+            message_limit: 3,
+            ..ChatSettings::default()
+        });
+        let disabled_page = engine2
+            .load_older_channel_history(
+                ProviderId::TWITCH,
+                "b1",
+                "alpha",
+                HistoryCursor::EntryId { entry_id: cursor1 },
+                Some(10),
+            )
+            .await
+            .unwrap();
+        assert!(disabled_page.entries.is_empty());
+        assert!(!disabled_page.has_more);
+
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn live_overflow_background_probe_and_chat_cleared_update_pagination_state() {
+        let (_dir, db) = temp_db("room-scrollback-edges");
+        let writer = new_writer(&db, true);
+        let room = room_info("b1", "alpha");
+        let settings = ChatSettings {
+            message_limit: 2,
+            clear_chat_on_chat_cleared: true,
+            ..ChatSettings::default()
+        };
+
+        // 1. Fresh room overflows message_limit live -> has_more = true with Message cursor.
+        let engine = engine_with_history(settings.clone(), writer.clone(), "acc-1", "alice");
+        for (id, ts) in [
+            ("live-1", "2026-12-27T11:00:01Z"),
+            ("live-2", "2026-12-27T11:00:02Z"),
+            ("live-3", "2026-12-27T11:00:03Z"),
+            ("live-4", "2026-12-27T11:00:04Z"),
+        ] {
+            assert!(engine.insert(make_chat(
+                "b1", "alpha", id, "u1", "viewer", "Viewer", ts, id,
+            )));
+        }
+        let feed =
+            engine.subscribe_provider(ProviderId::TWITCH, FeedScope::Channel("alpha".into()));
+        let frames = feed.poll();
+        let FeedEvent::Snapshot {
+            messages,
+            pagination,
+        } = &frames[0].event
+        else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(
+            messages
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["live-3", "live-4"]
+        );
+        let page_meta = pagination.as_ref().unwrap();
+        assert!(page_meta.has_more);
+        assert!(page_meta.oldest_cursor.is_none());
+
+        // Fetch older entries using Message cursor (triggers writer flush automatically).
+        let older = engine
+            .load_older_channel_history(
+                ProviderId::TWITCH,
+                "b1",
+                "alpha",
+                HistoryCursor::Message {
+                    kind: HistoryEntryKind::Chat,
+                    message_id: "live-3".to_owned(),
+                    ts: Some("2026-12-27T11:00:03Z".to_owned()),
+                },
+                Some(10),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            older
+                .entries
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["live-1", "live-2"]
+        );
+        assert!(!older.has_more);
+
+        // Limit clamp check: limit 0 clamps to 1.
+        let clamped = engine
+            .load_older_channel_history(
+                ProviderId::TWITCH,
+                "b1",
+                "alpha",
+                HistoryCursor::Message {
+                    kind: HistoryEntryKind::Chat,
+                    message_id: "live-3".to_owned(),
+                    ts: None,
+                },
+                Some(0),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clamped.entries.len(), 1);
+        assert_eq!(clamped.entries[0].message_id(), "live-2");
+        assert!(clamped.has_more);
+
+        // 2. /clear resets has_more to false for the cleared room view without wiping SQLite.
+        assert!(engine.moderate(moderation_event(
+            "mod-clear",
+            "b1",
+            "alpha",
+            moderation::ModerationAction::ChatCleared,
+        )));
+        let cleared_feed =
+            engine.subscribe_provider(ProviderId::TWITCH, FeedScope::Channel("alpha".into()));
+        let cleared_frames = cleared_feed.poll();
+        let FeedEvent::Snapshot {
+            messages,
+            pagination,
+        } = &cleared_frames[0].event
+        else {
+            panic!("expected snapshot");
+        };
+        assert!(messages.is_empty());
+        assert_eq!(
+            pagination.as_ref(),
+            Some(&FeedPagination {
+                oldest_cursor: None,
+                has_more: false,
+            })
+        );
+        engine.shutdown();
+        writer.flush().await;
+
+        // 3. New engine receives exactly message_limit (2) live messages in background before open.
+        // prepare_feed probes SQLite and discovers the 4 earlier rows from prior session.
+        let engine2 = engine_with_history(settings, writer.clone(), "acc-1", "alice");
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "live-5",
+            "u1",
+            "viewer",
+            "Viewer",
+            "2026-12-27T11:00:05Z",
+            "live-5",
+        )));
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "live-6",
+            "u1",
+            "viewer",
+            "Viewer",
+            "2026-12-27T11:00:06Z",
+            "live-6",
+        )));
+        let ctx = engine2.feed_context("main");
+        let req = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 1,
+        };
+        let (_info, probe_feed) = prepare_feed(
+            &engine2,
+            ProviderId::TWITCH,
+            "main",
+            &req,
+            "alpha".to_owned(),
+            std::future::ready(Ok(room)),
+        )
+        .await
+        .unwrap();
+        let probe_frames = probe_feed.poll();
+        let FeedEvent::Snapshot {
+            messages,
+            pagination,
+        } = &probe_frames[0].event
+        else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(
+            messages
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["live-5", "live-6"]
+        );
+        let probed = pagination.as_ref().expect("probed pagination");
+        assert!(probed.has_more);
+        assert!(probed.oldest_cursor.is_some());
+
         writer.shutdown_blocking();
     }
 }

@@ -205,7 +205,7 @@ fn identical_native_ids_are_isolated_in_history_and_live_feeds() {
             )
             .poll();
         assert!(
-            matches!(&snapshot[0].event, FeedEvent::Snapshot { messages }
+            matches!(&snapshot[0].event, FeedEvent::Snapshot { messages, .. }
             if messages.len() == 1 && messages[0].as_chat().unwrap().chatter_user_name == name)
         );
         assert_eq!(
@@ -255,7 +255,7 @@ fn lagged_feed_recovers_only_its_provider_history() {
     }
     let frames = feed.poll();
     assert_eq!(frames.len(), 1);
-    let FeedEvent::Reset { messages } = &frames[0].event else {
+    let FeedEvent::Reset { messages, .. } = &frames[0].event else {
         panic!("expected reset");
     };
     assert_eq!(messages.len(), 2);
@@ -458,7 +458,7 @@ fn ingress_stamps_mentions_current_user_using_match_rules_and_keeps_retained_val
             },
         })
         .poll();
-    let FeedEvent::Snapshot { messages } = &user_snapshot[0].event else {
+    let FeedEvent::Snapshot { messages, .. } = &user_snapshot[0].event else {
         panic!("expected user history snapshot");
     };
     let snapshot_flags: Vec<(String, bool)> = messages
@@ -524,7 +524,7 @@ fn ingress_shares_interned_badges_and_emotes_across_messages_and_users_with_flat
     }
 
     let snapshot = engine.subscribe(FeedScope::Channel("room".into())).poll();
-    let FeedEvent::Snapshot { messages } = &snapshot[0].event else {
+    let FeedEvent::Snapshot { messages, .. } = &snapshot[0].event else {
         panic!("expected snapshot");
     };
     let m1 = messages[0].as_chat().unwrap();

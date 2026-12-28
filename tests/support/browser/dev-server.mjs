@@ -67,6 +67,21 @@ function harnessAliases(name) {
 				].map((find) => ({ find, replacement: native })),
 				...baseAliases
 			];
+		case 'chat-scrollback':
+			return [
+				{ find: '#lib/bindings.ts', replacement: native },
+				{ find: '#lib/errors/controller.ts', replacement: native },
+				...[
+					'$utils/log',
+					'tauri-svelte-synced-store',
+					'@tauri-apps/api/core',
+					'@tauri-apps/plugin-opener'
+				].map((find) => ({
+					find,
+					replacement: native
+				})),
+				...baseAliases
+			];
 		case 'chat-submit':
 			return [
 				{ find: '#lib/bindings.ts', replacement: native },
@@ -194,6 +209,7 @@ const HARNESSES = new Set([
 	'chat-engine',
 	'chat-scroll',
 	'chat-scroll-route',
+	'chat-scrollback',
 	'chat-submit',
 	'login',
 	'network-ui',

@@ -114,6 +114,22 @@ impl<'a> ChannelLookup<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryEntryKind {
+    Chat,
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomHistoryBefore<'a> {
+    EntryId(i64),
+    Message {
+        kind: HistoryEntryKind,
+        message_id: &'a str,
+        ts: Option<&'a str>,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub enum HistoryWriteOp {
     InsertEntry {

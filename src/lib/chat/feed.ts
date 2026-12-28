@@ -3,10 +3,12 @@ import {
 	commands,
 	type ChatFeedContext,
 	type ChatFeedRequest,
+	type ChatHistoryPage,
 	type ChatRoomInfo,
 	type ChatRoomRef,
 	type FeedFrame,
 	type ChatUserHistoryScope,
+	type LoadOlderChannelHistoryRequest,
 	type UserHistoryTarget
 } from '#lib/bindings.ts';
 
@@ -138,4 +140,12 @@ export function openUserHistoryFeed(
 		receive,
 		transport
 	);
+}
+
+export async function loadOlderChannelHistory(
+	request: LoadOlderChannelHistoryRequest
+): Promise<ChatHistoryPage> {
+	const result = await commands.loadOlderChannelHistory(request);
+	if (result.status === 'error') throw new Error(result.error);
+	return result.data;
 }

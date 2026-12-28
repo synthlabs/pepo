@@ -492,6 +492,16 @@ pub struct ChatRoomRef {
 }
 
 #[derive(Deserialize, specta::Type)]
+pub struct LoadOlderChannelHistoryRequest {
+    pub provider: String,
+    pub broadcaster_id: String,
+    pub channel_login: String,
+    pub before_cursor: super::HistoryCursor,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatUserHistoryScope {
     Channel {
@@ -698,6 +708,23 @@ pub async fn subscribe_user_history(
         }
     });
     Ok(())
+}
+
+#[tauri::command]
+pub async fn load_older_channel_history(
+    request: LoadOlderChannelHistoryRequest,
+    app: AppHandle,
+) -> Result<super::ChatHistoryPage, String> {
+    let (engine, provider) = app.state::<ChatRuntime>().provider(&request.provider)?;
+    engine
+        .load_older_channel_history(
+            provider.id(),
+            &request.broadcaster_id,
+            &request.channel_login,
+            request.before_cursor,
+            request.limit,
+        )
+        .await
 }
 
 #[tauri::command]

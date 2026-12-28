@@ -104,6 +104,16 @@ export class ChatScrollController {
 		else this.queueScrollRestore();
 	}
 
+	syncAfterPrepend(): void {
+		if (this.disposed || !this.viewport || this.pinned) return;
+		if (this.interacting) {
+			this.manualScrollSnapshot = this.captureManualScrollSnapshot();
+			return;
+		}
+		this.pendingScrollSnapshot = null;
+		this.rememberPausedReflowSnapshot();
+	}
+
 	beforeReset(): boolean {
 		this.cancelQueuedScrollRestore();
 		this.cancelPinnedBottomFlush();

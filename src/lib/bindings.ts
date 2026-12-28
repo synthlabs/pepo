@@ -9,6 +9,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	subscribeChat: (room: ChatRoomRef, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<ChatRoomInfo, string>(__TAURI_INVOKE("subscribe_chat", { room, request, onEvent }, options)),
 	subscribeUserHistory: (scope: ChatUserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
+	loadOlderChannelHistory: (request: LoadOlderChannelHistoryRequest, options?: InvokeOptions) => typedError<ChatHistoryPage, string>(__TAURI_INVOKE("load_older_channel_history", { request }, options)),
 	postSystemMessage: (provider: string, room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { provider, room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
 	setLiveChatVisibility: (room: ChatRoomRef | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("set_live_chat_visibility", { room }, options)),
@@ -308,6 +309,13 @@ export type ChatFeedRequest = {
 	revision: number,
 };
 
+export type ChatHistoryPage = {
+	entries: ChatTimelineEntry[],
+	next_cursor: number | null,
+	has_more: boolean,
+	timestamp_format: ChatTimestampFormat,
+};
+
 export type ChatRoomInfo = {
 	broadcaster_id: string,
 	broadcaster_login: string,
@@ -526,12 +534,17 @@ export type EventSubSettings = {
 	subscription_error_throttle_secs: number,
 };
 
-export type FeedEvent = { type: "moderation"; event: ModerationEvent } | { type: "snapshot"; messages: ChatTimelineEntry[] } | { type: "message"; message: ChatTimelineEntry } | { type: "translation"; update: ChannelMessageTranslationUpdate } | { type: "reset"; messages: ChatTimelineEntry[] } | { type: "gap"; after: number; through: number } | { type: "unavailable"; error: string };
+export type FeedEvent = { type: "moderation"; event: ModerationEvent } | { type: "snapshot"; messages: ChatTimelineEntry[]; pagination?: FeedPagination | null } | { type: "message"; message: ChatTimelineEntry } | { type: "translation"; update: ChannelMessageTranslationUpdate } | { type: "reset"; messages: ChatTimelineEntry[]; pagination?: FeedPagination | null } | { type: "gap"; after: number; through: number } | { type: "unavailable"; error: string };
 
 export type FeedFrame = {
 	cursor: number,
 	event: FeedEvent,
 	timestamp_format?: ChatTimestampFormat | null,
+};
+
+export type FeedPagination = {
+	oldest_cursor: number | null,
+	has_more: boolean,
 };
 
 export type Fragment = ({ Text: TextFragment }) & { Cheer?: never; Emote?: never; Mention?: never } | ({ Emote: EmoteFragment }) & { Cheer?: never; Mention?: never; Text?: never } | ({ Cheer: CheerFragment }) & { Emote?: never; Mention?: never; Text?: never } | ({ Mention: MentionFragment }) & { Cheer?: never; Emote?: never; Text?: never };
@@ -540,6 +553,10 @@ export type GoLiveChannel = {
 	provider: string,
 	login: string,
 };
+
+export type HistoryCursor = { type: "entry_id"; entry_id: number } | { type: "message"; kind: HistoryEntryKind; message_id: string; ts?: string | null };
+
+export type HistoryEntryKind = "chat" | "system";
 
 /**  RFC 6902 JSON Patch operation using RFC 6901 JSON Pointer paths. */
 export type JsonPatchOp = { op: "add"; path: string; value: JsonValue } | { op: "remove"; path: string } | { op: "replace"; path: string; value: JsonValue };
@@ -551,6 +568,14 @@ export type JsonPatchOp = { op: "add"; path: string; value: JsonValue } | { op: 
  *  variants with `BigIntForbidden`.
  */
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
+
+export type LoadOlderChannelHistoryRequest = {
+	provider: string,
+	broadcaster_id: string,
+	channel_login: string,
+	before_cursor: HistoryCursor,
+	limit?: number | null,
+};
 
 export type LoginOutcome = { kind: "authorized"; token: UserToken } | { kind: "cancelled" };
 

@@ -1,5 +1,6 @@
 use super::timeline::{ChatTimelineEntry, SystemMessageSegment};
 use super::ProviderId;
+use crate::chat_history_db::PersistedTimelineEntry;
 use crate::types::{ChannelMessage, ChannelMessageTranslationUpdate};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -90,6 +91,20 @@ pub struct HydrateRoomOutcome {
     pub existing_entries: Vec<ChatTimelineEntry>,
 }
 
+#[derive(Debug, Default)]
+pub struct RoomSnapshot {
+    pub messages: Vec<ChatTimelineEntry>,
+    pub oldest_cursor: Option<i64>,
+    pub has_more: bool,
+}
+
+#[derive(Debug)]
+pub struct RoomFrontEntry {
+    pub entry: ChatTimelineEntry,
+    pub persisted_entry_id: Option<i64>,
+    pub has_older_persisted: bool,
+}
+
 #[cfg(feature = "memory-diagnostics")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HistoryDiagnostics {
@@ -105,7 +120,22 @@ pub trait MessageRepository: Send {
         provider: ProviderId,
         message: ChatTimelineEntry,
     ) -> Option<ChatTimelineEntry>;
+    fn insert_with_persistence(
+        &mut self,
+        provider: ProviderId,
+        message: ChatTimelineEntry,
+        _persisted: bool,
+    ) -> Option<ChatTimelineEntry> {
+        self.insert(provider, message)
+    }
     fn history(&self, provider: ProviderId, login: &str) -> Vec<ChatTimelineEntry>;
+    fn room_snapshot(&self, provider: ProviderId, login: &str) -> RoomSnapshot {
+        RoomSnapshot {
+            messages: self.history(provider, login),
+            oldest_cursor: None,
+            has_more: false,
+        }
+    }
     fn user_history(
         &self,
         provider: ProviderId,
@@ -175,12 +205,30 @@ pub trait MessageRepository: Send {
     fn room_len(&self, _provider: ProviderId, _broadcaster_id: &str, _login: &str) -> usize {
         0
     }
+    fn room_front_entry(
+        &self,
+        _provider: ProviderId,
+        _broadcaster_id: &str,
+        _login: &str,
+    ) -> Option<RoomFrontEntry> {
+        None
+    }
+    fn mark_room_pagination(
+        &mut self,
+        _provider: ProviderId,
+        _broadcaster_id: &str,
+        _front_message_id: &str,
+        _front_entry_id: Option<i64>,
+        _has_more: bool,
+    ) {
+    }
     fn hydrate_room(
         &mut self,
         _provider: ProviderId,
         _broadcaster_id: &str,
         _login: &str,
-        _hydrated: Vec<ChatTimelineEntry>,
+        _hydrated: Vec<PersistedTimelineEntry>,
+        _page_has_more: bool,
         _cursor: &mut u64,
     ) -> HydrateRoomOutcome {
         HydrateRoomOutcome::default()
@@ -198,11 +246,19 @@ pub trait MessageRepository: Send {
 struct Entry {
     message: ChatTimelineEntry,
     bytes: usize,
+    persisted_entry_id: Option<i64>,
+    persisted: bool,
+}
+
+#[derive(Default)]
+struct RoomHistory {
+    entries: VecDeque<Entry>,
+    has_older_persisted: bool,
 }
 
 #[derive(Default)]
 struct ProviderRooms {
-    rooms: HashMap<String, VecDeque<Entry>>,
+    rooms: HashMap<String, RoomHistory>,
     logins: HashMap<String, String>,
     next_chat_sequences: HashMap<String, u64>,
 }
@@ -222,18 +278,22 @@ impl MemoryRepository {
             },
         }
     }
-    fn room(&self, provider: ProviderId, login: &str) -> Option<&VecDeque<Entry>> {
+    fn room_history(&self, provider: ProviderId, login: &str) -> Option<&RoomHistory> {
         let provider = self.providers.get(&provider)?;
         let id = provider.logins.get(&login.to_lowercase())?;
         provider.rooms.get(id)
     }
 
-    fn room_mut_by_identity(
+    fn room(&self, provider: ProviderId, login: &str) -> Option<&VecDeque<Entry>> {
+        self.room_history(provider, login).map(|room| &room.entries)
+    }
+
+    fn room_history_mut_by_identity(
         &mut self,
         provider: ProviderId,
         broadcaster_id: &str,
         login: &str,
-    ) -> Option<&mut VecDeque<Entry>> {
+    ) -> Option<&mut RoomHistory> {
         let provider = self.providers.get_mut(&provider)?;
         if !broadcaster_id.is_empty() && provider.rooms.contains_key(broadcaster_id) {
             return provider.rooms.get_mut(broadcaster_id);
@@ -242,14 +302,27 @@ impl MemoryRepository {
         provider.rooms.get_mut(&id)
     }
 
+    fn room_mut_by_identity(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+    ) -> Option<&mut VecDeque<Entry>> {
+        self.room_history_mut_by_identity(provider, broadcaster_id, login)
+            .map(|room| &mut room.entries)
+    }
+
     fn trim(&mut self) {
         for room in self
             .providers
             .values_mut()
             .flat_map(|provider| provider.rooms.values_mut())
         {
-            while room.len() > self.metrics.history_limit_per_channel {
-                let entry = room.pop_front().unwrap();
+            while room.entries.len() > self.metrics.history_limit_per_channel {
+                let entry = room.entries.pop_front().unwrap();
+                if entry.persisted {
+                    room.has_older_persisted = true;
+                }
                 self.metrics.retained_messages -= 1;
                 self.metrics.estimated_history_bytes -= entry.bytes;
             }
@@ -261,7 +334,15 @@ impl MessageRepository for MemoryRepository {
     fn insert(
         &mut self,
         provider: ProviderId,
+        message: ChatTimelineEntry,
+    ) -> Option<ChatTimelineEntry> {
+        self.insert_with_persistence(provider, message, false)
+    }
+    fn insert_with_persistence(
+        &mut self,
+        provider: ProviderId,
         mut message: ChatTimelineEntry,
+        persisted: bool,
     ) -> Option<ChatTimelineEntry> {
         let provider = self.providers.entry(provider).or_default();
         let room = provider
@@ -269,6 +350,7 @@ impl MessageRepository for MemoryRepository {
             .entry(message.broadcaster_id().to_owned())
             .or_default();
         if room
+            .entries
             .iter()
             .any(|entry| entry.message.same_identity(&message))
         {
@@ -282,7 +364,7 @@ impl MessageRepository for MemoryRepository {
             chat.channel_sequence = *sequence;
             *sequence += 1;
         }
-        if room.is_empty() {
+        if room.entries.is_empty() {
             self.metrics.channels_with_history += 1;
         }
         provider.logins.insert(
@@ -291,7 +373,12 @@ impl MessageRepository for MemoryRepository {
         );
         let bytes = estimated_entry_bytes(&message);
         let accepted = message.clone();
-        room.push_back(Entry { message, bytes });
+        room.entries.push_back(Entry {
+            message,
+            bytes,
+            persisted_entry_id: None,
+            persisted,
+        });
         self.metrics.retained_messages += 1;
         self.metrics.estimated_history_bytes += bytes;
         self.trim();
@@ -303,6 +390,23 @@ impl MessageRepository for MemoryRepository {
             .flatten()
             .map(|entry| entry.message.clone())
             .collect()
+    }
+    fn room_snapshot(&self, provider: ProviderId, login: &str) -> RoomSnapshot {
+        let Some(room) = self.room_history(provider, login) else {
+            return RoomSnapshot::default();
+        };
+        RoomSnapshot {
+            messages: room
+                .entries
+                .iter()
+                .map(|entry| entry.message.clone())
+                .collect(),
+            oldest_cursor: room
+                .entries
+                .front()
+                .and_then(|entry| entry.persisted_entry_id),
+            has_more: room.has_older_persisted,
+        }
     }
     fn user_history(
         &self,
@@ -331,7 +435,8 @@ impl MessageRepository for MemoryRepository {
                 let Some(room) = room else {
                     return Vec::new();
                 };
-                room.iter()
+                room.entries
+                    .iter()
                     .filter(|entry| entry.message.matches_user(user_id, &target.login))
                     .map(|entry| entry.message.clone())
                     .collect()
@@ -340,7 +445,7 @@ impl MessageRepository for MemoryRepository {
                 let mut entries: Vec<_> = provider
                     .rooms
                     .values()
-                    .flat_map(|room| room.iter())
+                    .flat_map(|room| room.entries.iter())
                     .filter(|entry| entry.message.matches_user(user_id, &target.login))
                     .map(|entry| entry.message.clone())
                     .collect();
@@ -376,7 +481,8 @@ impl MessageRepository for MemoryRepository {
             return None;
         }
         let room = self.providers.get(&provider)?.rooms.get(broadcaster_id)?;
-        room.iter()
+        room.entries
+            .iter()
             .rev()
             .filter_map(|entry| entry.message.as_chat())
             .find(|message| {
@@ -471,15 +577,16 @@ impl MessageRepository for MemoryRepository {
         marked
     }
     fn clear_room(&mut self, provider: ProviderId, broadcaster_id: &str, login: &str) -> bool {
-        let Some(room) = self.room_mut_by_identity(provider, broadcaster_id, login) else {
+        let Some(room) = self.room_history_mut_by_identity(provider, broadcaster_id, login) else {
             return false;
         };
-        if room.is_empty() {
+        room.has_older_persisted = false;
+        if room.entries.is_empty() {
             return false;
         }
-        let removed = room.len();
-        let bytes: usize = room.iter().map(|entry| entry.bytes).sum();
-        room.clear();
+        let removed = room.entries.len();
+        let bytes: usize = room.entries.iter().map(|entry| entry.bytes).sum();
+        room.entries.clear();
         self.metrics.channels_with_history = self.metrics.channels_with_history.saturating_sub(1);
         self.metrics.retained_messages = self.metrics.retained_messages.saturating_sub(removed);
         self.metrics.estimated_history_bytes =
@@ -510,7 +617,7 @@ impl MessageRepository for MemoryRepository {
         else {
             return false;
         };
-        let Some(entry) = room.iter_mut().find(|e| {
+        let Some(entry) = room.entries.iter_mut().find(|e| {
             e.message
                 .as_chat()
                 .is_some_and(|m| m.message_id == update.message_id)
@@ -533,7 +640,7 @@ impl MessageRepository for MemoryRepository {
         self.providers
             .values()
             .flat_map(|provider| provider.rooms.values())
-            .flatten()
+            .flat_map(|room| room.entries.iter())
             .filter(|entry| entry.message.timestamp_generation() != generation)
             .map(|entry| entry.message.timestamp().to_owned())
             .collect()
@@ -544,7 +651,7 @@ impl MessageRepository for MemoryRepository {
             .providers
             .values_mut()
             .flat_map(|provider| provider.rooms.values_mut())
-            .flatten()
+            .flat_map(|room| room.entries.iter_mut())
         {
             if entry.message.timestamp_generation() == generation {
                 continue;
@@ -568,8 +675,8 @@ impl MessageRepository for MemoryRepository {
     fn retained_rooms(&self) -> Vec<(ProviderId, String)> {
         let mut rooms = Vec::new();
         for (&provider, provider_rooms) in &self.providers {
-            for (broadcaster_id, entries) in &provider_rooms.rooms {
-                if !entries.is_empty() {
+            for (broadcaster_id, room) in &provider_rooms.rooms {
+                if !room.entries.is_empty() {
                     rooms.push((provider, broadcaster_id.clone()));
                 }
             }
@@ -587,19 +694,21 @@ impl MessageRepository for MemoryRepository {
         let Some(provider_rooms) = self.providers.get_mut(&provider) else {
             return false;
         };
-        let Some(entries) = provider_rooms.rooms.remove(broadcaster_id) else {
+        let Some(room) = provider_rooms.rooms.remove(broadcaster_id) else {
             return false;
         };
         provider_rooms.next_chat_sequences.remove(broadcaster_id);
         provider_rooms
             .logins
             .retain(|_, id| id.as_str() != broadcaster_id);
-        if !entries.is_empty() {
-            let bytes: usize = entries.iter().map(|entry| entry.bytes).sum();
+        if !room.entries.is_empty() {
+            let bytes: usize = room.entries.iter().map(|entry| entry.bytes).sum();
             self.metrics.channels_with_history =
                 self.metrics.channels_with_history.saturating_sub(1);
-            self.metrics.retained_messages =
-                self.metrics.retained_messages.saturating_sub(entries.len());
+            self.metrics.retained_messages = self
+                .metrics
+                .retained_messages
+                .saturating_sub(room.entries.len());
             self.metrics.estimated_history_bytes =
                 self.metrics.estimated_history_bytes.saturating_sub(bytes);
         }
@@ -611,21 +720,70 @@ impl MessageRepository for MemoryRepository {
         };
         if !broadcaster_id.is_empty() {
             if let Some(room) = provider_rooms.rooms.get(broadcaster_id) {
-                return room.len();
+                return room.entries.len();
             }
         }
         provider_rooms
             .logins
             .get(&login.to_ascii_lowercase())
             .and_then(|id| provider_rooms.rooms.get(id))
-            .map_or(0, VecDeque::len)
+            .map_or(0, |room| room.entries.len())
+    }
+    fn room_front_entry(
+        &self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login: &str,
+    ) -> Option<RoomFrontEntry> {
+        let provider_rooms = self.providers.get(&provider)?;
+        let room = (!broadcaster_id.is_empty())
+            .then(|| provider_rooms.rooms.get(broadcaster_id))
+            .flatten()
+            .or_else(|| {
+                provider_rooms
+                    .logins
+                    .get(&login.to_ascii_lowercase())
+                    .and_then(|id| provider_rooms.rooms.get(id))
+            })?;
+        let front = room.entries.front()?;
+        Some(RoomFrontEntry {
+            entry: front.message.clone(),
+            persisted_entry_id: front.persisted_entry_id,
+            has_older_persisted: room.has_older_persisted,
+        })
+    }
+    fn mark_room_pagination(
+        &mut self,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        front_message_id: &str,
+        front_entry_id: Option<i64>,
+        has_more: bool,
+    ) {
+        let Some(room) = self
+            .providers
+            .get_mut(&provider)
+            .and_then(|provider_rooms| provider_rooms.rooms.get_mut(broadcaster_id))
+        else {
+            return;
+        };
+        if has_more {
+            room.has_older_persisted = true;
+        }
+        if let (Some(entry_id), Some(front)) = (front_entry_id, room.entries.front_mut()) {
+            if front.message.message_id() == front_message_id {
+                front.persisted_entry_id = Some(entry_id);
+                front.persisted = true;
+            }
+        }
     }
     fn hydrate_room(
         &mut self,
         provider: ProviderId,
         broadcaster_id: &str,
         login: &str,
-        hydrated: Vec<ChatTimelineEntry>,
+        hydrated: Vec<PersistedTimelineEntry>,
+        page_has_more: bool,
         cursor: &mut u64,
     ) -> HydrateRoomOutcome {
         if hydrated.is_empty() || broadcaster_id.is_empty() {
@@ -634,57 +792,79 @@ impl MessageRepository for MemoryRepository {
 
         let limit = self.metrics.history_limit_per_channel;
         let provider_rooms = self.providers.entry(provider).or_default();
-        let existing_entries: Vec<ChatTimelineEntry> =
-            if let Some(previous) = provider_rooms.rooms.remove(broadcaster_id) {
-                if !previous.is_empty() {
-                    let removed_bytes: usize = previous.iter().map(|entry| entry.bytes).sum();
-                    self.metrics.channels_with_history =
-                        self.metrics.channels_with_history.saturating_sub(1);
-                    self.metrics.retained_messages = self
-                        .metrics
-                        .retained_messages
-                        .saturating_sub(previous.len());
-                    self.metrics.estimated_history_bytes = self
-                        .metrics
-                        .estimated_history_bytes
-                        .saturating_sub(removed_bytes);
-                }
-                previous.into_iter().map(|entry| entry.message).collect()
-            } else {
-                Vec::new()
-            };
+        let (existing_entries, previous_has_older) = if let Some(previous) =
+            provider_rooms.rooms.remove(broadcaster_id)
+        {
+            if !previous.entries.is_empty() {
+                let removed_bytes: usize = previous.entries.iter().map(|entry| entry.bytes).sum();
+                self.metrics.channels_with_history =
+                    self.metrics.channels_with_history.saturating_sub(1);
+                self.metrics.retained_messages = self
+                    .metrics
+                    .retained_messages
+                    .saturating_sub(previous.entries.len());
+                self.metrics.estimated_history_bytes = self
+                    .metrics
+                    .estimated_history_bytes
+                    .saturating_sub(removed_bytes);
+            }
+            (
+                previous.entries.into_iter().collect::<Vec<_>>(),
+                previous.has_older_persisted,
+            )
+        } else {
+            (Vec::new(), false)
+        };
 
         let existing_identities: HashSet<(std::mem::Discriminant<ChatTimelineEntry>, String)> =
             existing_entries
                 .iter()
-                .map(|entry| (std::mem::discriminant(entry), entry.message_id().to_owned()))
+                .map(|entry| {
+                    (
+                        std::mem::discriminant(&entry.message),
+                        entry.message.message_id().to_owned(),
+                    )
+                })
                 .collect();
 
-        let mut merged: Vec<(bool, ChatTimelineEntry)> =
+        let mut merged: Vec<(bool, Option<i64>, bool, ChatTimelineEntry)> =
             Vec::with_capacity(hydrated.len() + existing_entries.len());
         let mut seen_hydrated: HashSet<(std::mem::Discriminant<ChatTimelineEntry>, String)> =
             HashSet::with_capacity(hydrated.len());
-        for entry in hydrated {
+        for persisted in hydrated {
             let key = (
-                std::mem::discriminant(&entry),
-                entry.message_id().to_owned(),
+                std::mem::discriminant(&persisted.entry),
+                persisted.entry.message_id().to_owned(),
             );
             if existing_identities.contains(&key) || !seen_hydrated.insert(key) {
                 continue;
             }
-            merged.push((true, entry));
+            merged.push((true, Some(persisted.entry_id), true, persisted.entry));
         }
         for entry in existing_entries {
-            merged.push((false, entry));
+            merged.push((
+                false,
+                entry.persisted_entry_id,
+                entry.persisted,
+                entry.message,
+            ));
         }
 
+        let mut has_older_persisted = page_has_more || previous_has_older;
         if merged.len() > limit {
             let drop_count = merged.len() - limit;
+            if merged
+                .iter()
+                .take(drop_count)
+                .any(|(_, _, persisted, _)| *persisted)
+            {
+                has_older_persisted = true;
+            }
             merged.drain(..drop_count);
         }
 
         let mut next_sequence = 0u64;
-        let mut room = VecDeque::with_capacity(merged.len());
+        let mut entries = VecDeque::with_capacity(merged.len());
         let mut outcome = HydrateRoomOutcome::default();
         let mut total_bytes = 0usize;
 
@@ -694,7 +874,7 @@ impl MessageRepository for MemoryRepository {
                 .insert(login.to_ascii_lowercase(), broadcaster_id.to_owned());
         }
 
-        for (is_hydrated, mut entry) in merged {
+        for (is_hydrated, persisted_entry_id, persisted, mut entry) in merged {
             *cursor += 1;
             entry.set_index(*cursor);
             if let ChatTimelineEntry::Chat(chat) = &mut entry {
@@ -714,20 +894,28 @@ impl MessageRepository for MemoryRepository {
             } else {
                 outcome.existing_entries.push(entry.clone());
             }
-            room.push_back(Entry {
+            entries.push_back(Entry {
                 message: entry,
                 bytes,
+                persisted_entry_id,
+                persisted,
             });
         }
 
         provider_rooms
             .next_chat_sequences
             .insert(broadcaster_id.to_owned(), next_sequence);
-        if !room.is_empty() {
+        if !entries.is_empty() {
             self.metrics.channels_with_history += 1;
-            self.metrics.retained_messages += room.len();
+            self.metrics.retained_messages += entries.len();
             self.metrics.estimated_history_bytes += total_bytes;
-            provider_rooms.rooms.insert(broadcaster_id.to_owned(), room);
+            provider_rooms.rooms.insert(
+                broadcaster_id.to_owned(),
+                RoomHistory {
+                    entries,
+                    has_older_persisted,
+                },
+            );
         }
 
         outcome
@@ -746,20 +934,20 @@ impl MessageRepository for MemoryRepository {
                 .filter_map(|login| provider_rooms.logins.get(login).map(String::as_str))
                 .collect();
             for (broadcaster_id, room) in &provider_rooms.rooms {
-                if room.is_empty() {
+                if room.entries.is_empty() {
                     continue;
                 }
                 let is_joined = joined_ids.contains(broadcaster_id.as_str())
                     || joined.is_some_and(|logins| {
-                        room.back().is_some_and(|entry| {
+                        room.entries.back().is_some_and(|entry| {
                             logins.contains(&entry.message.login().to_ascii_lowercase())
                         })
                     });
                 if !is_joined {
                     stats.unjoined_channels += 1;
-                    stats.unjoined_messages += room.len();
+                    stats.unjoined_messages += room.entries.len();
                 }
-                for entry in room {
+                for entry in &room.entries {
                     if let Some(chat) = entry.message.as_chat() {
                         stats.badge_refs += chat.badges.len();
                         stats.badge_bytes += estimated_badge_vec_bytes(chat.badges.capacity());

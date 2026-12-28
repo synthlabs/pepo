@@ -12,6 +12,7 @@ export type MessageHistoryState = Pick<
 	interacting: boolean;
 	message_count: number;
 	defer_gc?: boolean;
+	keep_paused_history?: boolean;
 };
 
 interface MessageHistoryCallbacks<T> {
@@ -112,7 +113,7 @@ export class MessageHistoryScheduler<T> {
 		return (
 			state.message_count > state.message_limit &&
 			!state.interacting &&
-			(!state.paused || !state.pause_message_gc_while_paused)
+			(!state.paused || (!state.pause_message_gc_while_paused && !state.keep_paused_history))
 		);
 	}
 

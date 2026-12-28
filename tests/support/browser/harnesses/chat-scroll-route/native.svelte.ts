@@ -103,6 +103,15 @@ export const commands = {
 	},
 	setLiveChatVisibility: async () => ({ status: 'ok', data: null }),
 	acknowledgeChat: async () => {},
+	loadOlderChannelHistory: async () => ({
+		status: 'ok',
+		data: {
+			entries: [],
+			next_cursor: null,
+			has_more: false,
+			timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+		}
+	}),
 	searchEmotes: async () => ({ status: 'ok', data: [] }),
 	searchMentionUsers: async () => ({ status: 'ok', data: [] })
 };

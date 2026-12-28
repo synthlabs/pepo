@@ -14,7 +14,8 @@ use crate::message::{CheerFragment, EmoteFragment, Fragment, MentionFragment, Te
 use crate::types::{BadgeRef, ChannelMessage, ChannelMessageTranslation, ChannelMessageType};
 
 use super::{
-    append_suffix, ChannelLookup, ChatHistoryDb, ChatHistoryError, HistoryWriteOp, DB_FILE,
+    append_suffix, ChannelLookup, ChatHistoryDb, ChatHistoryError, HistoryEntryKind,
+    HistoryWriteOp, RoomHistoryBefore, DB_FILE,
 };
 
 static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -1252,4 +1253,178 @@ fn concurrent_wal_readers_and_writer_batches_succeed() {
     });
 
     assert_eq!(db.stats().unwrap().total_entries, 101);
+}
+
+#[test]
+fn read_room_history_before_resolves_entry_id_message_anchor_and_ts_fallback() {
+    let dir = TempDirGuard(temp_dir("room-before-cursor"));
+    let db = ChatHistoryDb::open_at(&dir.0.join(DB_FILE));
+
+    db.insert_entry(
+        "twitch",
+        ChatTimelineEntry::Chat(sample_chat(
+            "b1",
+            "chan1",
+            "Chan1",
+            "u1",
+            "alice",
+            "Alice",
+            "m1",
+            "2026-12-26T12:00:01Z",
+            "first",
+        )),
+    )
+    .unwrap();
+    db.insert_entry(
+        "twitch",
+        ChatTimelineEntry::System(sample_system(
+            "b1",
+            "chan1",
+            "Chan1",
+            "sys-1",
+            "2026-12-26T12:00:02Z",
+            vec![SystemMessageSegment::User {
+                user_id: "u1".to_owned(),
+                login: "alice".to_owned(),
+                display_name: "Alice".to_owned(),
+            }],
+            Some(SystemMessageIcon::Info),
+        )),
+    )
+    .unwrap();
+    db.insert_entry(
+        "twitch",
+        ChatTimelineEntry::Chat(sample_chat(
+            "b1",
+            "chan1",
+            "Chan1",
+            "u2",
+            "bob",
+            "Bob",
+            "m2",
+            "2026-12-26T12:00:03Z",
+            "third",
+        )),
+    )
+    .unwrap();
+    db.insert_entry(
+        "twitch",
+        ChatTimelineEntry::Chat(sample_chat(
+            "b1",
+            "chan1",
+            "Chan1",
+            "u2",
+            "bob",
+            "Bob",
+            "m3",
+            "2026-12-26T12:00:04Z",
+            "fourth",
+        )),
+    )
+    .unwrap();
+
+    // Resolve via chat message anchor -> strictly older than m3.
+    let by_chat = db
+        .read_room_history_before(
+            "twitch",
+            ChannelLookup::by_id("b1"),
+            RoomHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "m3",
+                ts: Some("2026-12-26T12:00:04Z"),
+            },
+            2,
+        )
+        .unwrap();
+    let ids: Vec<_> = by_chat
+        .entries
+        .iter()
+        .map(|item| item.entry.message_id())
+        .collect();
+    assert_eq!(ids, vec!["sys-1", "m2"]);
+    assert!(by_chat.has_more);
+
+    // Continue via durable EntryId cursor.
+    let by_entry_id = db
+        .read_room_history_before(
+            "twitch",
+            ChannelLookup::by_id("b1"),
+            RoomHistoryBefore::EntryId(by_chat.oldest_cursor.unwrap()),
+            2,
+        )
+        .unwrap();
+    let ids: Vec<_> = by_entry_id
+        .entries
+        .iter()
+        .map(|item| item.entry.message_id())
+        .collect();
+    assert_eq!(ids, vec!["m1"]);
+    assert!(!by_entry_id.has_more);
+
+    // Resolve via system message anchor -> strictly older than sys-1.
+    let by_system = db
+        .read_room_history_before(
+            "twitch",
+            ChannelLookup::by_id("b1"),
+            RoomHistoryBefore::Message {
+                kind: HistoryEntryKind::System,
+                message_id: "sys-1",
+                ts: None,
+            },
+            5,
+        )
+        .unwrap();
+    assert_eq!(by_system.entries.len(), 1);
+    assert_eq!(by_system.entries[0].entry.message_id(), "m1");
+    assert!(!by_system.has_more);
+
+    // Unpersisted message anchor falls back to timestamp when provided.
+    let by_ts_fallback = db
+        .read_room_history_before(
+            "twitch",
+            ChannelLookup::by_id("b1"),
+            RoomHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "unpersisted-live",
+                ts: Some("2026-12-26T12:00:02Z"),
+            },
+            5,
+        )
+        .unwrap();
+    let ids: Vec<_> = by_ts_fallback
+        .entries
+        .iter()
+        .map(|item| item.entry.message_id())
+        .collect();
+    assert_eq!(ids, vec!["m1", "sys-1"]);
+    assert!(!by_ts_fallback.has_more);
+
+    // Probe detects older rows for m2, and no older rows for m1.
+    let (m2_cursor, m2_has_more) = db
+        .probe_room_history_before(
+            "twitch",
+            ChannelLookup::by_id("b1"),
+            RoomHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "m2",
+                ts: Some("2026-12-26T12:00:03Z"),
+            },
+        )
+        .unwrap();
+    assert!(m2_cursor.is_some());
+    assert!(m2_has_more);
+
+    let (m1_cursor, m1_has_more) = db
+        .probe_room_history_before(
+            "twitch",
+            ChannelLookup::by_id("b1"),
+            RoomHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "m1",
+                ts: Some("2026-12-26T12:00:01Z"),
+            },
+        )
+        .unwrap();
+    assert!(m1_cursor.is_some());
+    assert!(!m1_has_more);
 }

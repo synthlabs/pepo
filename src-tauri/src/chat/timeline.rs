@@ -308,7 +308,7 @@ mod tests {
         }
         let reopened = engine.subscribe(FeedScope::Channel("room".into()));
         let frames = reopened.poll();
-        let FeedEvent::Snapshot { messages } = &frames[0].event else {
+        let FeedEvent::Snapshot { messages, .. } = &frames[0].event else {
             panic!("expected snapshot");
         };
         assert_eq!(
@@ -431,7 +431,7 @@ mod tests {
         }
         engine.insert(chat("last"));
         let frames = feed.poll();
-        let FeedEvent::Reset { messages } = &frames[0].event else {
+        let FeedEvent::Reset { messages, .. } = &frames[0].event else {
             panic!("expected reset");
         };
         assert_eq!(messages.len(), 3);

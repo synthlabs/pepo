@@ -191,7 +191,9 @@ fn shared_leases_disable_reenable_and_stale_generations_are_atomic() {
     assert!(engine.insert_notice(current.clone()));
     assert!(!engine.insert_notice(current));
     let snapshot = engine.subscribe(FeedScope::Channel("room".into())).poll();
-    assert!(matches!(&snapshot[0].event, FeedEvent::Snapshot { messages } if messages.len() == 2));
+    assert!(
+        matches!(&snapshot[0].event, FeedEvent::Snapshot { messages, .. } if messages.len() == 2)
+    );
     let stopped = event(&engine, "stopped");
     engine.shutdown();
     assert!(!engine.insert_notice(stopped));

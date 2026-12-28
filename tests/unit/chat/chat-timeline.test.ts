@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import type { ChatTimelineEntry, FeedFrame } from '#lib/bindings.ts';
+import type {
+	ChatHistoryPage,
+	ChatTimelineEntry,
+	FeedFrame,
+	HistoryCursor
+} from '#lib/bindings.ts';
 import ChatTimeline from '#lib/components/chat/chat-timeline.svelte';
 import ChatTimelineFixture from '../../support/unit/fixtures/chat-timeline.svelte';
 import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
@@ -1101,6 +1106,305 @@ describe('shared ChatTimeline component', () => {
 			);
 			expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(0);
 			expect(onContentChange).toHaveBeenLastCalledWith(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('paginates older history on scroll near top, deduplicates in-flight requests, handles error/retry, preserves divider & parity, and shows Beginning of history only when applicable', async () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+
+		type PendingCall = {
+			cursor: HistoryCursor;
+			limit: number;
+			resolve: (page: ChatHistoryPage) => void;
+			reject: (error: Error) => void;
+		};
+		const pendingCalls: PendingCall[] = [];
+		const onLoadOlder = vi.fn(
+			(cursor: HistoryCursor, limit: number) =>
+				new Promise<ChatHistoryPage>((resolve, reject) => {
+					pendingCalls.push({ cursor, limit, resolve, reject });
+				})
+		);
+
+		const instance = mount(ChatTimelineFixture, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'language_tag',
+				showBadges: false,
+				onLoadOlder,
+				historyPageSize: 2,
+				historyTriggerPx: 200
+			}
+		});
+		mounted = instance;
+		flushSync(() =>
+			instance.updateSettings({
+				batch_live_messages: false,
+				message_limit: 5,
+				pause_message_gc_while_paused: false,
+				message_gc_interval_ms: 50
+			})
+		);
+
+		const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+		let scrollTop = 500;
+		Object.defineProperties(viewport, {
+			clientHeight: { configurable: true, value: 300 },
+			scrollHeight: { configurable: true, get: () => 900 },
+			scrollTop: {
+				configurable: true,
+				get: () => scrollTop,
+				set: (value: number) => {
+					scrollTop = Math.max(0, value);
+				}
+			}
+		});
+
+		// 1. Fresh short room (has_more: false, < message_limit) does NOT show Beginning of history.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 2,
+				event: {
+					type: 'snapshot',
+					messages: [chatEntry(1, 'short-1', 'short-1', 0), chatEntry(2, 'short-2', 'short-2', 1)],
+					pagination: { oldest_cursor: 10, has_more: false }
+				}
+			})
+		);
+		expect(target.querySelector('[data-chat-history-start]')).toBeNull();
+
+		// 2. Snapshot with has_more: true + 1 live message so HistoryDivider sits between snap & live.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 3,
+				event: {
+					type: 'snapshot',
+					messages: [chatEntry(1, 'm4', 'm4', 0), chatEntry(2, 'm5', 'm5', 1)],
+					pagination: { oldest_cursor: 104, has_more: true }
+				}
+			})
+		);
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 4,
+				event: { type: 'message', message: chatEntry(4, 'm6-live', 'm6-live', 2) }
+			})
+		);
+		expect(target.querySelectorAll('[data-chat-history-divider]')).toHaveLength(1);
+
+		// Unpin via wheel-up near top -> triggers single in-flight fetch despite repeated scroll events.
+		scrollTop = 100;
+		viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+		viewport.dispatchEvent(new Event('scroll'));
+		viewport.dispatchEvent(new Event('scroll'));
+		await tick();
+
+		expect(onLoadOlder).toHaveBeenCalledTimes(1);
+		expect(pendingCalls[0].cursor).toEqual({ type: 'entry_id', entry_id: 104 });
+		expect(pendingCalls[0].limit).toBe(2);
+		expect(target.querySelector('[data-chat-history-loading]')).not.toBeNull();
+
+		// Reject first attempt -> inline error strip + Retry button; scrolling does NOT auto-retry.
+		pendingCalls.shift()!.reject(new Error('sqlite busy'));
+		await tick();
+		await tick();
+		expect(target.querySelector('[data-chat-history-error]')).not.toBeNull();
+		expect(target.querySelector('[data-chat-history-loading]')).toBeNull();
+		viewport.dispatchEvent(new Event('scroll'));
+		await tick();
+		expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+		// Manual Retry succeeds and prepends [m2, m3] with has_more: true.
+		target.querySelector<HTMLButtonElement>('[data-chat-history-retry]')!.click();
+		await tick();
+		expect(onLoadOlder).toHaveBeenCalledTimes(2);
+		pendingCalls.shift()!.resolve({
+			entries: [chatEntry(0, 'm2', 'm2', 0), chatEntry(0, 'm3', 'm3', 0)],
+			next_cursor: 102,
+			has_more: true,
+			timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+		});
+		await tick();
+		await tick();
+
+		const rowsAfterPage1 = [...target.querySelectorAll<HTMLElement>('[data-chat-message-index]')];
+		expect(rowsAfterPage1.map((row) => row.dataset.chatMessageIndex)).toEqual([
+			'-2',
+			'-1',
+			'1',
+			'2',
+			'4'
+		]);
+		// Alternating backgrounds stay continuous across the seam (m2 primary, m3 secondary, m4 primary, m5 secondary).
+		expect(rowsAfterPage1.map((row) => row.classList.contains('bg-content-primary'))).toEqual([
+			true,
+			false,
+			true,
+			false,
+			true
+		]);
+		// HistoryDivider remains intact (single divider after m5).
+		expect(target.querySelectorAll('[data-chat-history-divider]')).toHaveLength(1);
+
+		// Next page resolves with has_more: false -> Beginning of history appears.
+		if (pendingCalls.length === 0) {
+			scrollTop = 50;
+			viewport.dispatchEvent(new Event('scroll'));
+			await tick();
+		}
+		expect(pendingCalls).toHaveLength(1);
+		expect(pendingCalls[0].cursor).toEqual({ type: 'entry_id', entry_id: 102 });
+		pendingCalls.shift()!.resolve({
+			entries: [chatEntry(0, 'm1', 'm1', 0)],
+			next_cursor: 101,
+			has_more: false,
+			timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+		});
+		await tick();
+		await tick();
+		expect(target.querySelector('[data-chat-history-start]')).not.toBeNull();
+		expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(6);
+
+		// Disabling persistence hides pagination status while retaining already-loaded rows.
+		flushSync(() => instance.updateSettings({ history_persistence_enabled: false }));
+		expect(target.querySelector('[data-chat-history-start]')).toBeNull();
+		expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(6);
+	});
+
+	it('cancels stale in-flight pagination on resume/clear/persistence-off and enables message-cursor scrollback after live-session trim', async () => {
+		vi.useFakeTimers();
+		try {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+
+			let resolveInFlight: ((page: ChatHistoryPage) => void) | undefined;
+			const calls: HistoryCursor[] = [];
+			const onLoadOlder = vi.fn((cursor: HistoryCursor) => {
+				calls.push(cursor);
+				return new Promise<ChatHistoryPage>((resolve) => {
+					resolveInFlight = resolve;
+				});
+			});
+
+			const instance = mount(ChatTimelineFixture, {
+				target,
+				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'language_tag',
+					showBadges: false,
+					onLoadOlder,
+					historyTriggerPx: 200
+				}
+			});
+			mounted = instance;
+			flushSync(() =>
+				instance.updateSettings({
+					batch_live_messages: false,
+					message_limit: 2,
+					message_gc_interval_ms: 20,
+					clear_chat_on_chat_cleared: true
+				})
+			);
+
+			const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+			let scrollTop = 600;
+			Object.defineProperties(viewport, {
+				clientHeight: { configurable: true, value: 300 },
+				scrollHeight: { configurable: true, get: () => 900 },
+				scrollTop: {
+					configurable: true,
+					get: () => scrollTop,
+					set: (value: number) => {
+						scrollTop = Math.max(0, value);
+					}
+				}
+			});
+
+			// Start with empty persisted room (has_more: false), then overflow message_limit = 2 live.
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 0,
+					event: {
+						type: 'snapshot',
+						messages: [],
+						pagination: { oldest_cursor: null, has_more: false }
+					}
+				})
+			);
+			for (let i = 1; i <= 4; i++) {
+				flushSync(() =>
+					instance.applyFrame({
+						cursor: i,
+						event: { type: 'message', message: chatEntry(i, `live-${i}`, `live-${i}`, i - 1) }
+					})
+				);
+			}
+			await vi.advanceTimersByTimeAsync(30);
+			flushSync();
+			// Live GC trimmed live-1 & live-2, leaving [live-3, live-4] and setting hasMore=true.
+			expect(
+				[...target.querySelectorAll<HTMLElement>('[data-chat-message-index]')].map(
+					(row) => row.dataset.chatMessageIndex
+				)
+			).toEqual(['3', '4']);
+
+			// Scroll up -> triggers fetch using Message cursor for live-3.
+			scrollTop = 50;
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+			viewport.dispatchEvent(new Event('scroll'));
+			await tick();
+			expect(calls).toEqual([
+				{
+					type: 'message',
+					kind: 'chat',
+					message_id: 'live-3',
+					ts: '2026-11-25T12:00:00Z'
+				}
+			]);
+
+			// Resuming to bottom invalidates the in-flight response so late resolution is ignored.
+			const staleResolve = resolveInFlight!;
+			target.querySelector<HTMLButtonElement>('button[aria-label^="Jump to"]')!.click();
+			await tick();
+			staleResolve({
+				entries: [chatEntry(0, 'live-1', 'live-1', 0), chatEntry(0, 'live-2', 'live-2', 0)],
+				next_cursor: 1,
+				has_more: false,
+				timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+			});
+			await tick();
+			expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(2);
+
+			// /clear resets pagination so scrolling does not trigger further fetches.
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 5,
+					event: {
+						type: 'moderation',
+						event: {
+							notification_id: 'mod-clear-scrollback',
+							ts: '2026-11-25T12:00:10Z',
+							broadcaster_user_id: 'c1',
+							broadcaster_user_login: 'room',
+							broadcaster_user_name: 'Room',
+							action: { type: 'chat_cleared' }
+						}
+					}
+				})
+			);
+			scrollTop = 0;
+			viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+			viewport.dispatchEvent(new Event('scroll'));
+			await tick();
+			expect(calls).toHaveLength(1);
 		} finally {
 			vi.useRealTimers();
 		}

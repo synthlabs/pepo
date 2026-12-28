@@ -12,7 +12,10 @@ mod timestamps;
 pub mod translation;
 pub mod users;
 
-use crate::chat_history_db::{ChannelLookup, ChatHistoryWriter, HistoryWriteOp};
+use crate::chat_history_db::{
+    ChannelLookup, ChatHistoryWriter, HistoryEntryKind as DbHistoryEntryKind, HistoryWriteOp,
+    PersistedTimelineEntry, RoomHistoryBefore,
+};
 use crate::types::{
     ChannelMessage, ChannelMessageTranslationUpdate, ChannelStatus, ChatRoomInfo, ChatSettings,
     NotificationSettings, TimestampStyle,
@@ -40,6 +43,8 @@ use tokio::sync::watch;
 
 pub const FEED_CAPACITY: usize = 1024;
 pub const DELIVERY_WINDOW: usize = 128;
+pub const DEFAULT_HISTORY_PAGE_LIMIT: usize = 100;
+pub const MAX_HISTORY_PAGE_LIMIT: usize = 500;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "memory-diagnostics")]
@@ -133,6 +138,50 @@ struct FeedOwner {
     pending: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryEntryKind {
+    Chat,
+    System,
+}
+
+impl From<HistoryEntryKind> for DbHistoryEntryKind {
+    fn from(value: HistoryEntryKind) -> Self {
+        match value {
+            HistoryEntryKind::Chat => Self::Chat,
+            HistoryEntryKind::System => Self::System,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HistoryCursor {
+    EntryId {
+        entry_id: i64,
+    },
+    Message {
+        kind: HistoryEntryKind,
+        message_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ts: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, specta::Type)]
+pub struct FeedPagination {
+    pub oldest_cursor: Option<i64>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Serialize, specta::Type)]
+pub struct ChatHistoryPage {
+    pub entries: Vec<ChatTimelineEntry>,
+    pub next_cursor: Option<i64>,
+    pub has_more: bool,
+    pub timestamp_format: ChatTimestampFormat,
+}
+
 #[derive(Clone, Debug, Serialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FeedEvent {
@@ -141,6 +190,8 @@ pub enum FeedEvent {
     },
     Snapshot {
         messages: Vec<ChatTimelineEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pagination: Option<FeedPagination>,
     },
     Message {
         message: ChatTimelineEntry,
@@ -150,6 +201,8 @@ pub enum FeedEvent {
     },
     Reset {
         messages: Vec<ChatTimelineEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pagination: Option<FeedPagination>,
     },
     Gap {
         after: u64,
@@ -1360,11 +1413,18 @@ impl ChatEngine {
         let mut queue = VecDeque::new();
         match &scope {
             FeedScope::Channel(login) => {
+                let snapshot = s.repository.room_snapshot(provider, login);
+                let pagination = (s.should_persist(provider) && self.history_writer_available())
+                    .then_some(FeedPagination {
+                        oldest_cursor: snapshot.oldest_cursor,
+                        has_more: snapshot.has_more,
+                    });
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
                     timestamp_format: None,
                     event: FeedEvent::Snapshot {
-                        messages: s.repository.history(provider, login),
+                        messages: snapshot.messages,
+                        pagination,
                     },
                 }));
                 if let Some(failure) = s
@@ -1387,6 +1447,7 @@ impl ChatEngine {
                     timestamp_format: None,
                     event: FeedEvent::Snapshot {
                         messages: s.repository.user_history(provider, scope, target),
+                        pagination: None,
                     },
                 }));
             }
@@ -1412,6 +1473,12 @@ impl ChatEngine {
             changed,
         }
     }
+    fn history_writer_available(&self) -> bool {
+        self.history_writer
+            .as_ref()
+            .is_some_and(ChatHistoryWriter::is_available)
+    }
+
     pub(crate) async fn hydrate_room_if_needed(
         self: &Arc<Self>,
         provider: ProviderId,
@@ -1437,29 +1504,135 @@ impl ChatEngine {
         };
         let _guard = room_lock.lock().await;
 
-        let (limit, recipient, notification_settings) = {
+        enum HydrationPlan {
+            Skip,
+            ProbeFront {
+                front: store::RoomFrontEntry,
+            },
+            Hydrate {
+                limit: usize,
+                recipient: Option<notifications::MentionRecipient>,
+                notification_settings: NotificationSettings,
+            },
+        }
+
+        let plan = {
             let mut state = self.state.lock().unwrap();
             if !state.request_pending(owner, request) || !state.should_persist(provider) {
-                return;
+                HydrationPlan::Skip
+            } else if state.hydrated_rooms.contains(&room_key) {
+                HydrationPlan::Skip
+            } else {
+                let limit = state.settings.message_limit;
+                if state
+                    .repository
+                    .room_len(provider, broadcaster_id, &info.broadcaster_login)
+                    >= limit
+                {
+                    if let Some(front) = state.repository.room_front_entry(
+                        provider,
+                        broadcaster_id,
+                        &info.broadcaster_login,
+                    ) {
+                        if front.has_older_persisted {
+                            state.hydrated_rooms.insert(room_key.clone());
+                            HydrationPlan::Skip
+                        } else {
+                            HydrationPlan::ProbeFront { front }
+                        }
+                    } else {
+                        state.hydrated_rooms.insert(room_key.clone());
+                        HydrationPlan::Skip
+                    }
+                } else {
+                    let recipient = state
+                        .providers
+                        .get(&provider)
+                        .and_then(|rooms| rooms.mention_recipient.clone());
+                    let notification_settings = state.notification_settings.clone();
+                    HydrationPlan::Hydrate {
+                        limit,
+                        recipient,
+                        notification_settings,
+                    }
+                }
             }
-            if state.hydrated_rooms.contains(&room_key) {
-                return;
-            }
-            let limit = state.settings.message_limit;
-            if state
-                .repository
-                .room_len(provider, broadcaster_id, &info.broadcaster_login)
-                >= limit
-            {
+        };
+
+        let (limit, recipient, notification_settings) = match plan {
+            HydrationPlan::Skip => return,
+            HydrationPlan::ProbeFront { front } => {
+                writer.flush().await;
+                let db = writer.db().clone();
+                let provider_name = provider.as_str().to_owned();
+                let lookup_id = broadcaster_id.to_owned();
+                let lookup_login = info.broadcaster_login.clone();
+                let front_message_id = front.entry.message_id().to_owned();
+                let front_kind = match front.entry {
+                    ChatTimelineEntry::Chat(_) => DbHistoryEntryKind::Chat,
+                    ChatTimelineEntry::System(_) => DbHistoryEntryKind::System,
+                };
+                let front_ts = front.entry.timestamp().to_owned();
+                let front_entry_id = front.persisted_entry_id;
+                let probe_result = tokio::task::spawn_blocking(move || {
+                    let before = match front_entry_id {
+                        Some(entry_id) => RoomHistoryBefore::EntryId(entry_id),
+                        None => RoomHistoryBefore::Message {
+                            kind: front_kind,
+                            message_id: &front_message_id,
+                            ts: Some(&front_ts),
+                        },
+                    };
+                    db.probe_room_history_before(
+                        &provider_name,
+                        ChannelLookup::new(&lookup_id, &lookup_login),
+                        before,
+                    )
+                })
+                .await;
+                let (resolved_entry_id, has_more) = match probe_result {
+                    Ok(Ok(outcome)) => outcome,
+                    Ok(Err(error)) => {
+                        tracing::warn!(
+                            provider = provider.as_str(),
+                            broadcaster_id,
+                            %error,
+                            "failed to probe room scrollback boundary from sqlite"
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            provider = provider.as_str(),
+                            broadcaster_id,
+                            %error,
+                            "room scrollback probe task failed"
+                        );
+                        return;
+                    }
+                };
+                let mut state = self.state.lock().unwrap();
+                if !state.request_pending(owner, request)
+                    || !state.should_persist(provider)
+                    || state.hydrated_rooms.contains(&room_key)
+                {
+                    return;
+                }
+                state.repository.mark_room_pagination(
+                    provider,
+                    broadcaster_id,
+                    front.entry.message_id(),
+                    resolved_entry_id,
+                    has_more,
+                );
                 state.hydrated_rooms.insert(room_key);
                 return;
             }
-            let recipient = state
-                .providers
-                .get(&provider)
-                .and_then(|rooms| rooms.mention_recipient.clone());
-            let notification_settings = state.notification_settings.clone();
-            (limit, recipient, notification_settings)
+            HydrationPlan::Hydrate {
+                limit,
+                recipient,
+                notification_settings,
+            } => (limit, recipient, notification_settings),
         };
 
         writer.flush().await;
@@ -1499,14 +1672,14 @@ impl ChatEngine {
             }
         };
 
+        let page_has_more = page.has_more;
         let formatter = self.timestamps.current();
-        let mut hydrated_entries: Vec<ChatTimelineEntry> = page
+        let mut hydrated_entries: Vec<PersistedTimelineEntry> = page
             .entries
             .into_iter()
-            .map(|persisted| {
-                let mut entry = persisted.entry;
-                formatter.label_entry(&mut entry);
-                if let ChatTimelineEntry::Chat(chat) = &mut entry {
+            .map(|mut persisted| {
+                formatter.label_entry(&mut persisted.entry);
+                if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
                     chat.mentions_current_user = recipient.as_ref().is_some_and(|recipient| {
                         notifications::message_mentions_recipient(
                             chat,
@@ -1515,7 +1688,7 @@ impl ChatEngine {
                         )
                     });
                 }
-                entry
+                persisted
             })
             .collect();
 
@@ -1539,8 +1712,8 @@ impl ChatEngine {
                     .get(&provider)
                     .and_then(|rooms| rooms.mention_recipient.clone());
                 let current_settings = state.notification_settings.clone();
-                for entry in &mut hydrated_entries {
-                    if let ChatTimelineEntry::Chat(chat) = entry {
+                for persisted in &mut hydrated_entries {
+                    if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
                         chat.mentions_current_user =
                             current_recipient.as_ref().is_some_and(|recipient| {
                                 notifications::message_mentions_recipient(
@@ -1559,8 +1732,8 @@ impl ChatEngine {
             } else {
                 {
                     let directory = state.users.entry(provider).or_default();
-                    for entry in &mut hydrated_entries {
-                        directory.enrich(entry);
+                    for persisted in &mut hydrated_entries {
+                        directory.enrich(&mut persisted.entry);
                     }
                 }
                 let EngineState {
@@ -1574,6 +1747,7 @@ impl ChatEngine {
                     broadcaster_id,
                     &info.broadcaster_login,
                     hydrated_entries,
+                    page_has_more,
                     cursor,
                 );
                 let directory = users.entry(provider).or_default();
@@ -1592,6 +1766,157 @@ impl ChatEngine {
         if users_changed.any || users_changed.synced {
             self.mark_users_changed(users_changed);
         }
+    }
+
+    pub async fn load_older_channel_history(
+        self: &Arc<Self>,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        channel_login: &str,
+        before_cursor: HistoryCursor,
+        limit: Option<usize>,
+    ) -> Result<ChatHistoryPage, String> {
+        let broadcaster_id = broadcaster_id.trim();
+        let channel_login = crate::normalize_channel_login(channel_login);
+        if broadcaster_id.is_empty() && channel_login.is_empty() {
+            return Err("This channel reference is incomplete.".into());
+        }
+
+        let (recipient, notification_settings) = {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return Err("chat engine is not running".into());
+            }
+            if !state.should_persist(provider) || !self.history_writer_available() {
+                return Ok(ChatHistoryPage {
+                    entries: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    timestamp_format: self.timestamps.current().format.clone(),
+                });
+            }
+            let recipient = state
+                .providers
+                .get(&provider)
+                .and_then(|rooms| rooms.mention_recipient.clone());
+            let notification_settings = state.notification_settings.clone();
+            (recipient, notification_settings)
+        };
+
+        let Some(writer) = self.history_writer.as_ref().filter(|w| w.is_available()) else {
+            return Ok(ChatHistoryPage {
+                entries: Vec::new(),
+                next_cursor: None,
+                has_more: false,
+                timestamp_format: self.timestamps.current().format.clone(),
+            });
+        };
+
+        let limit = limit
+            .unwrap_or(DEFAULT_HISTORY_PAGE_LIMIT)
+            .clamp(1, MAX_HISTORY_PAGE_LIMIT);
+
+        writer.flush().await;
+
+        let db = writer.db().clone();
+        let provider_name = provider.as_str().to_owned();
+        let lookup_id = broadcaster_id.to_owned();
+        let lookup_login = channel_login;
+        let page = tokio::task::spawn_blocking(move || {
+            let before = match &before_cursor {
+                HistoryCursor::EntryId { entry_id } => RoomHistoryBefore::EntryId(*entry_id),
+                HistoryCursor::Message {
+                    kind,
+                    message_id,
+                    ts,
+                } => RoomHistoryBefore::Message {
+                    kind: (*kind).into(),
+                    message_id,
+                    ts: ts.as_deref(),
+                },
+            };
+            db.read_room_history_before(
+                &provider_name,
+                ChannelLookup::new(&lookup_id, &lookup_login),
+                before,
+                limit,
+            )
+        })
+        .await
+        .map_err(|error| format!("history pagination task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+
+        let formatter = self.timestamps.current();
+        let mut entries: Vec<ChatTimelineEntry> = page
+            .entries
+            .into_iter()
+            .map(|persisted| {
+                let mut entry = persisted.entry;
+                formatter.label_entry(&mut entry);
+                if let ChatTimelineEntry::Chat(chat) = &mut entry {
+                    chat.mentions_current_user = recipient.as_ref().is_some_and(|recipient| {
+                        notifications::message_mentions_recipient(
+                            chat,
+                            recipient,
+                            &notification_settings,
+                        )
+                    });
+                }
+                entry
+            })
+            .collect();
+
+        {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return Err("chat engine is not running".into());
+            }
+            if !state.should_persist(provider) {
+                return Ok(ChatHistoryPage {
+                    entries: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    timestamp_format: formatter.format.clone(),
+                });
+            }
+            let mention_settings_changed = state.notification_settings.mention_match_case
+                != notification_settings.mention_match_case
+                || state.notification_settings.mention_match_whole_username
+                    != notification_settings.mention_match_whole_username
+                || state.notification_settings.mention_match_bare_username
+                    != notification_settings.mention_match_bare_username;
+            if mention_settings_changed {
+                let current_recipient = state
+                    .providers
+                    .get(&provider)
+                    .and_then(|rooms| rooms.mention_recipient.clone());
+                let current_settings = state.notification_settings.clone();
+                for entry in &mut entries {
+                    if let ChatTimelineEntry::Chat(chat) = entry {
+                        chat.mentions_current_user =
+                            current_recipient.as_ref().is_some_and(|recipient| {
+                                notifications::message_mentions_recipient(
+                                    chat,
+                                    recipient,
+                                    &current_settings,
+                                )
+                            });
+                    }
+                }
+            }
+            if let Some(directory) = state.users.get(&provider) {
+                for entry in &mut entries {
+                    directory.enrich(entry);
+                }
+            }
+        }
+
+        Ok(ChatHistoryPage {
+            entries,
+            next_cursor: page.oldest_cursor,
+            has_more: page.has_more,
+            timestamp_format: formatter.format.clone(),
+        })
     }
 
     pub fn feed_context(&self, owner: &str) -> ChatFeedContext {
@@ -1805,7 +2130,7 @@ impl ChatEngine {
     pub fn prepare_frame(&self, mut frame: FeedFrame) -> FeedFrame {
         let messages = match &mut frame.event {
             FeedEvent::Message { message } => std::slice::from_mut(message),
-            FeedEvent::Snapshot { messages } | FeedEvent::Reset { messages } => {
+            FeedEvent::Snapshot { messages, .. } | FeedEvent::Reset { messages, .. } => {
                 messages.as_mut_slice()
             }
             _ => return frame,
@@ -2234,11 +2559,15 @@ impl EngineState {
             return (false, users::ObserveChange::default());
         }
         let room = RoomRoute::new(provider, message.login());
-        let persist = self.should_persist(provider);
+        let persist = self.should_persist(provider)
+            && history_writer.is_some_and(ChatHistoryWriter::is_available);
         message.set_index(self.cursor + 1);
         let directory = self.users.entry(provider).or_default();
         directory.enrich(&mut message);
-        let Some(message) = self.repository.insert(provider, message) else {
+        let Some(message) = self
+            .repository
+            .insert_with_persistence(provider, message, persist)
+        else {
             return (false, users::ObserveChange::default());
         };
         if persist {
@@ -2494,11 +2823,22 @@ impl FeedSubscription {
         if sub.in_flight.len() < DELIVERY_WINDOW {
             if sub.lagged {
                 let event = match &sub.scope {
-                    FeedScope::Channel(login) => FeedEvent::Reset {
-                        messages: s.repository.history(sub.provider, login),
-                    },
+                    FeedScope::Channel(login) => {
+                        let snapshot = s.repository.room_snapshot(sub.provider, login);
+                        let pagination = (s.should_persist(sub.provider)
+                            && engine.history_writer_available())
+                        .then_some(FeedPagination {
+                            oldest_cursor: snapshot.oldest_cursor,
+                            has_more: snapshot.has_more,
+                        });
+                        FeedEvent::Reset {
+                            messages: snapshot.messages,
+                            pagination,
+                        }
+                    }
                     FeedScope::User { scope, target } => FeedEvent::Reset {
                         messages: s.repository.user_history(sub.provider, scope, target),
+                        pagination: None,
                     },
                     FeedScope::All => FeedEvent::Gap {
                         after: sub.in_flight.back().copied().unwrap_or(sub.acknowledged),

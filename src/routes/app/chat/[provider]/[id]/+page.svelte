@@ -6,6 +6,7 @@
 		type ChatRoomInfo,
 		type ChatRoomRef,
 		type Emote as EmoteType,
+		type HistoryCursor,
 		type MentionSuggestion
 	} from '#lib/bindings.ts';
 	import ChatComposer from '#lib/components/chat/chat-composer.svelte';
@@ -27,7 +28,7 @@
 		parseMentionQuery,
 		type MentionQueryMatch
 	} from '#lib/chat/mention-macro.ts';
-	import { openRoomFeed } from '#lib/chat/feed.ts';
+	import { loadOlderChannelHistory, openRoomFeed } from '#lib/chat/feed.ts';
 	import { ChatNoticeDockController } from '#lib/chat/notices.svelte.ts';
 	import {
 		ComposerDiagnostics,
@@ -116,6 +117,15 @@
 	);
 	let timelineLiveEdge = $state(false);
 	let reportedVisibilityKey: string | null = null;
+
+	const loadOlderHistory = (beforeCursor: HistoryCursor, limit: number) =>
+		loadOlderChannelHistory({
+			provider,
+			broadcaster_id: channelInfo.broadcaster_id ?? '',
+			channel_login: channelInfo.broadcaster_login || channel_name,
+			before_cursor: beforeCursor,
+			limit
+		});
 
 	const reportLiveVisibility = (room: ChatRoomRef | null) => {
 		const key = room ? `${room.provider}:${room.login}` : null;
@@ -828,6 +838,7 @@
 					translationLayout={normalizedAppSettings.translation.layout}
 					translateDeletedMessages={normalizedAppSettings.translation.translate_deleted_messages}
 					onactivate={(target) => void openUserCard(provider, target)}
+					onLoadOlder={loadOlderHistory}
 					onLiveEdgeChange={(atLiveEdge) => {
 						timelineLiveEdge = atLiveEdge;
 					}}

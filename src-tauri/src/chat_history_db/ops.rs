@@ -19,8 +19,8 @@ use crate::types::{BadgeRef, ChannelMessage};
 use super::schema::{self, CompactFragment, ENTRY_KIND_CHAT, ENTRY_KIND_SYSTEM};
 use super::{
     append_suffix, ChannelHistoryStats, ChannelLookup, ChatHistoryDb, ChatHistoryError,
-    ChatHistoryStats, ClearHistoryOutcome, HistoryPage, HistoryWriteOp, PersistedTimelineEntry,
-    WriteBatchReport,
+    ChatHistoryStats, ClearHistoryOutcome, HistoryEntryKind, HistoryPage, HistoryWriteOp,
+    PersistedTimelineEntry, RoomHistoryBefore, WriteBatchReport,
 };
 
 #[derive(Default)]
@@ -223,6 +223,134 @@ impl ChatHistoryDb {
             rows.truncate(limit);
         }
         hydrate_page(&reader, rows, has_more)
+    }
+
+    pub fn read_room_history_before(
+        &self,
+        provider: &str,
+        channel: ChannelLookup<'_>,
+        before: RoomHistoryBefore<'_>,
+        limit: usize,
+    ) -> Result<HistoryPage, ChatHistoryError> {
+        match before {
+            RoomHistoryBefore::EntryId(entry_id) => {
+                self.read_room_history(provider, channel, Some(entry_id), limit)
+            }
+            RoomHistoryBefore::Message {
+                kind,
+                message_id,
+                ts,
+            } => {
+                let reader = self.inner.readers.acquire()?;
+                if limit == 0 {
+                    return Ok(HistoryPage::default());
+                }
+                let provider = normalize_provider(provider)?;
+                let Some(channel_fk) = resolve_channel_fk(&reader, &provider, channel)? else {
+                    return Ok(HistoryPage::default());
+                };
+                let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+                let mut rows = Vec::with_capacity(limit.saturating_add(1));
+
+                if let Some(entry_id) =
+                    resolve_room_entry_id(&reader, channel_fk, kind, message_id)?
+                {
+                    let mut stmt = reader.prepare_cached(
+                        "SELECT \
+                            t.entry_id, t.kind, t.message_id, t.ts, \
+                            c.broadcaster_id, c.login, c.display_name, \
+                            u.user_id, u.login, u.display_name, u.color, \
+                            t.message_type, t.text, t.fragments_json, t.deleted, \
+                            t.system_icon, t.system_segments_json \
+                         FROM timeline_entries t \
+                         JOIN channels c ON c.id = t.channel_fk \
+                         LEFT JOIN users u ON u.id = t.author_fk \
+                         WHERE t.channel_fk = ?1 AND t.entry_id < ?2 \
+                         ORDER BY t.entry_id DESC \
+                         LIMIT ?3",
+                    )?;
+                    let mapped = stmt.query_map(
+                        params![channel_fk, entry_id, fetch_limit],
+                        map_raw_entry_row,
+                    )?;
+                    for row in mapped {
+                        rows.push(row?);
+                    }
+                } else if let Some(ts_ms) = ts.and_then(|raw| schema::parse_ts_ms(raw).ok()) {
+                    let mut stmt = reader.prepare_cached(
+                        "SELECT \
+                            t.entry_id, t.kind, t.message_id, t.ts, \
+                            c.broadcaster_id, c.login, c.display_name, \
+                            u.user_id, u.login, u.display_name, u.color, \
+                            t.message_type, t.text, t.fragments_json, t.deleted, \
+                            t.system_icon, t.system_segments_json \
+                         FROM timeline_entries t \
+                         JOIN channels c ON c.id = t.channel_fk \
+                         LEFT JOIN users u ON u.id = t.author_fk \
+                         WHERE t.channel_fk = ?1 AND t.ts_ms <= ?2 \
+                         ORDER BY t.entry_id DESC \
+                         LIMIT ?3",
+                    )?;
+                    let mapped =
+                        stmt.query_map(params![channel_fk, ts_ms, fetch_limit], map_raw_entry_row)?;
+                    for row in mapped {
+                        rows.push(row?);
+                    }
+                } else {
+                    return Ok(HistoryPage::default());
+                }
+
+                let has_more = rows.len() > limit;
+                if has_more {
+                    rows.truncate(limit);
+                }
+                hydrate_page(&reader, rows, has_more)
+            }
+        }
+    }
+
+    pub fn probe_room_history_before(
+        &self,
+        provider: &str,
+        channel: ChannelLookup<'_>,
+        before: RoomHistoryBefore<'_>,
+    ) -> Result<(Option<i64>, bool), ChatHistoryError> {
+        let reader = self.inner.readers.acquire()?;
+        let provider = normalize_provider(provider)?;
+        let Some(channel_fk) = resolve_channel_fk(&reader, &provider, channel)? else {
+            return Ok((None, false));
+        };
+
+        match before {
+            RoomHistoryBefore::EntryId(entry_id) => {
+                let has_more = has_room_entry_before_id(&reader, channel_fk, entry_id)?;
+                Ok((Some(entry_id), has_more))
+            }
+            RoomHistoryBefore::Message {
+                kind,
+                message_id,
+                ts,
+            } => {
+                if let Some(entry_id) =
+                    resolve_room_entry_id(&reader, channel_fk, kind, message_id)?
+                {
+                    let has_more = has_room_entry_before_id(&reader, channel_fk, entry_id)?;
+                    return Ok((Some(entry_id), has_more));
+                }
+                if let Some(ts_ms) = ts.and_then(|raw| schema::parse_ts_ms(raw).ok()) {
+                    let mut stmt = reader.prepare_cached(
+                        "SELECT EXISTS(\
+                            SELECT 1 FROM timeline_entries \
+                            WHERE channel_fk = ?1 AND ts_ms <= ?2\
+                         )",
+                    )?;
+                    let exists: i64 =
+                        stmt.query_row(params![channel_fk, ts_ms], |row| row.get(0))?;
+                    return Ok((None, exists != 0));
+                }
+                Ok((None, false))
+            }
+        }
     }
 
     pub fn read_user_history(
@@ -989,6 +1117,44 @@ fn encode_fragments_json(
         }
     }
     Ok(Some(serde_json::to_string(&compact)?))
+}
+
+fn resolve_room_entry_id(
+    conn: &Connection,
+    channel_fk: i64,
+    kind: HistoryEntryKind,
+    message_id: &str,
+) -> Result<Option<i64>, ChatHistoryError> {
+    let message_id = message_id.trim();
+    if message_id.is_empty() {
+        return Ok(None);
+    }
+    let kind_code = match kind {
+        HistoryEntryKind::Chat => ENTRY_KIND_CHAT,
+        HistoryEntryKind::System => ENTRY_KIND_SYSTEM,
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT entry_id FROM timeline_entries \
+         WHERE channel_fk = ?1 AND kind = ?2 AND message_id = ?3",
+    )?;
+    Ok(stmt
+        .query_row(params![channel_fk, kind_code, message_id], |row| row.get(0))
+        .optional()?)
+}
+
+fn has_room_entry_before_id(
+    conn: &Connection,
+    channel_fk: i64,
+    entry_id: i64,
+) -> Result<bool, ChatHistoryError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(\
+            SELECT 1 FROM timeline_entries \
+            WHERE channel_fk = ?1 AND entry_id < ?2\
+         )",
+    )?;
+    let exists: i64 = stmt.query_row(params![channel_fk, entry_id], |row| row.get(0))?;
+    Ok(exists != 0)
 }
 
 fn resolve_channel_fk(

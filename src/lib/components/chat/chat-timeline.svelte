@@ -7,14 +7,17 @@
 	import type {
 		ChannelMessage,
 		ChannelMessageTranslationUpdate,
+		ChatHistoryPage,
 		ChatSettings,
 		ChatTimelineEntry,
 		ChatTranslationLayout,
 		DeletedMessageDisplayMode,
 		EmoteSettings,
 		FeedFrame,
+		HistoryCursor,
 		ModerationEvent
 	} from '#lib/bindings.ts';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import type { ChatNoticeItem, ChatNoticePauseReason } from '#lib/chat/notices.svelte.ts';
 	import Badges from '#lib/components/chat/+badges.svelte';
 	import Translation from '#lib/components/chat/+translation.svelte';
@@ -42,6 +45,13 @@
 		isDeletedChatMessage
 	} from '#lib/chat/moderation.ts';
 	import { ChatScrollController } from '#lib/chat/scroll-controller.ts';
+	import {
+		DEFAULT_HISTORY_PAGE_SIZE,
+		preparePrependedEntries,
+		resolveBeforeCursor,
+		scrollbackTriggerThresholdPx,
+		shouldShowBeginningOfHistory
+	} from '#lib/chat/scrollback.ts';
 	import { reducedMotion } from '#lib/motion.svelte.ts';
 	import { TimelineTimestamps } from '#lib/chat/timestamps.svelte.ts';
 	import {
@@ -90,6 +100,9 @@
 		empty,
 		onContentChange,
 		onLiveEdgeChange,
+		onLoadOlder,
+		historyPageSize = DEFAULT_HISTORY_PAGE_SIZE,
+		historyTriggerPx,
 		notices = [],
 		onDismissNotice,
 		onPauseNotice,
@@ -115,6 +128,9 @@
 		empty?: Snippet;
 		onContentChange?: (count: number) => void;
 		onLiveEdgeChange?: (atLiveEdge: boolean) => void;
+		onLoadOlder?: (beforeCursor: HistoryCursor, limit: number) => Promise<ChatHistoryPage>;
+		historyPageSize?: number;
+		historyTriggerPx?: number;
 		notices?: readonly ChatNoticeItem[];
 		onDismissNotice?: (id: string) => void;
 		onPauseNotice?: (id: string, reason: ChatNoticePauseReason) => void;
@@ -124,6 +140,7 @@
 	let chatDIV = $state<HTMLDivElement>();
 	let messageListDIV = $state<HTMLDivElement>();
 	let historySpacerDIV = $state<HTMLDivElement>();
+	let paginationHeaderDIV = $state<HTMLDivElement>();
 	let historySpacerHeight = $state(0);
 	let autoScrollPinned = $state(true);
 	let unreadMessageCount = $state(0);
@@ -132,8 +149,38 @@
 	let initialHistoryLoaded = $state(false);
 	let atLiveEdge = $derived(initialHistoryLoaded && autoScrollPinned);
 	let msgs: ChatTimelineEntry[] = $state.raw([]);
+	let persistenceSupported = $state(false);
+	let oldestCursor: number | null = null;
+	let hasMore = $state(false);
+	let loadingOlder = $state(false);
+	let loadError = $state<string | null>(null);
+	let loadedAnyOlderPage = $state(false);
+	let initialFilledLimit = $state(false);
+	let nextPrependIndex = 0;
+	let paginationGeneration = 0;
+	let positionParityOffset = $state(0);
+	let hasLoadedOlderEntries = $derived(msgs.length > 0 && msgs[0].index < 0);
 	const revealedDeletedIndices = new SvelteSet<number>();
 	let visibleMsgs = $derived(filterVisibleEntries(msgs, chatSettings.deleted_message_display));
+	let showBeginningOfHistory = $derived(
+		shouldShowBeginningOfHistory({
+			hasLoader: onLoadOlder !== undefined,
+			persistenceSupported,
+			persistenceEnabled: chatSettings.history_persistence_enabled,
+			loadingOlder,
+			loadError,
+			hasMore,
+			visibleCount: visibleMsgs.length,
+			loadedAnyOlderPage,
+			initialFilledLimit
+		})
+	);
+	let showPaginationHeader = $derived(
+		onLoadOlder !== undefined &&
+			persistenceSupported &&
+			chatSettings.history_persistence_enabled &&
+			(loadingOlder || loadError !== null || showBeginningOfHistory)
+	);
 	let virtualStart = $state(0);
 	let virtualEnd = $state(0);
 	let virtualTopSpacerHeight = $state(0);
@@ -181,7 +228,8 @@
 			paused: !autoScrollPinned,
 			interacting: scrollController.interacting,
 			message_count: msgs.length,
-			defer_gc: resumeTrimActive
+			defer_gc: resumeTrimActive,
+			keep_paused_history: hasLoadedOlderEntries || loadingOlder
 		}),
 		append: (messages) => appendMessages(messages),
 		trim: (count, replacesAll) => trimMessageHistory(count, replacesAll)
@@ -193,7 +241,10 @@
 		getThresholdPx: () => chatSettings.autoscroll_threshold_px,
 		onPinnedChange: (pinned) => {
 			autoScrollPinned = pinned;
-			if (!pinned) cancelResumeTrim();
+			if (!pinned) {
+				cancelResumeTrim();
+				maybeLoadOlderHistory();
+			}
 			if (virtualize && pinned) syncVirtualRange(true);
 		},
 		onClearUnread: () => {
@@ -206,6 +257,9 @@
 		},
 		onResume: () => {
 			cancelResumeTrim();
+			paginationGeneration += 1;
+			loadingOlder = false;
+			loadError = null;
 			resumeTrimActive = true;
 			messageHistory.resume({ deferGc: true });
 			if (virtualize) syncVirtualRange(true);
@@ -354,6 +408,32 @@
 		untrack(() => onLiveEdgeChange?.(live));
 	});
 
+	let previousPersistenceEnabled: boolean | undefined;
+	$effect(() => {
+		const enabled = chatSettings.history_persistence_enabled;
+		untrack(() => {
+			const previous = previousPersistenceEnabled;
+			previousPersistenceEnabled = enabled;
+			if (previous === undefined || previous === enabled) return;
+			if (!enabled) {
+				paginationGeneration += 1;
+				const hadHeader = loadingOlder || loadError !== null || showBeginningOfHistory;
+				if (hadHeader && !autoScrollPinned && chatDIV) {
+					preserveAnchorAroundUpdate(() => {
+						loadingOlder = false;
+						loadError = null;
+					});
+				} else {
+					loadingOlder = false;
+					loadError = null;
+				}
+				messageHistory.update();
+			} else {
+				maybeLoadOlderHistory();
+			}
+		});
+	});
+
 	function cancelResumeTrim(): void {
 		resumeTrimGeneration += 1;
 		resumeTrimActive = false;
@@ -450,6 +530,10 @@
 		return null;
 	}
 
+	function paginationHeaderHeightPx(): number {
+		return paginationHeaderDIV?.getBoundingClientRect().height ?? 0;
+	}
+
 	function syncVirtualRange(
 		force = false,
 		scrollTopOverride?: number,
@@ -458,8 +542,10 @@
 		if (!virtualize) return;
 		const prevStart = virtualStart;
 		const effectivePinned = pinnedOverride ?? autoScrollPinned;
+		const rawScrollTop = scrollTopOverride ?? chatDIV?.scrollTop ?? 0;
+		const headerOffset = paginationHeaderHeightPx();
 		const result = virtualizer.computeRange({
-			scrollTop: scrollTopOverride ?? chatDIV?.scrollTop ?? 0,
+			scrollTop: Math.max(0, rawScrollTop - headerOffset),
 			viewportHeight: chatDIV?.clientHeight ?? 0,
 			pinned: effectivePinned,
 			selectionKeys: selectionPin,
@@ -663,6 +749,230 @@
 		syncVirtualRange(next === null);
 	}
 
+	function applyAnchorDriftCorrection(
+		anchor: { key: string; topOffset: number },
+		prevSpacerPx: number
+	): void {
+		if (!chatDIV || !messageListDIV) return;
+		const el = messageListDIV.querySelector<HTMLElement>(
+			`[data-chat-message-index="${anchor.key}"]`
+		);
+		if (!el) return;
+		const drift =
+			el.getBoundingClientRect().top - chatDIV.getBoundingClientRect().top - anchor.topOffset;
+		if (Math.abs(drift) < 0.01) return;
+
+		const nextSpacer =
+			drift > 0
+				? getPrependHistoryOriginSpacer(prevSpacerPx, drift, window.devicePixelRatio)
+				: getHistoryOriginSpacer(prevSpacerPx, [-drift], window.devicePixelRatio);
+		const spacerDelta = nextSpacer - prevSpacerPx;
+		if (Math.abs(spacerDelta) > 0.001) {
+			flushSync(() => {
+				if (virtualize) virtualOriginPhasePx = nextSpacer;
+				else historySpacerHeight = nextSpacer;
+			});
+		}
+		chatDIV.scrollTop = Math.max(0, chatDIV.scrollTop + drift + spacerDelta);
+	}
+
+	function preserveAnchorAroundUpdate(apply: () => void, prependedVisibleCount = 0): void {
+		if (destroyed || !chatDIV || autoScrollPinned) {
+			apply();
+			if (virtualize) syncVirtualizerItems(true);
+			return;
+		}
+
+		const anchor = captureFirstVisibleRowAnchor();
+		const prevSpacerPx = virtualize
+			? virtualOriginPhasePx
+			: (historySpacerDIV?.getBoundingClientRect().height ?? historySpacerHeight);
+		const prevScrollTop = chatDIV.scrollTop;
+
+		pendingVirtualPrependAnchor = null;
+		flushSync(() => {
+			apply();
+			if (virtualize) {
+				const visible = filterVisibleEntries(msgs, chatSettings.deleted_message_display);
+				virtualizer.syncItems(toVirtualItems(visible), findDividerAfterPosition(visible));
+				const addedVirtualPx =
+					prependedVisibleCount > 0 ? virtualizer.offsetOfPosition(prependedVisibleCount) : 0;
+				const estimatedScrollTop = Math.max(0, prevScrollTop + addedVirtualPx);
+				syncVirtualRange(true, estimatedScrollTop, false);
+				pendingVirtualPrependAnchor = null;
+			}
+		});
+
+		if (virtualize) {
+			observeAndMeasureMountedRows();
+			flushSync(() => applyVirtualSpacers());
+		}
+
+		if (anchor) {
+			applyAnchorDriftCorrection(anchor, prevSpacerPx);
+		} else if (prependedVisibleCount > 0 && virtualize) {
+			const addedVirtualPx = virtualizer.offsetOfPosition(prependedVisibleCount);
+			chatDIV.scrollTop = Math.max(0, prevScrollTop + addedVirtualPx);
+		}
+
+		if (virtualize) {
+			syncVirtualRange(false);
+		}
+		scrollController.syncAfterPrepend();
+	}
+
+	function resetPaginationState(
+		supported: boolean,
+		cursor: number | null,
+		more: boolean,
+		filledLimit: boolean
+	): void {
+		paginationGeneration += 1;
+		persistenceSupported = supported;
+		oldestCursor = cursor;
+		hasMore = more;
+		loadingOlder = false;
+		loadError = null;
+		loadedAnyOlderPage = false;
+		initialFilledLimit = filledLimit;
+		nextPrependIndex = 0;
+		positionParityOffset = 0;
+	}
+
+	function canTriggerOlderLoad(): boolean {
+		if (
+			destroyed ||
+			!onLoadOlder ||
+			!persistenceSupported ||
+			!chatSettings.history_persistence_enabled ||
+			!hasMore ||
+			loadingOlder ||
+			loadError !== null ||
+			autoScrollPinned ||
+			resumeTrimActive ||
+			!chatDIV
+		) {
+			return false;
+		}
+		const thresholdPx = scrollbackTriggerThresholdPx(chatDIV.clientHeight, historyTriggerPx);
+		return chatDIV.scrollTop <= thresholdPx;
+	}
+
+	function maybeLoadOlderHistory(): void {
+		if (!canTriggerOlderLoad()) return;
+		void loadOlderHistory();
+	}
+
+	function retryLoadOlder(): void {
+		if (
+			destroyed ||
+			!onLoadOlder ||
+			!persistenceSupported ||
+			!chatSettings.history_persistence_enabled ||
+			loadingOlder
+		) {
+			return;
+		}
+		void loadOlderHistory();
+	}
+
+	async function loadOlderHistory(): Promise<void> {
+		if (
+			destroyed ||
+			!onLoadOlder ||
+			!persistenceSupported ||
+			!chatSettings.history_persistence_enabled ||
+			loadingOlder
+		) {
+			return;
+		}
+
+		const beforeCursor = resolveBeforeCursor(oldestCursor, msgs[0]);
+		if (!beforeCursor) {
+			preserveAnchorAroundUpdate(() => {
+				hasMore = false;
+				loadError = null;
+			});
+			return;
+		}
+
+		const requestGeneration = paginationGeneration;
+		const previousCursor = oldestCursor;
+		const limit = Math.max(1, Math.trunc(historyPageSize || DEFAULT_HISTORY_PAGE_SIZE));
+
+		preserveAnchorAroundUpdate(() => {
+			loadingOlder = true;
+			loadError = null;
+		});
+		messageHistory.update();
+
+		let page: ChatHistoryPage;
+		try {
+			page = await onLoadOlder(beforeCursor, limit);
+		} catch (error) {
+			if (destroyed || requestGeneration !== paginationGeneration) return;
+			const message = error instanceof Error && error.message ? error.message : String(error);
+			preserveAnchorAroundUpdate(() => {
+				loadingOlder = false;
+				loadError = message || 'Could not load older messages.';
+			});
+			messageHistory.update();
+			return;
+		}
+
+		if (
+			destroyed ||
+			requestGeneration !== paginationGeneration ||
+			!chatSettings.history_persistence_enabled
+		) {
+			return;
+		}
+
+		timestamps.receive(page.timestamp_format, page.entries);
+		const prepared = preparePrependedEntries(page.entries, msgs, nextPrependIndex);
+		const prependedVisibleCount = filterVisibleEntries(
+			prepared.entries,
+			chatSettings.deleted_message_display
+		).length;
+		const nextCursor = page.next_cursor ?? null;
+		const cursorAdvanced =
+			prepared.entries.length > 0 || (nextCursor !== null && nextCursor !== previousCursor);
+		const nextHasMore = Boolean(page.has_more) && cursorAdvanced;
+
+		preserveAnchorAroundUpdate(() => {
+			loadingOlder = false;
+			loadError = null;
+			oldestCursor = nextCursor;
+			hasMore = nextHasMore;
+			if (prepared.entries.length > 0) {
+				nextPrependIndex = prepared.nextPrependIndex;
+				loadedAnyOlderPage = true;
+				if (prependedVisibleCount > 0) {
+					positionParityOffset = (positionParityOffset + prependedVisibleCount) & 1;
+				}
+				msgs = [...prepared.entries, ...msgs];
+			}
+		}, prependedVisibleCount);
+
+		messageHistory.update();
+		scheduleHistoryTranslations();
+		if (prepared.entries.length > 0) {
+			onContentChange?.(visibleMsgs.length);
+		}
+
+		// If a page contained only hidden deleted messages (or left the viewport near top),
+		// continue loading so the user does not stall on an invisible page.
+		if (
+			nextHasMore &&
+			!autoScrollPinned &&
+			chatDIV &&
+			(prependedVisibleCount === 0 ||
+				chatDIV.scrollTop <= scrollbackTriggerThresholdPx(chatDIV.clientHeight, historyTriggerPx))
+		) {
+			queueMicrotask(() => maybeLoadOlderHistory());
+		}
+	}
+
 	export function applyFrame(frame: FeedFrame): void {
 		switch (frame.event.type) {
 			case 'snapshot':
@@ -672,6 +982,13 @@
 				cancelResumeTrim();
 				timestamps.reset();
 				timestamps.receive(frame.timestamp_format, frame.event.messages);
+				const pagination = frame.event.pagination ?? null;
+				resetPaginationState(
+					pagination !== null,
+					pagination?.oldest_cursor ?? null,
+					pagination?.has_more ?? false,
+					frame.event.messages.length >= chatSettings.message_limit
+				);
 				if (!initialHistoryLoaded) {
 					historyBoundary = { cursor: frame.cursor, hasHistory: frame.event.messages.length > 0 };
 					initialHistoryLoaded = true;
@@ -708,6 +1025,7 @@
 
 	export function clear(): void {
 		cancelResumeTrim();
+		resetPaginationState(false, null, false, false);
 		timestamps.reset();
 		messageHistory.reset();
 		pendingTranslations.clear();
@@ -787,6 +1105,13 @@
 			);
 		}
 		msgs = msgs.slice(count);
+		if (removedVisibleCount > 0) {
+			positionParityOffset = (positionParityOffset + removedVisibleCount) & 1;
+		}
+		if (count > 0 && persistenceSupported && chatSettings.history_persistence_enabled) {
+			hasMore = true;
+			oldestCursor = null;
+		}
 		for (const entry of removedEntries) revealedDeletedIndices.delete(entry.index);
 		historyTranslations.retain(msgs);
 		if (virtualize) syncVirtualizerItems(true, adjustedScrollTop);
@@ -837,6 +1162,7 @@
 			pruneRevealedDeletedIndices(msgs);
 			historyTranslations.retain(msgs);
 			if (clearedAll) {
+				resetPaginationState(persistenceSupported, null, false, false);
 				historyBoundary = null;
 				historySpacerHeight = 0;
 				virtualOriginPhasePx = 0;
@@ -1003,6 +1329,7 @@
 	const handleChatScroll = () => {
 		scrollController.refreshScrollState();
 		if (virtualize) syncVirtualRange(false);
+		maybeLoadOlderHistory();
 		scheduleHistoryTranslations();
 	};
 
@@ -1086,6 +1413,47 @@
 			bind:this={historySpacerDIV}
 			style="height: {effectiveHistorySpacerHeight}px;"
 		></div>
+		{#if showPaginationHeader}
+			<div bind:this={paginationHeaderDIV} data-chat-history-status class="px-2 py-1.5 text-xs">
+				{#if loadingOlder}
+					<div
+						class="text-muted-foreground flex items-center justify-center gap-1.5"
+						role="status"
+						aria-live="polite"
+						data-chat-history-loading
+					>
+						<LoaderCircle class="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+						<span>Loading older messages…</span>
+					</div>
+				{:else if loadError !== null}
+					<div
+						class="text-muted-foreground flex items-center justify-center gap-2"
+						role="alert"
+						data-chat-history-error
+					>
+						<span>Couldn't load older messages.</span>
+						<button
+							type="button"
+							data-chat-history-retry
+							class="text-foreground focus-visible:outline-foreground cursor-pointer font-medium underline underline-offset-2 focus-visible:rounded-sm focus-visible:outline-1 focus-visible:outline-offset-2"
+							onclick={retryLoadOlder}
+						>
+							Retry
+						</button>
+					</div>
+				{:else if showBeginningOfHistory}
+					<div
+						class="text-muted-foreground flex items-center gap-3 py-0.5"
+						role="status"
+						data-chat-history-start
+					>
+						<span aria-hidden="true" class="bg-border/60 h-px flex-1"></span>
+						<span>Beginning of history</span>
+						<span aria-hidden="true" class="bg-border/60 h-px flex-1"></span>
+					</div>
+				{/if}
+			</div>
+		{/if}
 		{#if virtualize && virtualTopSpacerHeight > 0}
 			<div
 				aria-hidden="true"
@@ -1120,7 +1488,7 @@
 						color: msg.color
 					})}
 					{@const altEven = alternateByPosition
-						? (renderOffset + messagePosition) % 2 === 0
+						? (renderOffset + messagePosition + positionParityOffset) % 2 === 0
 						: msg.channel_sequence % 2 === 0}
 					{@const isDeleted = Boolean(msg.deleted)}
 					{@const deletedMode = chatSettings.deleted_message_display}

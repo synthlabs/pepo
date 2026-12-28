@@ -309,4 +309,35 @@ describe('message history scheduling', () => {
 		expect(scheduler.pendingMessages()).toEqual([]);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	it('suppresses paused GC while keep_paused_history is set even if pause_message_gc_while_paused is false', () => {
+		const messages = [-2, -1, 1, 2, 3];
+		const state = {
+			...DEFAULT_APP_SETTINGS.chat,
+			message_limit: 3,
+			paused: true,
+			interacting: false,
+			pause_message_gc_while_paused: false,
+			keep_paused_history: true
+		};
+		const append = vi.fn((batch: number[]) => messages.push(...batch));
+		const trim = vi.fn((count: number) => messages.splice(0, count));
+		const scheduler = new MessageHistoryScheduler<number>({
+			getState: () => ({ ...state, message_count: messages.length }),
+			append,
+			trim
+		});
+
+		scheduler.enqueue(4);
+		vi.advanceTimersByTime(1000);
+		expect(append).toHaveBeenCalledExactlyOnceWith([4]);
+		expect(trim).not.toHaveBeenCalled();
+		expect(messages).toEqual([-2, -1, 1, 2, 3, 4]);
+
+		// Resuming to live edge trims back to message_limit cleanly.
+		state.paused = false;
+		scheduler.resume();
+		expect(trim).toHaveBeenCalledExactlyOnceWith(3, false);
+		expect(messages).toEqual([2, 3, 4]);
+	});
 });
