@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CDPSession, Page } from '@playwright/test';
 import {
+	attachPageErrorCapture,
 	capturedBaseURL,
 	test,
 	waitForExpression,
@@ -208,8 +209,7 @@ test('chat route inline error notice scroll stability', async ({ browser }) => {
 	});
 	const page = await context.newPage();
 	const session = await context.newCDPSession(page);
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
+	const { assertNoErrors } = await attachPageErrorCapture(page);
 	const evaluate: EvaluateFn = <T = unknown>(expression: string) =>
 		page.evaluate(expression) as Promise<T>;
 
@@ -220,7 +220,7 @@ test('chat route inline error notice scroll stability', async ({ browser }) => {
 		});
 		await waitForExpression(page, 'window.fixtureReady ?? null', 20000);
 		await checkNoticeScroll(page, session, evaluate);
-		assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+		await assertNoErrors();
 	} finally {
 		await session.detach().catch(() => {});
 		await context.close();
@@ -235,8 +235,7 @@ for (const scale of [1, 1.1, 1.25, 1.5, 1.75, 2] as const) {
 		});
 		const page = await context.newPage();
 		const session = await context.newCDPSession(page);
-		const errors: string[] = [];
-		page.on('pageerror', (error) => errors.push(error.message));
+		const { assertNoErrors } = await attachPageErrorCapture(page);
 		const evaluate: EvaluateFn = <T = unknown>(expression: string) =>
 			page.evaluate(expression) as Promise<T>;
 
@@ -396,9 +395,72 @@ for (const scale of [1, 1.1, 1.25, 1.5, 1.75, 2] as const) {
 			assert.equal(replaced.count, 1);
 			assert.equal(replaced.last, replaced.expectedLast);
 			assert.equal(replaced.spacer, 0);
-			assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+			await assertNoErrors();
 		} finally {
 			await session.detach().catch(() => {});
+			await context.close();
+		}
+	});
+}
+
+for (const scale of [1, 1.25] as const) {
+	test(`virtualized live chat and multiline composer resize emit zero ResizeObserver loop errors (DPR ${scale})`, async ({
+		browser
+	}) => {
+		const context = await browser.newContext({
+			viewport: { width: 520, height: 600 },
+			deviceScaleFactor: scale
+		});
+		const page = await context.newPage();
+		const { assertNoErrors } = await attachPageErrorCapture(page);
+		const evaluate: EvaluateFn = <T = unknown>(expression: string) =>
+			page.evaluate(expression) as Promise<T>;
+
+		try {
+			await page.goto(`${capturedBaseURL()}/?harness=chat-scroll-route`, {
+				waitUntil: 'domcontentloaded'
+			});
+			await waitForExpression(page, 'window.fixtureReady ?? null', 20000);
+
+			// Live arrivals interleaved with top-row translations while pinned.
+			await evaluate(`(async () => {
+				await window.routeFixture.setChat({ message_limit: 500, message_gc_interval_ms: 5000 });
+				for (let round = 0; round < 10; round++) {
+					const meta = window.routeFixture.metadata();
+					if (meta.first) void window.routeFixture.translate(meta.first);
+					await window.routeFixture.emit(4);
+					await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+				}
+				await new Promise((r) => setTimeout(r, 200));
+			})()`);
+
+			// Fractional root font-size live streaming while pinned.
+			await evaluate(`(async () => {
+				document.documentElement.style.fontSize = '15px';
+				for (let round = 0; round < 15; round++) {
+					await window.routeFixture.emit(4);
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+				await new Promise((r) => setTimeout(r, 150));
+				document.documentElement.style.fontSize = '';
+			})()`);
+
+			// Multiline composer draft resized across wrapping/layout breakpoints alongside 500 virtualized rows.
+			const input = page.locator('[data-chat-input]');
+			await input.fill('a b c d e f g h i j k l m n o p q r s t u v w x y z '.repeat(4));
+			for (const width of [520, 420, 340, 290, 460, 620, 380, 520]) {
+				await page.setViewportSize({ width, height: 600 });
+				await delay(25);
+			}
+			await delay(100);
+
+			const settled = await evaluate<RouteMetadata>('window.routeFixture.metadata()');
+			assert(
+				!settled.paused && Math.abs(settled.distance) < 1,
+				`Pinned bottom lost after live translations and composer resize: ${JSON.stringify(settled)}`
+			);
+			await assertNoErrors();
+		} finally {
 			await context.close();
 		}
 	});

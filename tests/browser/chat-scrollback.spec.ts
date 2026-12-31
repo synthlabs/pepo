@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { capturedBaseURL, test, waitForExpression } from '../support/browser/fixtures';
+import {
+	attachPageErrorCapture,
+	capturedBaseURL,
+	test,
+	waitForExpression
+} from '../support/browser/fixtures';
 
 interface ScrollbackMeta {
 	virtualize: boolean;
@@ -38,8 +43,7 @@ for (const mode of [
 			deviceScaleFactor: mode.scale
 		});
 		const page = await context.newPage();
-		const errors: string[] = [];
-		page.on('pageerror', (error) => errors.push(error.message));
+		const { assertNoErrors } = await attachPageErrorCapture(page);
 		const evaluate = <T = unknown>(expression: string): Promise<T> =>
 			page.evaluate(expression) as Promise<T>;
 
@@ -175,7 +179,7 @@ for (const mode of [
 			assert.equal(repaginated.loads, loadsBeforeReScroll + 1);
 			assert.equal(repaginated.lastLoad?.cursor.type, 'message');
 
-			assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+			await assertNoErrors();
 		} finally {
 			await context.close();
 		}

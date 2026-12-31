@@ -1659,6 +1659,14 @@ test('chat composer supports explicit Send button, multiline auto-grow with hidd
 	assert.ok(grownHeight <= 114, `textarea height should cap near 112px (got ${grownHeight})`);
 	assert.equal(await run(`getComputedStyle(${INPUT}).scrollbarWidth`), 'none');
 
+	// Resizing across composer wrapping and layout breakpoints emits zero ResizeObserver loop errors.
+	for (const width of [800, 600, 450, 340, 280, 420, 700, 900]) {
+		await app.viewport(width, 600);
+		await delay(25);
+	}
+	await wait(`${INPUT}.getBoundingClientRect().height > ${restingHeight}`);
+	await app.assertNoErrors();
+
 	// Enter submits inside the textarea without inserting a newline, then restores single-line height
 	await pressKey('Enter');
 	await wait('chatNative.calls.length === 2');

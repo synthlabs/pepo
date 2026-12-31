@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-import { capturedBaseURL, test, waitForExpression } from '../support/browser/fixtures';
+import {
+	attachPageErrorCapture,
+	capturedBaseURL,
+	test,
+	waitForExpression
+} from '../support/browser/fixtures';
 
 interface ScrollMetadata {
 	count: number;
@@ -21,8 +26,7 @@ for (const scale of [1, 1.1, 1.25, 1.5, 1.75, 2] as const) {
 		});
 		const page = await context.newPage();
 		const session = await context.newCDPSession(page);
-		const errors: string[] = [];
-		page.on('pageerror', (error) => errors.push(error.message));
+		const { assertNoErrors } = await attachPageErrorCapture(page);
 		const evaluate = <T = unknown>(expression: string): Promise<T> =>
 			page.evaluate(expression) as Promise<T>;
 
@@ -155,7 +159,7 @@ for (const scale of [1, 1.1, 1.25, 1.5, 1.75, 2] as const) {
 			}
 
 			await evaluate('window.fixture.dispose()');
-			assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+			await assertNoErrors();
 		} finally {
 			await session.detach().catch(() => {});
 			await context.close();

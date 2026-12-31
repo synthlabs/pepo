@@ -7,6 +7,8 @@ import ChatPillDockFixture, {
 
 let mounted: ReturnType<typeof mount> | undefined;
 let originalResizeObserver: typeof ResizeObserver | undefined;
+let originalRequestAnimationFrame: typeof requestAnimationFrame | undefined;
+let originalCancelAnimationFrame: typeof cancelAnimationFrame | undefined;
 let originalAnimate: typeof Element.prototype.animate | undefined;
 
 afterEach(() => {
@@ -18,6 +20,14 @@ afterEach(() => {
 		globalThis.ResizeObserver = originalResizeObserver;
 		originalResizeObserver = undefined;
 	}
+	if (originalRequestAnimationFrame !== undefined) {
+		globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+		originalRequestAnimationFrame = undefined;
+	}
+	if (originalCancelAnimationFrame !== undefined) {
+		globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
+		originalCancelAnimationFrame = undefined;
+	}
 	if (originalAnimate !== undefined) {
 		Element.prototype.animate = originalAnimate;
 		originalAnimate = undefined;
@@ -28,7 +38,20 @@ afterEach(() => {
 
 function installMockResizeObserver() {
 	originalResizeObserver = globalThis.ResizeObserver;
+	originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+	originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
 	const callbacks = new Map<Element, ResizeObserverCallback>();
+	const frames = new Map<number, FrameRequestCallback>();
+	let nextFrame = 0;
+
+	globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+		const id = ++nextFrame;
+		frames.set(id, callback);
+		return id;
+	};
+	globalThis.cancelAnimationFrame = (id: number) => {
+		frames.delete(id);
+	};
 
 	class MockResizeObserver implements ResizeObserver {
 		private readonly callback: ResizeObserverCallback;
@@ -53,6 +76,9 @@ function installMockResizeObserver() {
 		trigger(target: Element) {
 			const cb = callbacks.get(target);
 			cb?.([], {} as ResizeObserver);
+			const pending = [...frames];
+			frames.clear();
+			for (const [, callback] of pending) callback(performance.now());
 		}
 	};
 }

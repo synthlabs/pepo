@@ -7,12 +7,24 @@ let composerWidth: number;
 let statusFullWidth: number;
 let statusCompactWidth: number;
 let observers: { resize: () => void; disconnect: ReturnType<typeof vi.fn> }[];
+let frames: Map<number, FrameRequestCallback>;
+let nextFrame: number;
 
 beforeEach(() => {
 	composerWidth = 1052;
 	statusFullWidth = 230;
 	statusCompactWidth = 120;
 	observers = [];
+	frames = new Map();
+	nextFrame = 0;
+	vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+		const id = ++nextFrame;
+		frames.set(id, callback);
+		return id;
+	});
+	vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+		frames.delete(id);
+	});
 	vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
 		let width: number;
 		if (this.hasAttribute('data-chat-composer')) {
@@ -75,9 +87,16 @@ async function render(props: Record<string, unknown> = {}) {
 	await flushUi();
 }
 
+function flushAnimationFrames() {
+	const pending = [...frames];
+	frames.clear();
+	for (const [, callback] of pending) callback(performance.now());
+}
+
 async function resize(width: number) {
 	composerWidth = width;
 	for (const observer of observers) observer.resize();
+	flushAnimationFrames();
 	await flushUi();
 }
 

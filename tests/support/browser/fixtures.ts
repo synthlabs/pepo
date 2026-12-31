@@ -73,11 +73,40 @@ export async function waitForSettledAnimations(
 	);
 }
 
+export async function attachPageErrorCapture(page: Page): Promise<{
+	errors: string[];
+	assertNoErrors: () => Promise<void>;
+}> {
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	await page.exposeFunction('__pepoRecordWindowError', (message: string) => {
+		errors.push(message);
+	});
+	await page.addInitScript(() => {
+		window.addEventListener('error', (event) => {
+			// Playwright pageerror already records thrown Error objects; capture error-less
+			// window error events (such as ResizeObserver loop notifications) to match inbound capture.
+			if (!event.message || event.error) return;
+			const record = (window as unknown as { __pepoRecordWindowError?: (msg: string) => void })
+				.__pepoRecordWindowError;
+			record?.(event.message);
+		});
+	});
+	return {
+		errors,
+		assertNoErrors: async () => {
+			if (!page.isClosed()) {
+				await page.evaluate(() => undefined).catch(() => {});
+			}
+			assert.deepEqual(errors, [], 'No uncaught frontend exceptions or window error events');
+		}
+	};
+}
+
 export async function createBrowserApp(page: Page, testInfo: TestInfo, session: CDPSession) {
 	const artifacts = testInfo.outputPath('measurements');
 	await mkdir(artifacts, { recursive: true });
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
+	const errorCapture = await attachPageErrorCapture(page);
 
 	const evaluate = <T = unknown>(expression: string): Promise<T> =>
 		page.evaluate(expression) as Promise<T>;
@@ -99,7 +128,8 @@ export async function createBrowserApp(page: Page, testInfo: TestInfo, session: 
 		waitForAnimations,
 		viewport,
 		save,
-		errors,
+		errors: errorCapture.errors,
+		assertNoErrors: errorCapture.assertNoErrors,
 		artifacts
 	};
 }
@@ -123,7 +153,7 @@ export const test = base.extend<{ app: BrowserApp }>({
 		const app = await createBrowserApp(page, testInfo, session);
 		try {
 			await use(app);
-			assert.deepEqual(app.errors, [], 'No uncaught frontend exceptions');
+			await app.assertNoErrors();
 		} finally {
 			if (testInfo.status !== testInfo.expectedStatus && !page.isClosed()) {
 				try {

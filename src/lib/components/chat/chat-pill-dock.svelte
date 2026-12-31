@@ -91,11 +91,19 @@
 		}
 		dockWidth = element.clientWidth;
 		if (typeof ResizeObserver === 'undefined') return;
+		let frame: number | undefined;
 		const observer = new ResizeObserver(() => {
-			dockWidth = element.clientWidth;
+			if (frame !== undefined) return;
+			frame = requestAnimationFrame(() => {
+				frame = undefined;
+				dockWidth = element.clientWidth;
+			});
 		});
 		observer.observe(element);
-		return () => observer.disconnect();
+		return () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
+			observer.disconnect();
+		};
 	});
 
 	// Keep cached widths bounded to active items.
@@ -205,9 +213,17 @@
 		const measure = () => recordItemWidth(current.id, current.state, node);
 
 		measure();
+		let frame: number | undefined;
+		const scheduleMeasure = () => {
+			if (frame !== undefined) return;
+			frame = requestAnimationFrame(() => {
+				frame = undefined;
+				measure();
+			});
+		};
 		let observer: ResizeObserver | undefined;
 		if (typeof ResizeObserver !== 'undefined') {
-			observer = new ResizeObserver(measure);
+			observer = new ResizeObserver(scheduleMeasure);
 			observer.observe(node);
 		}
 
@@ -221,6 +237,7 @@
 				measure();
 			},
 			destroy() {
+				if (frame !== undefined) cancelAnimationFrame(frame);
 				observer?.disconnect();
 				unregister();
 			}

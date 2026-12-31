@@ -239,6 +239,10 @@
 	let rowResizeObserver: ResizeObserver | undefined;
 	const observedRowEls = new SvelteSet<HTMLElement>();
 	let observedDividerEl: HTMLElement | undefined;
+	const pendingResizeTargets = new SvelteSet<HTMLElement>();
+	let pendingViewportWidthChanged = false;
+	let pendingViewportHeightChanged = false;
+	let rowResizeFrame: number | undefined;
 	let selectionPin: VirtualSelectionKeys | null = null;
 	let pendingVirtualPrependAnchor: { key: string; topOffset: number } | null = null;
 	let lastViewportWidth = 0;
@@ -271,12 +275,13 @@
 		afterRender: tick,
 		getThresholdPx: () => chatSettings.autoscroll_threshold_px,
 		onPinnedChange: (pinned) => {
+			const wasPinned = autoScrollPinned;
 			autoScrollPinned = pinned;
 			if (!pinned) {
 				cancelResumeTrim();
 				maybeLoadOlderHistory();
 			}
-			if (virtualize && pinned) syncVirtualRange(true);
+			if (virtualize && pinned && !wasPinned) syncVirtualRange(true);
 		},
 		onClearUnread: () => {
 			unreadMessageCount = 0;
@@ -422,6 +427,7 @@
 		clearTimeout(historyTranslationTimer);
 		historyTranslationObserver?.disconnect();
 		observedHistoryRows.clear();
+		cancelPendingRowResizes();
 		rowResizeObserver?.disconnect();
 		observedRowEls.clear();
 		observedDividerEl = undefined;
@@ -667,8 +673,8 @@
 		if (shouldRestore) scrollController.afterContentChange();
 	}
 
-	function measureMountedElements(elements: Iterable<HTMLElement>): void {
-		if (!virtualize || destroyed || !chatDIV) return;
+	function recordMountedElementHeights(elements: Iterable<HTMLElement>): boolean {
+		if (!virtualize || destroyed || !chatDIV) return false;
 		let changed = false;
 
 		for (const el of elements) {
@@ -686,7 +692,11 @@
 			if (virtualizer.recordHeight(key, height) !== 0) changed = true;
 		}
 
-		if (changed) applyVirtualSpacers();
+		return changed;
+	}
+
+	function measureMountedElements(elements: Iterable<HTMLElement>): void {
+		if (recordMountedElementHeights(elements)) applyVirtualSpacers();
 	}
 
 	function restoreVirtualPrependAnchor(): void {
@@ -746,28 +756,31 @@
 		restoreVirtualPrependAnchor();
 	}
 
-	function handleRowResizes(entries: ResizeObserverEntry[]): void {
-		if (!virtualize || destroyed) return;
-		const targets: HTMLElement[] = [];
-		let viewportWidthChanged = false;
-		let viewportHeightChanged = false;
-
-		for (const entry of entries) {
-			if (entry.target === chatDIV && chatDIV) {
-				const width = chatDIV.clientWidth;
-				const height = chatDIV.clientHeight;
-				if (width > 0 && lastViewportWidth > 0 && Math.abs(width - lastViewportWidth) >= 1) {
-					viewportWidthChanged = true;
-				}
-				if (height > 0 && Math.abs(height - lastViewportHeight) >= 1) {
-					viewportHeightChanged = true;
-				}
-				if (width > 0) lastViewportWidth = width;
-				if (height > 0) lastViewportHeight = height;
-				continue;
-			}
-			if (entry.target instanceof HTMLElement) targets.push(entry.target);
+	function cancelPendingRowResizes(): void {
+		if (rowResizeFrame !== undefined) {
+			cancelAnimationFrame(rowResizeFrame);
+			rowResizeFrame = undefined;
 		}
+		pendingResizeTargets.clear();
+		pendingViewportWidthChanged = false;
+		pendingViewportHeightChanged = false;
+	}
+
+	function flushRowResizes(): void {
+		rowResizeFrame = undefined;
+		if (!virtualize || destroyed) {
+			pendingResizeTargets.clear();
+			pendingViewportWidthChanged = false;
+			pendingViewportHeightChanged = false;
+			return;
+		}
+
+		const viewportWidthChanged = pendingViewportWidthChanged;
+		const viewportHeightChanged = pendingViewportHeightChanged;
+		const targets = [...pendingResizeTargets];
+		pendingResizeTargets.clear();
+		pendingViewportWidthChanged = false;
+		pendingViewportHeightChanged = false;
 
 		if (viewportWidthChanged) {
 			virtualizer.invalidateAllHeights();
@@ -776,9 +789,6 @@
 				if (observedDividerEl) measureMountedElements([observedDividerEl]);
 				syncVirtualRange(true);
 			});
-			if (autoScrollPinned && !scrollController.interacting && chatDIV) {
-				chatDIV.scrollTop = chatDIV.scrollHeight;
-			}
 			return;
 		}
 
@@ -787,10 +797,53 @@
 				if (targets.length > 0) measureMountedElements(targets);
 				if (viewportHeightChanged) syncVirtualRange(true);
 			});
-			if (autoScrollPinned && !scrollController.interacting && chatDIV) {
-				chatDIV.scrollTop = chatDIV.scrollHeight;
+		}
+	}
+
+	function scheduleRowResizeFlush(): void {
+		if (destroyed || rowResizeFrame !== undefined) return;
+		rowResizeFrame = requestAnimationFrame(flushRowResizes);
+	}
+
+	function handleRowResizes(entries: ResizeObserverEntry[]): void {
+		if (!virtualize || destroyed) return;
+		const targets: HTMLElement[] = [];
+		let needsFlush = false;
+
+		for (const entry of entries) {
+			if (entry.target === chatDIV && chatDIV) {
+				const width = chatDIV.clientWidth;
+				const height = chatDIV.clientHeight;
+				if (width > 0 && lastViewportWidth > 0 && Math.abs(width - lastViewportWidth) >= 1) {
+					pendingViewportWidthChanged = true;
+					needsFlush = true;
+				}
+				if (height > 0 && Math.abs(height - lastViewportHeight) >= 1) {
+					pendingViewportHeightChanged = true;
+					needsFlush = true;
+				}
+				if (width > 0) lastViewportWidth = width;
+				if (height > 0) lastViewportHeight = height;
+				continue;
+			}
+			if (entry.target instanceof HTMLElement) {
+				targets.push(entry.target);
 			}
 		}
+
+		// Record mounted row heights synchronously (in-memory only, no DOM/state writes) so
+		// scroll-restore frames see up-to-date offsets, and only queue rAF if spacers or range need DOM updates.
+		if (targets.length > 0 && recordMountedElementHeights(targets)) {
+			if (
+				Math.abs(virtualTopSpacerHeight - virtualizer.topSpacerPx) >= 0.01 ||
+				Math.abs(virtualBottomSpacerHeight - virtualizer.bottomSpacerPx) >= 0.01
+			) {
+				for (const target of targets) pendingResizeTargets.add(target);
+				needsFlush = true;
+			}
+		}
+
+		if (needsFlush) scheduleRowResizeFlush();
 	}
 
 	function readSelectionKeys(): VirtualSelectionKeys | null {
@@ -1116,6 +1169,7 @@
 
 	export function clear(): void {
 		cancelResumeTrim();
+		cancelPendingRowResizes();
 		resetPaginationState(false, null, false, false);
 		timestamps.reset();
 		messageHistory.reset();

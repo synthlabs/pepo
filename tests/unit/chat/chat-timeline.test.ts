@@ -1593,4 +1593,110 @@ describe('shared ChatTimeline component', () => {
 			persistenceActive: true
 		});
 	});
+
+	it('defers row ResizeObserver layout updates to requestAnimationFrame and cancels pending frames on unmount', () => {
+		const frames = new Map<number, FrameRequestCallback>();
+		let nextFrame = 0;
+		const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				private readonly record: { callback: ResizeObserverCallback; targets: Set<Element> };
+				constructor(callback: ResizeObserverCallback) {
+					this.record = { callback, targets: new Set() };
+					observers.push(this.record);
+				}
+				observe(target: Element) {
+					this.record.targets.add(target);
+				}
+				unobserve(target: Element) {
+					this.record.targets.delete(target);
+				}
+				disconnect() {
+					this.record.targets.clear();
+				}
+			}
+		);
+		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+			const id = ++nextFrame;
+			frames.set(id, callback);
+			return id;
+		});
+		const cancelFrameSpy = vi.fn((id: number) => {
+			frames.delete(id);
+		});
+		vi.stubGlobal('cancelAnimationFrame', cancelFrameSpy);
+
+		try {
+			const target = document.createElement('div');
+			document.body.appendChild(target);
+			const instance = mount(ChatTimeline, {
+				target,
+				props: {
+					provider: 'twitch',
+					users: createLocalUsersStore().store,
+					chatSettings: { ...DEFAULT_APP_SETTINGS.chat, batch_live_messages: false },
+					emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+					translationLayout: 'language_tag',
+					showBadges: false,
+					virtualize: true
+				}
+			});
+			mounted = instance;
+
+			const viewport = target.querySelector<HTMLElement>('[data-chat-timeline]')!;
+			let viewportHeight = 400;
+			let viewportWidth = 600;
+			Object.defineProperties(viewport, {
+				clientHeight: { configurable: true, get: () => viewportHeight },
+				clientWidth: { configurable: true, get: () => viewportWidth },
+				scrollHeight: { configurable: true, get: () => 500 * 28 }
+			});
+
+			const history = Array.from({ length: 200 }, (_, index) =>
+				chatEntry(index + 1, `m-${index + 1}`, `message ${index + 1}`, index)
+			);
+			flushSync(() =>
+				instance.applyFrame({
+					cursor: 200,
+					event: { type: 'snapshot', messages: history }
+				})
+			);
+
+			const rowObserver = observers.at(-1)!;
+			const mountedBefore = target.querySelectorAll('[data-chat-message-index]').length;
+
+			// Shrinking viewport height inside rowResizeObserver queues rAF instead of mutating DOM synchronously.
+			viewportHeight = 160;
+			rowObserver.callback(
+				[{ target: viewport } as unknown as ResizeObserverEntry],
+				{} as ResizeObserver
+			);
+			expect(target.querySelectorAll('[data-chat-message-index]').length).toBe(mountedBefore);
+			expect(frames.size).toBe(1);
+
+			// Flushing the scheduled animation frame updates the virtualized slice.
+			const pending = [...frames];
+			frames.clear();
+			for (const [, cb] of pending) cb(performance.now());
+			expect(target.querySelectorAll('[data-chat-message-index]').length).toBeLessThan(
+				mountedBefore
+			);
+
+			// Queue another resize and unmount before the frame runs to confirm cleanup cancels it.
+			viewportWidth = 420;
+			rowObserver.callback(
+				[{ target: viewport } as unknown as ResizeObserverEntry],
+				{} as ResizeObserver
+			);
+			expect(frames.size).toBe(1);
+			unmount(instance);
+			mounted = undefined;
+			expect(cancelFrameSpy).toHaveBeenCalled();
+			expect(frames.size).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import type { ViteDevServer } from 'vite';
+import { attachPageErrorCapture } from '../support/browser/fixtures';
 
 let server: ViteDevServer;
 let origin: string;
@@ -29,8 +30,7 @@ test.afterAll(async () => {
 test('Kit keeps one shallow entry across nested overlays and channel navigation', async ({
 	page
 }) => {
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
+	const { assertNoErrors } = await attachPageErrorCapture(page);
 	const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
 	const panel = page.getByTestId('panel');
 	const room = page.getByTestId('room');
@@ -115,5 +115,5 @@ test('Kit keeps one shallow entry across nested overlays and channel navigation'
 	await expect(room).toHaveText('maya');
 	await expect(marker).toHaveText('none');
 	await expect(panel).toHaveText('closed');
-	expect(errors).toEqual([]);
+	await assertNoErrors();
 });

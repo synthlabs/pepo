@@ -106,14 +106,26 @@
 			measuredLeadingWidth = measureWidth('leading');
 		};
 
+		let frame: number | undefined;
+		const scheduleMeasure = () => {
+			if (frame !== undefined) return;
+			frame = requestAnimationFrame(() => {
+				frame = undefined;
+				measure();
+			});
+		};
+
 		measure();
 		if (typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(measure);
+		const observer = new ResizeObserver(scheduleMeasure);
 		observer.observe(node);
 		for (const el of node.querySelectorAll<HTMLElement>('[data-composer-measure]')) {
 			observer.observe(el);
 		}
-		return () => observer.disconnect();
+		return () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
+			observer.disconnect();
+		};
 	});
 
 	$effect(() => {

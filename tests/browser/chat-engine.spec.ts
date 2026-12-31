@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect } from '@playwright/test';
-import { capturedBaseURL, test, waitForExpression } from '../support/browser/fixtures';
+import {
+	attachPageErrorCapture,
+	capturedBaseURL,
+	test,
+	waitForExpression
+} from '../support/browser/fixtures';
 
 interface RowSnapshot {
 	index: string | undefined;
@@ -1133,8 +1138,7 @@ for (const width of [1200, 375] as const) {
 					deviceScaleFactor: scale
 				});
 				const page = await context.newPage();
-				const errors: string[] = [];
-				page.on('pageerror', (error) => errors.push(error.message));
+				const { assertNoErrors } = await attachPageErrorCapture(page);
 				const evaluate = <T = unknown>(expression: string) =>
 					page.evaluate(expression) as Promise<T>;
 				const waitFor = (expression: string) => waitForExpression(page, expression, 15000);
@@ -1155,7 +1159,7 @@ for (const width of [1200, 375] as const) {
 						'chatNative.settings.obj.chat.message_limit = 1; chatNative.settings.sync(); chatNative.reset()'
 					);
 					await waitFor("document.querySelectorAll('[data-chat-message-index]').length === 1");
-					assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+					await assertNoErrors();
 				} finally {
 					await context.close();
 				}
@@ -1173,8 +1177,7 @@ for (const scale of [1, 1.25] as const) {
 			deviceScaleFactor: scale
 		});
 		const page = await context.newPage();
-		const errors: string[] = [];
-		page.on('pageerror', (error) => errors.push(error.message));
+		const { assertNoErrors } = await attachPageErrorCapture(page);
 		const evaluate = <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>;
 		const waitFor = <T = unknown>(expression: string) =>
 			waitForExpression<T>(page, expression, 15000);
@@ -1337,7 +1340,7 @@ for (const scale of [1, 1.25] as const) {
 				result.badgeMinWidths.every((width) => width === '20px'),
 				`Expected badge min-width reservation: ${JSON.stringify(result.badgeMinWidths)}`
 			);
-			assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+			await assertNoErrors();
 		} finally {
 			await context.close();
 		}
@@ -1349,8 +1352,7 @@ test('mention highlight renders full-bleed tint across dark/light themes and tog
 }) => {
 	const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
 	const page = await context.newPage();
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
+	const { assertNoErrors } = await attachPageErrorCapture(page);
 	const evaluate = <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>;
 	const waitFor = (expression: string) => waitForExpression(page, expression, 10000);
 
@@ -1431,7 +1433,7 @@ test('mention highlight renders full-bleed tint across dark/light themes and tog
 		);
 		await waitFor('!!document.querySelector(\'[data-chat-mention-highlight="true"]\')');
 
-		assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+		await assertNoErrors();
 	} finally {
 		await context.close();
 	}
@@ -1442,8 +1444,7 @@ test('live moderation updates virtualized timeline, preserves paused anchor acro
 }) => {
 	const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
 	const page = await context.newPage();
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
+	const { assertNoErrors } = await attachPageErrorCapture(page);
 	const evaluate = <T = unknown>(expression: string) => page.evaluate(expression) as Promise<T>;
 	const waitFor = (expression: string) => waitForExpression(page, expression, 10000);
 
@@ -1572,7 +1573,7 @@ test('live moderation updates virtualized timeline, preserves paused anchor acro
 			'Returning to a cleared channel must stay empty'
 		);
 
-		assert.deepEqual(errors, [], 'No uncaught frontend exceptions');
+		await assertNoErrors();
 	} finally {
 		await context.close();
 	}
