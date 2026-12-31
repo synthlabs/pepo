@@ -1,23 +1,19 @@
-[commit]: # '8b9017a733fca974a8a4249bfab6a74b22197b96'
+[commit]: # 'babcea5642bb4493d9ac166ce7041d4cdfee2314'
 
 Features:
 
+- (settings): add chat history storage stats and clear controls
+- (chat): add user-card scrollback for chat history
+- (chat): add room scrollback for chat history
+- (chat): connect chat pipeline to new sqlite backend
+- (chat): add sqlite chat history store and normalized schema
 - (chat): support rendering moderation actions
-- (account-menu): show permissions update notice and deep-link to app settings
-- (moderation): establish channel moderation capabilities and authorization
-- (dev): add procedural mock generator and synthetic dev traffic driver
-- (dev): add debug-only dev chat provider with role channels
 
 Fixes:
 
-- (tests): expect both pnpm and cargo steps in make patch test
-- (tests): verify collapse trajectory across settings-to-notifications handoff
-- (internal): remove unused import and regenerate starter bindings
-- (chat): avoid logout deadlock and eventsub closed-channel error
-- (build): restore missing subpath imports
-- (chat): preserve virtual scroll anchors and stabilize browser animation tests
+- (chat): resolve clippy warnings in history hydration and writer
+- (twitch): use map_or for retryable channel cache error check
 
 Misc:
 
-- (chat): redesign chat composer for future features
-- (updater): version bump 0.2.41
+- (updater): version bump 0.3.0
