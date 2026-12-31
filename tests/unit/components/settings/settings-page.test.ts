@@ -557,6 +557,17 @@ describe('settings page', () => {
 		expect(native.writes.at(-1)?.chat.retry_rejected_sends).toBe(false);
 	});
 
+	it('exposes trim trailing spaces under More options and saves opt-out', async () => {
+		const selector = '#setting-chat-trim_trailing_whitespace';
+		expect(document.querySelector(selector)).toBeNull();
+		await click('[aria-controls="settings-more-chat"]');
+		expect(element(selector).ariaChecked).toBe('true');
+
+		await click(selector);
+		expect(element(selector).ariaChecked).toBe('false');
+		expect(native.writes.at(-1)?.chat.trim_trailing_whitespace).toBe(false);
+	});
+
 	it('shows three translation preferences and asks consent before downloading or enabling', async () => {
 		const f = await translationPage();
 		expect(

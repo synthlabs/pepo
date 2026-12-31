@@ -62,7 +62,7 @@
 	let historyNavigator = $derived(sentMessageHistory.createNavigator(roomKey));
 	let chatInput = $state('');
 	const composerDiagnostics = new ComposerDiagnostics();
-	let hasInput = $derived(chatInput.length > 0);
+	let hasInput = $derived(chatInput.trim().length > 0);
 	const notices = new ChatNoticeDockController();
 	let sendPending = $state(false);
 	let channelInfo = $state({} as ChatRoomInfo);
@@ -179,10 +179,11 @@
 			return;
 		}
 
-		const message = chatInput;
+		const rawDraft = chatInput;
+		const message = chatSettings.trim_trailing_whitespace ? rawDraft.trimEnd() : rawDraft;
 		const channel = channel_name;
 		const broadcasterId = channelInfo.broadcaster_id;
-		const attempt = composerDiagnostics.begin(message, channel, broadcasterId, Logger);
+		const attempt = composerDiagnostics.begin(message, channel, broadcasterId, Logger, rawDraft);
 		sentMessageHistory.record(roomKey, message);
 		historyNavigator.reset();
 		sendPending = true;

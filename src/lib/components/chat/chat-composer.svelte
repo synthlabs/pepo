@@ -72,7 +72,7 @@
 	let measuredStatusCompactWidth = $state(0);
 	let measuredLeadingWidth = $state(0);
 
-	let hasInput = $derived(value.length > 0);
+	let hasInput = $derived(value.trim().length > 0);
 	let canSend = $derived(hasInput && !sendPending);
 	let showCounter = $derived(value.length >= counterThreshold);
 	let counterFallbackWidth = $derived(showCounter ? 56 : 0);

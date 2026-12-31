@@ -347,6 +347,17 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 	},
 	{
 		...chatMore,
+		id: 'chat.trim_trailing_whitespace',
+		path: 'chat.trim_trailing_whitespace',
+		label: 'Trim trailing spaces on send',
+		description:
+			'Remove trailing whitespace when sending a message, including the space added after emote or mention completion.',
+		info: 'Turn this off to send trailing spaces as typed. Leading spaces are preserved, and whitespace-only messages are still blocked.',
+		keywords: ['trailing space', 'whitespace', 'trim', 'emote completion'],
+		kind: 'toggle'
+	},
+	{
+		...chatMore,
 		id: 'chat.pause_message_gc_while_paused',
 		path: 'chat.pause_message_gc_while_paused',
 		label: 'Freeze history while scrolled up',

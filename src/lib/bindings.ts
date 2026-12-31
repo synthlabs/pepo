@@ -399,6 +399,7 @@ export type ChatSettings = {
 	deleted_message_display: DeletedMessageDisplayMode,
 	clear_chat_on_chat_cleared: boolean,
 	retry_rejected_sends: boolean,
+	trim_trailing_whitespace: boolean,
 	show_login_for_different_display_name: boolean,
 	use_display_names_in_mentions: boolean,
 	bold_mentions: boolean,

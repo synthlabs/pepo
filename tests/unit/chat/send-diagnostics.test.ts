@@ -155,6 +155,28 @@ describe('chat send diagnostics', () => {
 		});
 	});
 
+	it('preserves edited_since_selection=false when submit trims the completion trailing space', () => {
+		const composer = new ComposerDiagnostics();
+		composer.inserted(emote, 'tab_picker', 'keyboard', 'Kappa ');
+		const trimmed = composer.begin('Kappa', 'maya', '1', logger(), 'Kappa ');
+		expect(trimmed.diagnostics.last_completion).toMatchObject({
+			mode: 'tab_picker',
+			method: 'keyboard',
+			emote_name: 'Kappa',
+			edited_since_selection: false
+		});
+
+		composer.inserted(emote, 'tab_picker', 'keyboard', 'Kappa ');
+		composer.inputChanged('Kappa');
+		const backspaced = composer.begin('Kappa', 'maya', '1', logger(), 'Kappa');
+		expect(backspaced.diagnostics.last_completion).toMatchObject({
+			mode: 'tab_picker',
+			method: 'keyboard',
+			emote_name: 'Kappa',
+			edited_since_selection: true
+		});
+	});
+
 	it('downgrades soft cooldown rejections to compact INFO records without message text', () => {
 		const log = logger();
 		const composer = new ComposerDiagnostics();

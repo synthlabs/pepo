@@ -51,6 +51,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 		deleted_message_display: 'muted',
 		clear_chat_on_chat_cleared: false,
 		retry_rejected_sends: true,
+		trim_trailing_whitespace: true,
 		show_login_for_different_display_name: true,
 		use_display_names_in_mentions: false,
 		bold_mentions: true,
@@ -238,6 +239,7 @@ export function normalizeAppSettings(settings: AppSettings): AppSettings {
 					? chat.history_persistence_enabled
 					: DEFAULT_APP_SETTINGS.chat.history_persistence_enabled,
 			retry_rejected_sends: chat.retry_rejected_sends !== false,
+			trim_trailing_whitespace: chat.trim_trailing_whitespace !== false,
 			moderation_notices_enabled:
 				typeof chat.moderation_notices_enabled === 'boolean'
 					? chat.moderation_notices_enabled

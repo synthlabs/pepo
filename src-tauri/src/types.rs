@@ -524,6 +524,7 @@ pub struct ChatSettings {
     pub deleted_message_display: DeletedMessageDisplayMode,
     pub clear_chat_on_chat_cleared: bool,
     pub retry_rejected_sends: bool,
+    pub trim_trailing_whitespace: bool,
     pub show_login_for_different_display_name: bool,
     pub use_display_names_in_mentions: bool,
     pub bold_mentions: bool,
@@ -560,6 +561,7 @@ impl Default for ChatSettings {
             deleted_message_display: DeletedMessageDisplayMode::Muted,
             clear_chat_on_chat_cleared: false,
             retry_rejected_sends: true,
+            trim_trailing_whitespace: true,
             show_login_for_different_display_name: true,
             use_display_names_in_mentions: false,
             bold_mentions: true,
@@ -1765,6 +1767,17 @@ mod tests {
             serde_json::from_str(r#"{"chat":{"retry_rejected_sends":false}}"#).unwrap();
         let saved = serde_json::to_value(opted_out.normalized()).unwrap();
         assert_eq!(saved["chat"]["retry_rejected_sends"], false);
+    }
+
+    #[test]
+    fn chat_trim_trailing_whitespace_defaults_on_and_round_trips_opt_out() {
+        let legacy: AppSettings = serde_json::from_str(r#"{"chat":{}}"#).unwrap();
+        assert!(legacy.normalized().chat.trim_trailing_whitespace);
+
+        let opted_out: AppSettings =
+            serde_json::from_str(r#"{"chat":{"trim_trailing_whitespace":false}}"#).unwrap();
+        let saved = serde_json::to_value(opted_out.normalized()).unwrap();
+        assert_eq!(saved["chat"]["trim_trailing_whitespace"], false);
     }
 
     #[test]

@@ -413,7 +413,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 		await assertSentPayload(index, name);
 		await settle(index);
 		index = await submit(name + ' ');
-		const manual = await assertSentPayload(index, name + ' ');
+		const manual = await assertSentPayload(index, name);
 		await settle(index);
 		await type(':ka');
 		await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
@@ -423,7 +423,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 		assert.equal(await run('chatNative.calls.length'), before, 'first Enter only inserts');
 		await pressKey('Enter');
 		await wait(`chatNative.calls.length === ${before + 1}`);
-		const completed = await assertSentPayload(before, name + ' ');
+		const completed = await assertSentPayload(before, name);
 		assert.equal(completed.message, manual.message);
 		assert.deepEqual(completed.diagnostics.last_completion, {
 			mode: 'colon',
@@ -456,7 +456,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await pressKey('Enter');
 	index = await run<number>('chatNative.calls.length - 1');
 	assert.equal(
-		(await assertSentPayload(index, 'Kappa ')).diagnostics.last_completion?.mode,
+		(await assertSentPayload(index, 'Kappa')).diagnostics.last_completion?.mode,
 		'picker'
 	);
 	await settle(index);
@@ -467,7 +467,7 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await pressKey('Enter');
 	await pressKey('Enter');
 	index = await run<number>('chatNative.calls.length - 1');
-	const backwards = await assertSentPayload(index, 'KaDance ');
+	const backwards = await assertSentPayload(index, 'KaDance');
 	assert(backwards.diagnostics.key_events.some((event) => event.key === 'Tab' && event.shift));
 	await settle(index);
 
@@ -481,10 +481,42 @@ test('character counter, 500-char refusal, emote completion, and composer diagno
 	await pressKey('Enter');
 	index = await run<number>('chatNative.calls.length - 1');
 	assert.equal(
-		(await assertSentPayload(index, 'Kappa ')).diagnostics.last_completion?.method,
+		(await assertSentPayload(index, 'Kappa')).diagnostics.last_completion?.method,
 		'mouse'
 	);
 	await settle(index);
+
+	// Leading whitespace is preserved when trimming trailing whitespace on send.
+	index = await submit('  leading ok   ');
+	await assertSentPayload(index, '  leading ok');
+	await settle(index);
+
+	// Sent-message history recalls the trimmed message after emote completion.
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === '  leading ok'`);
+	await pressKey('ArrowUp');
+	await wait(`${INPUT}.value === 'Kappa'`);
+	await pressKey('ArrowDown');
+	await pressKey('ArrowDown');
+	await wait(`${INPUT}.value === ''`);
+
+	// Opting out via chat.trim_trailing_whitespace=false sends trailing whitespace verbatim.
+	await run('chatNative.updateSettings({ chat: { trim_trailing_whitespace: false } })');
+	await wait('chatNative.settings().chat.trim_trailing_whitespace === false');
+	index = await submit('Kappa ');
+	await assertSentPayload(index, 'Kappa ');
+	await settle(index);
+	await type(':ka');
+	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
+	const untrimmedBefore = await run<number>('chatNative.calls.length');
+	await pressKey('Enter');
+	await pressKey('Enter');
+	await wait(`chatNative.calls.length === ${untrimmedBefore + 1}`);
+	const untrimmedCompleted = await assertSentPayload(untrimmedBefore, 'Kappa ');
+	assert.equal(untrimmedCompleted.diagnostics.last_completion?.edited_since_selection, false);
+	await settle(untrimmedBefore);
+	await run('chatNative.updateSettings({ chat: { trim_trailing_whitespace: true } })');
+	await wait('chatNative.settings().chat.trim_trailing_whitespace === true');
 
 	await type(':ka');
 	await wait(`!!document.querySelector('[data-emote-picker] img[alt="Kappa"]')`);
@@ -1123,6 +1155,7 @@ test('bare-word emote Tab completion (picker + inline), mid-sentence :emote reco
 	await pressKey('Enter');
 	await wait('chatNative.calls.length === 1');
 	let callIndex = 0;
+	assert.equal(await run(`chatNative.calls[${callIndex}].message`), 'Kappa');
 	assert.deepEqual(await run(`chatNative.calls[${callIndex}].diagnostics.last_completion`), {
 		mode: 'tab_picker',
 		method: 'keyboard',
@@ -1588,6 +1621,24 @@ test('chat composer supports explicit Send button, multiline auto-grow with hidd
 	// Empty draft disables the Send button and keeps resting height single-line
 	assert.equal(await run<boolean>(`${SEND}.disabled`), true);
 	const restingHeight = await run<number>(`${INPUT}.getBoundingClientRect().height`);
+
+	// Whitespace-only draft disables Send and Enter shows 'Message cannot be empty' without clearing input,
+	// regardless of trim_trailing_whitespace.
+	for (const trimSetting of [true, false]) {
+		await run(`chatNative.updateSettings({ chat: { trim_trailing_whitespace: ${trimSetting} } })`);
+		await wait(`chatNative.settings().chat.trim_trailing_whitespace === ${trimSetting}`);
+		await type('   \t  ');
+		assert.equal(await run<boolean>(`${SEND}.disabled`), true);
+		await pressKey('Enter');
+		await wait(
+			`document.querySelector('${INLINE}')?.textContent.includes('Message cannot be empty')`
+		);
+		assert.equal(await run(`${INPUT}.value`), '   \t  ');
+		assert.equal(await run('chatNative.calls.length'), 0);
+	}
+	await run('chatNative.updateSettings({ chat: { trim_trailing_whitespace: true } })');
+	await wait('chatNative.settings().chat.trim_trailing_whitespace === true');
+	await type('');
 
 	// Typing enables Send and clicking it submits and resets state
 	await type('hello via button');

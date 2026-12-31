@@ -600,6 +600,35 @@ describe('settings controls', () => {
 		expect(resetSettingsPatch('translation').translation?.translate_deleted_messages).toBe(false);
 	});
 
+	it('exposes trim trailing whitespace toggle under Chat More options with search, autosave, and reset', async () => {
+		const trimControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'chat.trim_trailing_whitespace'
+		)!;
+
+		expect(trimControl).toMatchObject({
+			category: 'chat',
+			more: true,
+			kind: 'toggle',
+			label: 'Trim trailing spaces on send'
+		});
+		expect(matchingControls('trailing space')).toContain(trimControl);
+		expect(matchingControls('whitespace')).toContain(trimControl);
+
+		let saved = structuredClone(DEFAULT_APP_SETTINGS);
+		const writer = new SettingsAutosave(
+			async (settings) => {
+				saved = structuredClone(settings);
+				return true;
+			},
+			() => {}
+		);
+		writer.receive(saved);
+
+		expect(await writer.update(controlUpdate(trimControl, false))).toBe(true);
+		expect(saved.chat.trim_trailing_whitespace).toBe(false);
+		expect(resetSettingsPatch('chat').chat?.trim_trailing_whitespace).toBe(true);
+	});
+
 	it('exposes chat history persistence toggle in Chat history group with search, autosave, and reset', async () => {
 		const persistenceControl = SETTINGS_CONTROLS.find(
 			(control) => control.id === 'chat.history_persistence_enabled'

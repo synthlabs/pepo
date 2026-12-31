@@ -95,7 +95,13 @@ export class ComposerDiagnostics {
 		this.completedDraft = draft;
 	}
 
-	begin(message: string, channel: string, broadcasterId: string, logger: DiagnosticLogger) {
+	begin(
+		message: string,
+		channel: string,
+		broadcasterId: string,
+		logger: DiagnosticLogger,
+		rawDraft = message
+	) {
 		const now = this.now();
 		const diagnostics: ChatSendDiagnostics = {
 			attempt_id: crypto.randomUUID(),
@@ -104,7 +110,7 @@ export class ComposerDiagnostics {
 				? {
 						...this.completion,
 						edited_since_selection:
-							this.completion.edited_since_selection || message !== this.completedDraft
+							this.completion.edited_since_selection || rawDraft !== this.completedDraft
 					}
 				: null,
 			key_events: this.keys.map(({ time, ...key }) => ({ ...key, age_ms: Math.max(0, now - time) }))

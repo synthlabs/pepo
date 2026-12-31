@@ -567,4 +567,20 @@ describe('chat engine settings', () => {
 			expect(normalized.translation.translate_deleted_messages).toBe(true);
 		}
 	});
+
+	it('defaults and normalizes chat.trim_trailing_whitespace with opt-out preserved', () => {
+		expect(DEFAULT_APP_SETTINGS.chat.trim_trailing_whitespace).toBe(true);
+
+		const legacy = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		delete legacy.chat.trim_trailing_whitespace;
+		expect(normalizeAppSettings(legacy).chat.trim_trailing_whitespace).toBe(true);
+
+		const invalid = JSON.parse(JSON.stringify(DEFAULT_APP_SETTINGS));
+		invalid.chat.trim_trailing_whitespace = 'no';
+		expect(normalizeAppSettings(invalid).chat.trim_trailing_whitespace).toBe(true);
+
+		const optedOut = structuredClone(DEFAULT_APP_SETTINGS);
+		optedOut.chat.trim_trailing_whitespace = false;
+		expect(normalizeAppSettings(optedOut).chat.trim_trailing_whitespace).toBe(false);
+	});
 });
