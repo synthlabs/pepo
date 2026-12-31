@@ -1554,5 +1554,43 @@ describe('shared ChatTimeline component', () => {
 			loadingOlder: false,
 			persistenceActive: true
 		});
+
+		// Empty Reset (e.g., from Clear history) clears messages, zeroes persisted counts,
+		// and resets historyBoundary so subsequent live messages do not render a stale divider.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 6,
+				event: {
+					type: 'reset',
+					messages: [],
+					pagination: { oldest_cursor: null, has_more: false, total_count: 0, deleted_count: 0 }
+				}
+			})
+		);
+		expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(0);
+		expect(target.querySelector('[data-chat-history-divider]')).toBeNull();
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 0,
+			totalCount: 0,
+			hasMore: false,
+			loadingOlder: false,
+			persistenceActive: true
+		});
+
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 7,
+				event: { type: 'message', message: chatEntry(7, 'm7-after-clear', 'fresh', 0) }
+			})
+		);
+		expect(target.querySelectorAll('[data-chat-message-index]')).toHaveLength(1);
+		expect(target.querySelector('[data-chat-history-divider]')).toBeNull();
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 1,
+			totalCount: 1,
+			hasMore: false,
+			loadingOlder: false,
+			persistenceActive: true
+		});
 	});
 });

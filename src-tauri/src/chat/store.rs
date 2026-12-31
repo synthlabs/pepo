@@ -199,7 +199,13 @@ pub trait MessageRepository: Send {
     fn resolve_broadcaster_id(&self, _provider: ProviderId, _login: &str) -> Option<String> {
         None
     }
+    fn logins_for_broadcaster(&self, _provider: ProviderId, _broadcaster_id: &str) -> Vec<String> {
+        Vec::new()
+    }
     fn evict_room(&mut self, _provider: ProviderId, _broadcaster_id: &str) -> bool {
+        false
+    }
+    fn clear_provider(&mut self, _provider: ProviderId) -> bool {
         false
     }
     fn room_len(&self, _provider: ProviderId, _broadcaster_id: &str, _login: &str) -> usize {
@@ -690,6 +696,26 @@ impl MessageRepository for MemoryRepository {
             .get(&login.to_ascii_lowercase())
             .cloned()
     }
+    fn logins_for_broadcaster(&self, provider: ProviderId, broadcaster_id: &str) -> Vec<String> {
+        let Some(provider_rooms) = self.providers.get(&provider) else {
+            return Vec::new();
+        };
+        let mut logins: Vec<String> = provider_rooms
+            .logins
+            .iter()
+            .filter(|(_, id)| id.as_str() == broadcaster_id)
+            .map(|(login, _)| login.clone())
+            .collect();
+        if let Some(room) = provider_rooms.rooms.get(broadcaster_id) {
+            if let Some(last) = room.entries.back() {
+                let login = last.message.login().to_ascii_lowercase();
+                if !login.is_empty() && !logins.iter().any(|existing| existing == &login) {
+                    logins.push(login);
+                }
+            }
+        }
+        logins
+    }
     fn evict_room(&mut self, provider: ProviderId, broadcaster_id: &str) -> bool {
         let Some(provider_rooms) = self.providers.get_mut(&provider) else {
             return false;
@@ -713,6 +739,27 @@ impl MessageRepository for MemoryRepository {
                 self.metrics.estimated_history_bytes.saturating_sub(bytes);
         }
         true
+    }
+    fn clear_provider(&mut self, provider: ProviderId) -> bool {
+        let Some(provider_rooms) = self.providers.remove(&provider) else {
+            return false;
+        };
+        let mut cleared_any = false;
+        for room in provider_rooms.rooms.into_values() {
+            if !room.entries.is_empty() {
+                cleared_any = true;
+                let bytes: usize = room.entries.iter().map(|entry| entry.bytes).sum();
+                self.metrics.channels_with_history =
+                    self.metrics.channels_with_history.saturating_sub(1);
+                self.metrics.retained_messages = self
+                    .metrics
+                    .retained_messages
+                    .saturating_sub(room.entries.len());
+                self.metrics.estimated_history_bytes =
+                    self.metrics.estimated_history_bytes.saturating_sub(bytes);
+            }
+        }
+        cleared_any
     }
     fn room_len(&self, provider: ProviderId, broadcaster_id: &str, login: &str) -> usize {
         let Some(provider_rooms) = self.providers.get(&provider) else {

@@ -1081,6 +1081,8 @@
 				if (!initialHistoryLoaded) {
 					historyBoundary = { cursor: frame.cursor, hasHistory: frame.event.messages.length > 0 };
 					initialHistoryLoaded = true;
+				} else if (frame.event.type === 'reset' && frame.event.messages.length === 0) {
+					historyBoundary = { cursor: frame.cursor, hasHistory: false };
 				}
 				const wasPinned = scrollController.beforeReset();
 				msgs = historyTranslations.reset(

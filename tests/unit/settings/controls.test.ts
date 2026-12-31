@@ -401,9 +401,7 @@ describe('settings controls', () => {
 		const paths = [...new Set(SETTINGS_CONTROLS.map((control) => control.path))].sort();
 		const excludedPaths = new Set([
 			// Retained in AppSettings for backwards-compatible saved configs after chat virtualization retired staged prepends.
-			'chat.initial_history_rows',
-			// Settings UI control is wired in Task 5 (7ecb75f6-99a2-456d-8e51-fd53224919fe).
-			'chat.history_persistence_enabled'
+			'chat.initial_history_rows'
 		]);
 		const expected = (
 			[
@@ -600,5 +598,44 @@ describe('settings controls', () => {
 			clear_chat_on_chat_cleared: false
 		});
 		expect(resetSettingsPatch('translation').translation?.translate_deleted_messages).toBe(false);
+	});
+
+	it('exposes chat history persistence toggle in Chat history group with search, autosave, and reset', async () => {
+		const persistenceControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'chat.history_persistence_enabled'
+		)!;
+		const limitControl = SETTINGS_CONTROLS.find((control) => control.id === 'chat.message_limit')!;
+		const userCardControl = SETTINGS_CONTROLS.find(
+			(control) => control.id === 'chat.user_card_close_on_unfocus'
+		)!;
+
+		expect(persistenceControl).toMatchObject({
+			category: 'chat',
+			group: 'Chat history',
+			kind: 'toggle',
+			label: 'Save chat history'
+		});
+		expect(persistenceControl.more ?? false).toBe(false);
+		expect(limitControl.group).toBe('Chat history');
+		expect(userCardControl.group).toBe('User-cards');
+		expect(matchingControls('sqlite')).toContain(persistenceControl);
+		expect(matchingControls('save chat history')).toContain(persistenceControl);
+
+		let saved = structuredClone(DEFAULT_APP_SETTINGS);
+		const writer = new SettingsAutosave(
+			async (settings) => {
+				saved = structuredClone(settings);
+				return true;
+			},
+			() => {}
+		);
+		writer.receive(saved);
+
+		expect(await writer.update(controlUpdate(persistenceControl, false))).toBe(true);
+		expect(saved.chat.history_persistence_enabled).toBe(false);
+
+		for (const category of ['chat', 'all'] as const) {
+			expect(resetSettingsPatch(category).chat?.history_persistence_enabled).toBe(true);
+		}
 	});
 });

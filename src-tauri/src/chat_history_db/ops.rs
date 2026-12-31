@@ -638,40 +638,42 @@ impl ChatHistoryDb {
             ));
         }
 
-        let deleted_entries = {
+        let (deleted_entries, cleared_login) = {
             let mut conn = writer_mutex.lock().unwrap_or_else(|e| e.into_inner());
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let channel_fk: Option<i64> = tx
+            let channel_row: Option<(i64, String)> = tx
                 .query_row(
-                    "SELECT id FROM channels WHERE provider = ?1 AND broadcaster_id = ?2",
+                    "SELECT id, login FROM channels WHERE provider = ?1 AND broadcaster_id = ?2",
                     params![provider, broadcaster_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
 
-            let deleted = if let Some(channel_fk) = channel_fk {
+            let (deleted, cleared_login) = if let Some((channel_fk, login)) = channel_row {
                 let count: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM timeline_entries WHERE channel_fk = ?1",
                     params![channel_fk],
                     |row| row.get(0),
                 )?;
                 tx.execute("DELETE FROM channels WHERE id = ?1", params![channel_fk])?;
-                usize::try_from(count).unwrap_or(0)
+                let login = (!login.trim().is_empty()).then_some(login);
+                (usize::try_from(count).unwrap_or(0), login)
             } else {
-                0
+                (0, None)
             };
             tx.commit()?;
 
             if deleted > 0 {
                 reclaim_space(&conn, &self.inner.readers);
             }
-            deleted
+            (deleted, cleared_login)
         };
 
         let stats = self.stats()?;
         Ok(ClearHistoryOutcome {
             deleted_entries,
             stats,
+            cleared_login,
         })
     }
 
@@ -701,6 +703,7 @@ impl ChatHistoryDb {
         Ok(ClearHistoryOutcome {
             deleted_entries,
             stats,
+            cleared_login: None,
         })
     }
 }

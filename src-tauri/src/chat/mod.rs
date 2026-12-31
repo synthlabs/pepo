@@ -14,7 +14,7 @@ pub mod users;
 
 use crate::chat_history_db::{
     ChannelLookup, ChatHistoryWriter, HistoryEntryKind as DbHistoryEntryKind, HistoryWriteOp,
-    PersistedTimelineEntry, RoomHistoryBefore, UserHistoryBefore,
+    PersistedTimelineEntry, RoomHistoryBefore, UserHistoryBefore, UserHistorySnapshotPage,
 };
 use crate::types::{
     ChannelMessage, ChannelMessageTranslationUpdate, ChannelStatus, ChatRoomInfo, ChatSettings,
@@ -2043,8 +2043,7 @@ impl ChatEngine {
                 return Err("subscription canceled".into());
             }
 
-            let Some(mut snapshot) = prepared_sqlite.filter(|_| state.should_persist(provider))
-            else {
+            let Some(snapshot) = prepared_sqlite.filter(|_| state.should_persist(provider)) else {
                 let messages = state.repository.user_history(provider, &scope, &target);
                 let sub = self.register_user_subscription_locked(
                     &mut state, provider, owner, request, scope, target, messages, None,
@@ -2054,119 +2053,393 @@ impl ChatEngine {
                 return Ok(sub);
             };
 
-            let mention_settings_changed = state.notification_settings.mention_match_case
-                != notification_settings.mention_match_case
-                || state.notification_settings.mention_match_whole_username
-                    != notification_settings.mention_match_whole_username
-                || state.notification_settings.mention_match_bare_username
-                    != notification_settings.mention_match_bare_username;
-            if mention_settings_changed {
-                let current_recipient = state
-                    .providers
-                    .get(&provider)
-                    .and_then(|rooms| rooms.mention_recipient.clone());
-                let current_settings = state.notification_settings.clone();
-                for persisted in &mut snapshot.page.entries {
-                    if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
-                        chat.mentions_current_user =
-                            current_recipient.as_ref().is_some_and(|recipient| {
-                                notifications::message_mentions_recipient(
-                                    chat,
-                                    recipient,
-                                    &current_settings,
-                                )
-                            });
-                    }
-                }
-            }
-
-            if let Some(directory) = state.users.get(&provider) {
-                for persisted in &mut snapshot.page.entries {
-                    directory.enrich(&mut persisted.entry);
-                }
-            }
-
-            let ram_entries = state.repository.user_history(provider, &scope, &target);
-            type EntryKey = (String, std::mem::Discriminant<ChatTimelineEntry>, String);
-            let entry_key = |entry: &ChatTimelineEntry| -> EntryKey {
-                (
-                    entry.broadcaster_id().to_owned(),
-                    std::mem::discriminant(entry),
-                    entry.message_id().to_owned(),
-                )
-            };
-
-            let mut ram_by_key: HashMap<EntryKey, ChatTimelineEntry> =
-                HashMap::with_capacity(ram_entries.len());
-            for entry in ram_entries {
-                ram_by_key.insert(entry_key(&entry), entry);
-            }
-
-            let mut total_count = snapshot.total_count;
-            let mut deleted_count = snapshot.deleted_count;
-            let mut has_more = snapshot.page.has_more;
-
-            let mut merged: Vec<(Option<i64>, ChatTimelineEntry)> =
-                Vec::with_capacity(snapshot.page.entries.len() + 8);
-            for persisted in snapshot.page.entries {
-                let key = entry_key(&persisted.entry);
-                if let Some(ram_entry) = ram_by_key.remove(&key) {
-                    let sqlite_deleted = persisted.entry.as_chat().is_some_and(|c| c.deleted);
-                    let ram_deleted = ram_entry.as_chat().is_some_and(|c| c.deleted);
-                    if !sqlite_deleted && ram_deleted {
-                        deleted_count = deleted_count.saturating_add(1);
-                    }
-                    merged.push((Some(persisted.entry_id), ram_entry));
-                } else {
-                    merged.push((Some(persisted.entry_id), persisted.entry));
-                }
-            }
-
-            // Only RAM entries created after flush started can be newer than the SQLite snapshot;
-            // older RAM entries not in the page are already counted in SQLite before oldest_cursor.
-            let mut concurrent_live: Vec<ChatTimelineEntry> = ram_by_key
-                .into_values()
-                .filter(|entry| entry.index() > flush_cursor)
-                .collect();
-            concurrent_live.sort_by_key(ChatTimelineEntry::index);
-            for live in concurrent_live {
-                total_count = total_count.saturating_add(1);
-                if live.as_chat().is_some_and(|c| c.deleted) {
-                    deleted_count = deleted_count.saturating_add(1);
-                }
-                merged.push((None, live));
-            }
-
-            let effective_limit =
-                DEFAULT_USER_HISTORY_INITIAL_LIMIT.min(state.settings.message_limit.max(1));
-            if merged.len() > effective_limit {
-                let drop_count = merged.len() - effective_limit;
-                merged.drain(..drop_count);
-                has_more = true;
-            }
-
-            let oldest_cursor = merged.first().and_then(|(entry_id, _)| *entry_id);
-            let mut messages = Vec::with_capacity(merged.len());
-            for (_, mut entry) in merged {
-                state.cursor += 1;
-                entry.set_index(state.cursor);
-                messages.push(entry);
-            }
-
-            let pagination = Some(FeedPagination {
-                oldest_cursor,
-                has_more,
-                total_count: Some(total_count),
-                deleted_count: Some(deleted_count),
-            });
+            let (messages, pagination) = merge_user_history_snapshot_locked(
+                &mut state,
+                provider,
+                &scope,
+                &target,
+                snapshot,
+                flush_cursor,
+                &notification_settings,
+            );
 
             self.register_user_subscription_locked(
-                &mut state, provider, owner, request, scope, target, messages, pagination,
+                &mut state,
+                provider,
+                owner,
+                request,
+                scope,
+                target,
+                messages,
+                Some(pagination),
             )
         };
 
         self.wake();
         Ok(sub)
+    }
+
+    pub async fn clear_channel_history(
+        self: &Arc<Self>,
+        provider: ProviderId,
+        broadcaster_id: &str,
+        login_hint: Option<&str>,
+    ) {
+        let broadcaster_id = broadcaster_id.trim();
+        if broadcaster_id.is_empty() {
+            return;
+        }
+        let room_key = (provider, broadcaster_id.to_owned());
+        let room_lock = {
+            let mut locks = self.hydration_locks.lock().await;
+            Arc::clone(
+                locks
+                    .entry(room_key.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let _guard = room_lock.lock().await;
+
+        struct PendingAllUserReset {
+            sub_id: u64,
+            target: UserHistoryTarget,
+        }
+
+        let all_user_plan = {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            let mut affected_logins = std::collections::HashSet::new();
+            if let Some(hint) = login_hint {
+                let normalized = crate::normalize_channel_login(hint);
+                if !normalized.is_empty() {
+                    affected_logins.insert(normalized);
+                }
+            }
+            for login in state
+                .repository
+                .logins_for_broadcaster(provider, broadcaster_id)
+            {
+                if !login.is_empty() {
+                    affected_logins.insert(login);
+                }
+            }
+            if let Some(rooms) = state.providers.get(&provider) {
+                for (login, info) in &rooms.directory {
+                    if info.broadcaster_id == broadcaster_id {
+                        affected_logins.insert(login.to_ascii_lowercase());
+                    }
+                }
+            }
+
+            state.repository.evict_room(provider, broadcaster_id);
+            state.hydrated_rooms.remove(&room_key);
+            for login in &affected_logins {
+                state
+                    .translations
+                    .clear_room(&RoomRoute::new(provider, login));
+            }
+
+            let persist = state.should_persist(provider) && self.history_writer_available();
+            state.cursor += 1;
+            let cursor = state.cursor;
+            let initial_limit =
+                DEFAULT_USER_HISTORY_INITIAL_LIMIT.min(state.settings.message_limit.max(1));
+            let recipient = state
+                .providers
+                .get(&provider)
+                .and_then(|rooms| rooms.mention_recipient.clone());
+            let notification_settings = state.notification_settings.clone();
+
+            let mut pending_all_users = Vec::new();
+            let EngineState {
+                repository,
+                subscribers,
+                ..
+            } = &mut *state;
+
+            for (&sub_id, sub) in subscribers.iter_mut() {
+                if sub.provider != provider {
+                    continue;
+                }
+                match &sub.scope {
+                    FeedScope::Channel(sub_login) => {
+                        if affected_logins.contains(&sub_login.to_ascii_lowercase()) {
+                            sub.queue.clear();
+                            sub.lagged = false;
+                            sub.queue.push_back(Arc::new(FeedFrame {
+                                cursor,
+                                timestamp_format: None,
+                                event: FeedEvent::Reset {
+                                    messages: Vec::new(),
+                                    pagination: persist.then_some(FeedPagination {
+                                        oldest_cursor: None,
+                                        has_more: false,
+                                        total_count: None,
+                                        deleted_count: None,
+                                    }),
+                                },
+                            }));
+                        }
+                    }
+                    FeedScope::User {
+                        scope:
+                            UserHistoryScope::Channel {
+                                channel_id,
+                                channel_login,
+                            },
+                        ..
+                    } => {
+                        let matches_channel = channel_id == broadcaster_id
+                            || affected_logins.contains(&channel_login.to_ascii_lowercase());
+                        if matches_channel {
+                            sub.queue.clear();
+                            sub.lagged = false;
+                            sub.queue.push_back(Arc::new(FeedFrame {
+                                cursor,
+                                timestamp_format: None,
+                                event: FeedEvent::Reset {
+                                    messages: Vec::new(),
+                                    pagination: persist.then_some(FeedPagination {
+                                        oldest_cursor: None,
+                                        has_more: false,
+                                        total_count: Some(0),
+                                        deleted_count: Some(0),
+                                    }),
+                                },
+                            }));
+                        }
+                    }
+                    FeedScope::User {
+                        scope: UserHistoryScope::All,
+                        target,
+                    } => {
+                        if persist {
+                            pending_all_users.push(PendingAllUserReset {
+                                sub_id,
+                                target: target.clone(),
+                            });
+                        } else {
+                            let messages =
+                                repository.user_history(provider, &UserHistoryScope::All, target);
+                            sub.queue.clear();
+                            sub.lagged = false;
+                            sub.queue.push_back(Arc::new(FeedFrame {
+                                cursor,
+                                timestamp_format: None,
+                                event: FeedEvent::Reset {
+                                    messages,
+                                    pagination: None,
+                                },
+                            }));
+                        }
+                    }
+                    FeedScope::All => {}
+                }
+            }
+
+            (!pending_all_users.is_empty()).then_some((
+                pending_all_users,
+                initial_limit,
+                cursor,
+                recipient,
+                notification_settings,
+            ))
+        };
+
+        self.wake();
+
+        let Some((
+            pending_all_users,
+            initial_limit,
+            flush_cursor,
+            recipient,
+            notification_settings,
+        )) = all_user_plan
+        else {
+            return;
+        };
+        let Some(writer) = self.history_writer.as_ref().filter(|w| w.is_available()) else {
+            return;
+        };
+
+        for item in pending_all_users {
+            let db = writer.db().clone();
+            let provider_name = provider.as_str().to_owned();
+            let query_target = item.target.clone();
+            let sqlite_result = match tokio::task::spawn_blocking(move || {
+                db.read_user_history_snapshot(
+                    &provider_name,
+                    &UserHistoryScope::All,
+                    &query_target,
+                    initial_limit,
+                )
+            })
+            .await
+            {
+                Ok(Ok(snapshot)) => Some(snapshot),
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        %error,
+                        "failed to refresh cross-channel user history after channel clear"
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        %error,
+                        "cross-channel user history refresh task failed after channel clear"
+                    );
+                    None
+                }
+            };
+
+            let prepared_sqlite = sqlite_result.map(|mut snapshot| {
+                let formatter = self.timestamps.current();
+                for persisted in &mut snapshot.page.entries {
+                    formatter.label_entry(&mut persisted.entry);
+                    if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
+                        chat.mentions_current_user = recipient.as_ref().is_some_and(|recipient| {
+                            notifications::message_mentions_recipient(
+                                chat,
+                                recipient,
+                                &notification_settings,
+                            )
+                        });
+                    }
+                }
+                snapshot
+            });
+
+            let mut state = self.state.lock().unwrap();
+            if !state.active || !state.subscribers.contains_key(&item.sub_id) {
+                continue;
+            }
+            let (messages, pagination) = if let Some(snapshot) =
+                prepared_sqlite.filter(|_| state.should_persist(provider))
+            {
+                let (messages, pagination) = merge_user_history_snapshot_locked(
+                    &mut state,
+                    provider,
+                    &UserHistoryScope::All,
+                    &item.target,
+                    snapshot,
+                    flush_cursor,
+                    &notification_settings,
+                );
+                (messages, Some(pagination))
+            } else {
+                let messages =
+                    state
+                        .repository
+                        .user_history(provider, &UserHistoryScope::All, &item.target);
+                (messages, None)
+            };
+            state.cursor += 1;
+            let cursor = state.cursor;
+            if let Some(sub) = state.subscribers.get_mut(&item.sub_id) {
+                sub.queue.clear();
+                sub.lagged = false;
+                sub.queue.push_back(Arc::new(FeedFrame {
+                    cursor,
+                    timestamp_format: None,
+                    event: FeedEvent::Reset {
+                        messages,
+                        pagination,
+                    },
+                }));
+            }
+            drop(state);
+            self.wake();
+        }
+    }
+
+    pub async fn clear_all_history(self: &Arc<Self>) {
+        let mut room_locks: Vec<((ProviderId, String), Arc<tokio::sync::Mutex<()>>)> = {
+            let locks = self.hydration_locks.lock().await;
+            locks
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
+        };
+        room_locks.sort_by(|(a, _), (b, _)| (a.0.as_str(), &a.1).cmp(&(b.0.as_str(), &b.1)));
+        let mut _guards = Vec::with_capacity(room_locks.len());
+        for (_, lock) in &room_locks {
+            _guards.push(lock.lock().await);
+        }
+
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state.active {
+                return;
+            }
+            let persisted_providers: std::collections::HashSet<ProviderId> = state
+                .providers
+                .iter()
+                .filter(|(_, rooms)| rooms.persist_history)
+                .map(|(&provider, _)| provider)
+                .collect();
+            if persisted_providers.is_empty() {
+                return;
+            }
+
+            for &provider in &persisted_providers {
+                state.repository.clear_provider(provider);
+                state.hydrated_rooms.retain(|(p, _)| *p != provider);
+                state.translations.clear_provider(provider);
+            }
+
+            state.cursor += 1;
+            let cursor = state.cursor;
+            let persist =
+                state.settings.history_persistence_enabled && self.history_writer_available();
+            for sub in state.subscribers.values_mut() {
+                if !persisted_providers.contains(&sub.provider) {
+                    continue;
+                }
+                match &sub.scope {
+                    FeedScope::Channel(_) => {
+                        sub.queue.clear();
+                        sub.lagged = false;
+                        sub.queue.push_back(Arc::new(FeedFrame {
+                            cursor,
+                            timestamp_format: None,
+                            event: FeedEvent::Reset {
+                                messages: Vec::new(),
+                                pagination: persist.then_some(FeedPagination {
+                                    oldest_cursor: None,
+                                    has_more: false,
+                                    total_count: None,
+                                    deleted_count: None,
+                                }),
+                            },
+                        }));
+                    }
+                    FeedScope::User { .. } => {
+                        sub.queue.clear();
+                        sub.lagged = false;
+                        sub.queue.push_back(Arc::new(FeedFrame {
+                            cursor,
+                            timestamp_format: None,
+                            event: FeedEvent::Reset {
+                                messages: Vec::new(),
+                                pagination: persist.then_some(FeedPagination {
+                                    oldest_cursor: None,
+                                    has_more: false,
+                                    total_count: Some(0),
+                                    deleted_count: Some(0),
+                                }),
+                            },
+                        }));
+                    }
+                    FeedScope::All => {}
+                }
+            }
+        }
+        self.wake();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2958,6 +3231,118 @@ impl ChatEngine {
             .send_modify(|value| *value = value.wrapping_add(1));
         self.wake();
     }
+}
+
+fn merge_user_history_snapshot_locked(
+    state: &mut EngineState,
+    provider: ProviderId,
+    scope: &UserHistoryScope,
+    target: &UserHistoryTarget,
+    mut snapshot: UserHistorySnapshotPage,
+    flush_cursor: u64,
+    notification_settings: &NotificationSettings,
+) -> (Vec<ChatTimelineEntry>, FeedPagination) {
+    let mention_settings_changed = state.notification_settings.mention_match_case
+        != notification_settings.mention_match_case
+        || state.notification_settings.mention_match_whole_username
+            != notification_settings.mention_match_whole_username
+        || state.notification_settings.mention_match_bare_username
+            != notification_settings.mention_match_bare_username;
+    if mention_settings_changed {
+        let current_recipient = state
+            .providers
+            .get(&provider)
+            .and_then(|rooms| rooms.mention_recipient.clone());
+        let current_settings = state.notification_settings.clone();
+        for persisted in &mut snapshot.page.entries {
+            if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
+                chat.mentions_current_user = current_recipient.as_ref().is_some_and(|recipient| {
+                    notifications::message_mentions_recipient(chat, recipient, &current_settings)
+                });
+            }
+        }
+    }
+
+    if let Some(directory) = state.users.get(&provider) {
+        for persisted in &mut snapshot.page.entries {
+            directory.enrich(&mut persisted.entry);
+        }
+    }
+
+    let ram_entries = state.repository.user_history(provider, scope, target);
+    type EntryKey = (String, std::mem::Discriminant<ChatTimelineEntry>, String);
+    let entry_key = |entry: &ChatTimelineEntry| -> EntryKey {
+        (
+            entry.broadcaster_id().to_owned(),
+            std::mem::discriminant(entry),
+            entry.message_id().to_owned(),
+        )
+    };
+
+    let mut ram_by_key: HashMap<EntryKey, ChatTimelineEntry> =
+        HashMap::with_capacity(ram_entries.len());
+    for entry in ram_entries {
+        ram_by_key.insert(entry_key(&entry), entry);
+    }
+
+    let mut total_count = snapshot.total_count;
+    let mut deleted_count = snapshot.deleted_count;
+    let mut has_more = snapshot.page.has_more;
+
+    let mut merged: Vec<(Option<i64>, ChatTimelineEntry)> =
+        Vec::with_capacity(snapshot.page.entries.len() + 8);
+    for persisted in snapshot.page.entries {
+        let key = entry_key(&persisted.entry);
+        if let Some(ram_entry) = ram_by_key.remove(&key) {
+            let sqlite_deleted = persisted.entry.as_chat().is_some_and(|c| c.deleted);
+            let ram_deleted = ram_entry.as_chat().is_some_and(|c| c.deleted);
+            if !sqlite_deleted && ram_deleted {
+                deleted_count = deleted_count.saturating_add(1);
+            }
+            merged.push((Some(persisted.entry_id), ram_entry));
+        } else {
+            merged.push((Some(persisted.entry_id), persisted.entry));
+        }
+    }
+
+    // Only RAM entries created after flush started can be newer than the SQLite snapshot;
+    // older RAM entries not in the page are already counted in SQLite before oldest_cursor.
+    let mut concurrent_live: Vec<ChatTimelineEntry> = ram_by_key
+        .into_values()
+        .filter(|entry| entry.index() > flush_cursor)
+        .collect();
+    concurrent_live.sort_by_key(ChatTimelineEntry::index);
+    for live in concurrent_live {
+        total_count = total_count.saturating_add(1);
+        if live.as_chat().is_some_and(|c| c.deleted) {
+            deleted_count = deleted_count.saturating_add(1);
+        }
+        merged.push((None, live));
+    }
+
+    let effective_limit =
+        DEFAULT_USER_HISTORY_INITIAL_LIMIT.min(state.settings.message_limit.max(1));
+    if merged.len() > effective_limit {
+        let drop_count = merged.len() - effective_limit;
+        merged.drain(..drop_count);
+        has_more = true;
+    }
+
+    let oldest_cursor = merged.first().and_then(|(entry_id, _)| *entry_id);
+    let mut messages = Vec::with_capacity(merged.len());
+    for (_, mut entry) in merged {
+        state.cursor += 1;
+        entry.set_index(state.cursor);
+        messages.push(entry);
+    }
+
+    let pagination = FeedPagination {
+        oldest_cursor,
+        has_more,
+        total_count: Some(total_count),
+        deleted_count: Some(deleted_count),
+    };
+    (messages, pagination)
 }
 
 impl EngineState {

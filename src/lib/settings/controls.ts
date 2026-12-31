@@ -141,12 +141,32 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'toggle'
 	},
 
-	// Chat — History & user-cards
+	// Chat — Chat history
+	{
+		id: 'chat.history_persistence_enabled',
+		path: 'chat.history_persistence_enabled',
+		category: 'chat',
+		group: 'Chat history',
+		label: 'Save chat history',
+		description:
+			'Store chat messages locally on this device so history persists across restarts. Turning this off pauses reading and writing without deleting saved data.',
+		keywords: [
+			'persistence',
+			'persist',
+			'sqlite',
+			'database',
+			'storage',
+			'local',
+			'disk',
+			'history'
+		],
+		kind: 'toggle'
+	},
 	{
 		id: 'chat.message_limit',
 		path: 'chat.message_limit',
 		category: 'chat',
-		group: 'History & user-cards',
+		group: 'Chat history',
 		label: 'Chat history limit',
 		description:
 			'How many messages Pepo keeps in memory for each channel before trimming older ones.',
@@ -155,11 +175,13 @@ export const SETTINGS_CONTROLS: SettingControl[] = [
 		kind: 'number',
 		unit: 'msgs'
 	},
+
+	// Chat — User-cards
 	{
 		id: 'chat.user_card_close_on_unfocus',
 		path: 'chat.user_card_close_on_unfocus',
 		category: 'chat',
-		group: 'History & user-cards',
+		group: 'User-cards',
 		label: 'Close user-cards automatically',
 		description:
 			"Dismiss a chatter's user-card when you click back into chat. Pin a user-card to keep it open.",

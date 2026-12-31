@@ -77,6 +77,24 @@ export const native: any = (window.settingsNative = {
 	markReadCalls: [],
 	clearNotificationsCalls: 0,
 	emoteUsageResets: 0,
+	chatHistoryStatsCalls: 0,
+	clearChannelHistoryCalls: [] as { provider: string; broadcaster_id: string }[],
+	clearAllHistoryCalls: 0,
+	chatHistoryStatsError: null as string | null,
+	chatHistoryClearError: null as string | null,
+	chatHistoryStats: {
+		db_bytes: 0,
+		wal_bytes: 0,
+		total_bytes: 0,
+		total_entries: 0,
+		channels: [] as {
+			provider: string;
+			broadcaster_id: string;
+			login: string;
+			display_name: string;
+			entry_count: number;
+		}[]
+	},
 	pendingNotificationChannel: null as { provider: string; channel_login: string } | null,
 	setNotifications(next: any) {
 		const store = this.states.session_notifications;
@@ -355,6 +373,72 @@ export const commands = {
 	resetEmoteUsage: async () => {
 		native.emoteUsageResets += 1;
 		return { status: 'ok' as const, data: null };
+	},
+	getChatHistoryStats: async () => {
+		native.chatHistoryStatsCalls += 1;
+		if (native.chatHistoryStatsError) {
+			return { status: 'error' as const, error: native.chatHistoryStatsError };
+		}
+		return { status: 'ok' as const, data: structuredClone(native.chatHistoryStats) };
+	},
+	clearChannelChatHistory: async (provider: string, broadcasterId: string) => {
+		native.clearChannelHistoryCalls.push({ provider, broadcaster_id: broadcasterId });
+		if (native.chatHistoryClearError) {
+			return { status: 'error' as const, error: native.chatHistoryClearError };
+		}
+		const target = native.chatHistoryStats.channels.find(
+			(item: { provider: string; broadcaster_id: string }) =>
+				item.provider === provider && item.broadcaster_id === broadcasterId
+		);
+		const deleted = target?.entry_count ?? 0;
+		native.chatHistoryStats.channels = native.chatHistoryStats.channels.filter(
+			(item: { provider: string; broadcaster_id: string }) =>
+				!(item.provider === provider && item.broadcaster_id === broadcasterId)
+		);
+		native.chatHistoryStats.total_entries = Math.max(
+			0,
+			native.chatHistoryStats.total_entries - deleted
+		);
+		if (native.chatHistoryStats.total_entries === 0) {
+			native.chatHistoryStats.db_bytes = 0;
+			native.chatHistoryStats.wal_bytes = 0;
+			native.chatHistoryStats.total_bytes = 0;
+		} else {
+			native.chatHistoryStats.db_bytes = Math.max(
+				4096,
+				Math.round(native.chatHistoryStats.db_bytes * 0.7)
+			);
+			native.chatHistoryStats.wal_bytes = 0;
+			native.chatHistoryStats.total_bytes = native.chatHistoryStats.db_bytes;
+		}
+		return {
+			status: 'ok' as const,
+			data: {
+				deleted_entries: deleted,
+				stats: structuredClone(native.chatHistoryStats)
+			}
+		};
+	},
+	clearAllChatHistory: async () => {
+		native.clearAllHistoryCalls += 1;
+		if (native.chatHistoryClearError) {
+			return { status: 'error' as const, error: native.chatHistoryClearError };
+		}
+		const deleted = native.chatHistoryStats.total_entries;
+		native.chatHistoryStats = {
+			db_bytes: 0,
+			wal_bytes: 0,
+			total_bytes: 0,
+			total_entries: 0,
+			channels: []
+		};
+		return {
+			status: 'ok' as const,
+			data: {
+				deleted_entries: deleted,
+				stats: structuredClone(native.chatHistoryStats)
+			}
+		};
 	},
 	startTokenUpgrade: async () => ({ status: 'ok' as const, data: null }),
 	cancelTokenUpgrade: async () => ({ status: 'ok' as const, data: null }),

@@ -32,6 +32,7 @@
 	} from '#lib/stores/settings.svelte.ts';
 	import SettingRow from './setting-row.svelte';
 	import AccountPermissionsSetting from './account-permissions-setting.svelte';
+	import ChatHistoryStorageSetting from './chat-history-storage-setting.svelte';
 	import {
 		NETWORK_STATUS_CONTEXT,
 		type NetworkStatusController
@@ -118,6 +119,17 @@
 			.split(/\s+/)
 			.every((term) =>
 				'app account twitch permissions scopes scope reauthorize token login moderation moderator'.includes(
+					term
+				)
+			)
+	);
+	let chatHistoryStorageMatch = $derived(
+		query
+			.trim()
+			.toLowerCase()
+			.split(/\s+/)
+			.every((term) =>
+				'chat history stored storage disk size clear delete database sqlite saved messages channels'.includes(
 					term
 				)
 			)
@@ -347,7 +359,7 @@
 						</h2>
 						<p class="text-muted-foreground mt-1 text-sm">
 							{searching
-								? `${results.length + (modelsMatch ? 1 : 0) + (emoteUsageResetMatch ? 1 : 0) + (accountPermissionsMatch ? 1 : 0)} matching results`
+								? `${results.length + (modelsMatch ? 1 : 0) + (emoteUsageResetMatch ? 1 : 0) + (accountPermissionsMatch ? 1 : 0) + (chatHistoryStorageMatch ? 1 : 0)} matching results`
 								: selected === 'translation' && advanced
 									? 'Additional translation settings.'
 									: category.description}
@@ -392,13 +404,14 @@
 					</p>{/if}
 				{#key resetVersion}
 					{#if searching}
-						{#if results.length > 0 || modelsMatch || emoteUsageResetMatch || accountPermissionsMatch}
+						{#if results.length > 0 || modelsMatch || emoteUsageResetMatch || accountPermissionsMatch || chatHistoryStorageMatch}
 							<div class="divide-y overflow-hidden rounded-lg border">
 								{#each results as control (control.id)}<SettingRow
 										{control}
 										{translationSession}
 										showCategory
 									/>{/each}
+								{#if chatHistoryStorageMatch}<ChatHistoryStorageSetting showCategory />{/if}
 								{#if accountPermissionsMatch}<AccountPermissionsSetting showCategory />{/if}
 								{#if emoteUsageResetMatch}{@render emoteUsageResetRow(true)}{/if}
 								{#if modelsMatch}<div class="flex items-center justify-between gap-4 px-4 py-4">
@@ -449,6 +462,9 @@
 									</h3>{/if}
 								<div class="divide-y overflow-hidden rounded-lg border">
 									{#each section.controls as control (control.id)}<SettingRow {control} />{/each}
+									{#if selected === 'chat' && section.title === 'Chat history'}
+										<ChatHistoryStorageSetting />
+									{/if}
 									{#if selected === 'app' && section.title === 'Diagnostics & activity'}
 										<div
 											class="bg-background flex min-w-0 flex-col gap-3 px-4 py-4 @min-[480px]/settings:flex-row @min-[480px]/settings:items-center @min-[480px]/settings:justify-between @min-[480px]/settings:gap-6"
@@ -531,8 +547,10 @@
 			<AlertDialog.Title class="text-lg font-semibold">Reset {resetLabel}?</AlertDialog.Title>
 			<AlertDialog.Description class="text-muted-foreground mt-2 text-sm leading-relaxed">
 				{resetTarget === 'all'
-					? 'Restore Chat, Notifications, Emotes, Translation, and App preferences to their defaults. Model files and downloads will be kept.'
-					: `Restore ${SETTINGS_CATEGORIES.find((item) => item.id === resetTarget)!.label} preferences to their defaults.`}
+					? 'Restore Chat, Notifications, Emotes, Translation, and App preferences to their defaults. Saved chat history, model files, and downloads will be kept.'
+					: resetTarget === 'chat'
+						? 'Restore Chat preferences to their defaults. Saved chat history will be kept.'
+						: `Restore ${SETTINGS_CATEGORIES.find((item) => item.id === resetTarget)!.label} preferences to their defaults.`}
 				Changes save automatically.
 			</AlertDialog.Description>
 			<div class="mt-6 flex justify-end gap-2">

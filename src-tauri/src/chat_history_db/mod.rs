@@ -209,10 +209,12 @@ pub struct ChatHistoryStats {
     pub channels: Vec<ChannelHistoryStats>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct ClearHistoryOutcome {
     pub deleted_entries: usize,
     pub stats: ChatHistoryStats,
+    #[serde(skip)]
+    pub(crate) cleared_login: Option<String>,
 }
 
 #[derive(Clone)]

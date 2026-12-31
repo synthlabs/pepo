@@ -5,6 +5,8 @@ import type {
 	AuthPermissionsState,
 	ChannelCache,
 	ChannelStatus,
+	ChatHistoryStats,
+	ClearHistoryOutcome,
 	DesktopNotificationStatus
 } from '#lib/bindings.ts';
 import { DEFAULT_APP_SETTINGS } from '#lib/settings.ts';
@@ -20,6 +22,10 @@ const native = vi.hoisted(() => ({
 	openNotificationSettings: vi.fn(),
 	resolveGoLiveChannel: vi.fn<(provider: string, login: string) => Promise<ChannelStatus>>(),
 	resetEmoteUsage: vi.fn<() => Promise<null>>(),
+	getChatHistoryStats: vi.fn<() => Promise<ChatHistoryStats>>(),
+	clearChannelChatHistory:
+		vi.fn<(provider: string, broadcasterId: string) => Promise<ClearHistoryOutcome>>(),
+	clearAllChatHistory: vi.fn<() => Promise<ClearHistoryOutcome>>(),
 	startTokenUpgrade: vi.fn<() => Promise<null>>(),
 	cancelTokenUpgrade: vi.fn<() => Promise<null>>(),
 	restartTokenUpgrade: vi.fn<() => Promise<null>>(),
@@ -48,6 +54,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 			sendConfirmation?: boolean;
 			provider?: string;
 			login?: string;
+			broadcasterId?: string;
 			state?: StateUpdatePayload<AppSettings>;
 		}
 	) => {
@@ -72,6 +79,15 @@ vi.mock('@tauri-apps/api/core', () => ({
 		}
 		if (command === 'reset_emote_usage') {
 			return native.resetEmoteUsage();
+		}
+		if (command === 'get_chat_history_stats') {
+			return native.getChatHistoryStats();
+		}
+		if (command === 'clear_channel_chat_history') {
+			return native.clearChannelChatHistory(args.provider ?? 'twitch', args.broadcasterId ?? '');
+		}
+		if (command === 'clear_all_chat_history') {
+			return native.clearAllChatHistory();
 		}
 		if (command === 'start_token_upgrade') return native.startTokenUpgrade();
 		if (command === 'cancel_token_upgrade') return native.cancelTokenUpgrade();
@@ -168,6 +184,33 @@ beforeEach(async () => {
 	native.openNotificationSettings.mockReset();
 	native.resolveGoLiveChannel.mockReset();
 	native.resetEmoteUsage.mockReset().mockResolvedValue(null);
+	native.getChatHistoryStats.mockReset().mockResolvedValue({
+		db_bytes: 0,
+		wal_bytes: 0,
+		total_bytes: 0,
+		total_entries: 0,
+		channels: []
+	});
+	native.clearChannelChatHistory.mockReset().mockResolvedValue({
+		deleted_entries: 0,
+		stats: {
+			db_bytes: 0,
+			wal_bytes: 0,
+			total_bytes: 0,
+			total_entries: 0,
+			channels: []
+		}
+	});
+	native.clearAllChatHistory.mockReset().mockResolvedValue({
+		deleted_entries: 0,
+		stats: {
+			db_bytes: 0,
+			wal_bytes: 0,
+			total_bytes: 0,
+			total_entries: 0,
+			channels: []
+		}
+	});
 	native.startTokenUpgrade.mockReset().mockResolvedValue(null);
 	native.cancelTokenUpgrade.mockReset().mockResolvedValue(null);
 	native.restartTokenUpgrade.mockReset().mockResolvedValue(null);
@@ -850,7 +893,7 @@ describe('settings page', () => {
 				document.querySelectorAll('[data-settings-section]'),
 				(node) => (node as HTMLElement).dataset.settingsSection
 			)
-		).toEqual(['Display', 'Mentions', 'History & user-cards']);
+		).toEqual(['Display', 'Mentions', 'Chat history', 'User-cards']);
 		expect(document.querySelector('[data-open-background-activity]')).toBeNull();
 
 		// Clicking a setting's info icon toggles its technical details popover.
@@ -877,7 +920,7 @@ describe('settings page', () => {
 	});
 
 	it('starts with Chat essentials and searches editable collapsed controls and choice labels', async () => {
-		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(10);
+		expect(document.querySelectorAll('[data-setting-row]')).toHaveLength(11);
 		expect(element('#setting-chat-highlight_mentions').ariaChecked).toBe('true');
 		expect(document.querySelector('#setting-notifications-mention_alert_mode')).toBeNull();
 		await search('only when pepo is unfocused');
@@ -1237,5 +1280,180 @@ describe('settings page', () => {
 
 		await search('permissions');
 		expect(document.querySelector('[data-setting-action="account-permissions"]')).not.toBeNull();
+	});
+
+	it('displays chat history stats, supports refresh/error retry, per-channel clear, clear all, persistence-off usability, and search', async () => {
+		const initialStats: ChatHistoryStats = {
+			db_bytes: 2 * 1024 * 1024,
+			wal_bytes: 512 * 1024,
+			total_bytes: 2_621_440,
+			total_entries: 1500,
+			channels: [
+				{
+					provider: 'twitch',
+					broadcaster_id: '1',
+					login: 'maya',
+					display_name: 'Maya',
+					entry_count: 900
+				},
+				{
+					provider: 'twitch',
+					broadcaster_id: '2',
+					login: 'shaka',
+					display_name: '釈迦',
+					entry_count: 300
+				},
+				{
+					provider: 'twitch',
+					broadcaster_id: '3',
+					login: 'alpha',
+					display_name: 'Alpha',
+					entry_count: 100
+				},
+				{
+					provider: 'twitch',
+					broadcaster_id: '4',
+					login: 'beta',
+					display_name: 'Beta',
+					entry_count: 80
+				},
+				{
+					provider: 'twitch',
+					broadcaster_id: '5',
+					login: 'gamma',
+					display_name: 'Gamma',
+					entry_count: 70
+				},
+				{
+					provider: 'twitch',
+					broadcaster_id: '6',
+					login: 'delta',
+					display_name: 'Delta',
+					entry_count: 50
+				}
+			]
+		};
+
+		// Refresh loads populated stats.
+		native.getChatHistoryStats.mockResolvedValueOnce(initialStats);
+		await click('[data-chat-history-refresh]');
+		expect(element('[data-chat-history-summary]').textContent?.trim()).toBe(
+			'2.5 MB on disk · 1,500 messages across 6 channels'
+		);
+		expect(element<HTMLButtonElement>('[data-chat-history-clear-all]').disabled).toBe(false);
+		expect(document.querySelector('[data-chat-history-channels-panel]')).toBeNull();
+
+		// Expand channels breakdown and filter by localized login.
+		await click('[data-chat-history-channels-toggle]');
+		expect(document.querySelectorAll('[data-chat-history-channel-row]')).toHaveLength(6);
+		const filter = element<HTMLInputElement>('[data-chat-history-channel-filter]');
+		filter.value = 'shaka';
+		filter.dispatchEvent(new Event('input', { bubbles: true }));
+		await flushUi();
+		expect(document.querySelectorAll('[data-chat-history-channel-row]')).toHaveLength(1);
+		expect(element('[data-chat-history-channel-row="2"]').textContent).toContain('釈迦');
+		expect(element('[data-chat-history-channel-row="2"]').textContent).toContain('shaka');
+
+		// Toggle Save chat history off: shows Paused badge, refreshes stats, keeps clear controls enabled.
+		native.getChatHistoryStats.mockResolvedValueOnce(initialStats);
+		await click('#setting-chat-history_persistence_enabled');
+		expect(getNormalizedAppSettings().chat.history_persistence_enabled).toBe(false);
+		expect(element('[data-chat-history-paused]').textContent?.trim()).toBe('Paused');
+		expect(element<HTMLButtonElement>('[data-chat-history-clear-all]').disabled).toBe(false);
+
+		// Per-channel clear confirmation: cancel does nothing, confirm deletes channel and updates stats.
+		await click('[data-chat-history-clear-channel="2"]');
+		expect(element('[data-chat-history-confirm-dialog]').textContent).toContain(
+			'Clear history for 釈迦?'
+		);
+		[...document.querySelectorAll<HTMLButtonElement>('[data-chat-history-confirm-dialog] button')]
+			.find((button) => button.textContent?.trim() === 'Cancel')!
+			.click();
+		await flushUi();
+		expect(native.clearChannelChatHistory).not.toHaveBeenCalled();
+
+		const afterChannelClear: ChatHistoryStats = {
+			db_bytes: 1_500_000,
+			wal_bytes: 0,
+			total_bytes: 1_500_000,
+			total_entries: 1200,
+			channels: initialStats.channels.filter((c) => c.broadcaster_id !== '2')
+		};
+		native.clearChannelChatHistory.mockResolvedValueOnce({
+			deleted_entries: 300,
+			stats: afterChannelClear
+		});
+		await click('[data-chat-history-clear-channel="2"]');
+		await click('[data-chat-history-confirm-action]');
+		expect(native.clearChannelChatHistory).toHaveBeenCalledWith('twitch', '2');
+		expect(element('[data-chat-history-status]').textContent?.trim()).toBe(
+			'Cleared 300 messages from 釈迦.'
+		);
+		expect(element('[data-chat-history-summary]').textContent?.trim()).toContain(
+			'1,200 messages across 5 channels'
+		);
+
+		// Clear all confirmation empties stats and disables Clear all.
+		native.clearAllChatHistory.mockResolvedValueOnce({
+			deleted_entries: 1200,
+			stats: {
+				db_bytes: 0,
+				wal_bytes: 0,
+				total_bytes: 0,
+				total_entries: 0,
+				channels: []
+			}
+		});
+		await click('[data-chat-history-clear-all]');
+		expect(element('[data-chat-history-confirm-dialog]').textContent).toContain(
+			'Clear all chat history?'
+		);
+		await click('[data-chat-history-confirm-action]');
+		expect(native.clearAllChatHistory).toHaveBeenCalledTimes(1);
+		expect(element('[data-chat-history-status]').textContent?.trim()).toBe(
+			'Cleared 1,200 messages across all channels.'
+		);
+		expect(element('[data-chat-history-summary]').textContent?.trim()).toBe(
+			'0 B on disk · No saved messages yet.'
+		);
+		expect(element<HTMLButtonElement>('[data-chat-history-clear-all]').disabled).toBe(true);
+		expect(document.querySelector('[data-chat-history-channels-toggle]')).toBeNull();
+
+		// Search surfaces the storage component in Settings search results.
+		await search('sqlite');
+		expect(
+			document.querySelector('[data-setting-row="chat.history_persistence_enabled"]')
+		).not.toBeNull();
+		expect(document.querySelector('[data-setting-action="chat-history-storage"]')).not.toBeNull();
+
+		// Error state on initial load offers Retry and recovers.
+		await unmount(component!);
+		native.getChatHistoryStats.mockRejectedValueOnce('Chat history database is unavailable.');
+		const target = document.createElement('div');
+		document.body.append(target);
+		component = mount(SettingsPage, { target });
+		await flushUi();
+		expect(element('[data-chat-history-error]').textContent?.trim()).toBe(
+			'Chat history database is unavailable.'
+		);
+		native.getChatHistoryStats.mockResolvedValueOnce({
+			db_bytes: 4096,
+			wal_bytes: 0,
+			total_bytes: 4096,
+			total_entries: 2,
+			channels: [
+				{
+					provider: 'twitch',
+					broadcaster_id: '1',
+					login: 'maya',
+					display_name: 'Maya',
+					entry_count: 2
+				}
+			]
+		});
+		await click('[data-chat-history-retry]');
+		expect(element('[data-chat-history-summary]').textContent?.trim()).toBe(
+			'4 KB on disk · 2 messages across 1 channel'
+		);
 	});
 });

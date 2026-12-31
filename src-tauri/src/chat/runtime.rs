@@ -102,6 +102,10 @@ impl ChatRuntime {
             .ok_or_else(|| "chat engine is not running".into())
     }
 
+    pub(crate) fn provider_id(&self, name: &str) -> Option<ProviderId> {
+        self.registry.get(name).ok().map(|provider| provider.id())
+    }
+
     pub(crate) fn provider(
         &self,
         name: &str,
@@ -783,6 +787,83 @@ pub async fn load_older_channel_history(
             request.limit,
         )
         .await
+}
+
+#[tauri::command]
+pub async fn get_chat_history_stats(
+    app: AppHandle,
+) -> Result<crate::chat_history_db::ChatHistoryStats, String> {
+    let writer = app
+        .try_state::<crate::chat_history_db::ChatHistoryWriter>()
+        .ok_or_else(|| "Chat history database is unavailable.".to_owned())?
+        .inner()
+        .clone();
+    if !writer.is_available() {
+        return Err("Chat history database is unavailable.".to_owned());
+    }
+    writer.flush().await;
+    let db = writer.db().clone();
+    tauri::async_runtime::spawn_blocking(move || db.stats())
+        .await
+        .map_err(|error| format!("Failed to read chat history stats: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn clear_channel_chat_history(
+    provider: String,
+    broadcaster_id: String,
+    app: AppHandle,
+) -> Result<crate::chat_history_db::ClearHistoryOutcome, String> {
+    let provider_trimmed = provider.trim().to_ascii_lowercase();
+    let broadcaster_trimmed = broadcaster_id.trim().to_owned();
+    if provider_trimmed.is_empty() || broadcaster_trimmed.is_empty() {
+        return Err("Channel reference is incomplete.".to_owned());
+    }
+    let writer = app
+        .try_state::<crate::chat_history_db::ChatHistoryWriter>()
+        .ok_or_else(|| "Chat history database is unavailable.".to_owned())?
+        .inner()
+        .clone();
+    let outcome = writer
+        .clear_channel(provider_trimmed.clone(), broadcaster_trimmed.clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(runtime) = app.try_state::<ChatRuntime>() {
+        if let (Ok(engine), Some(provider_id)) =
+            (runtime.current(), runtime.provider_id(&provider_trimmed))
+        {
+            engine
+                .clear_channel_history(
+                    provider_id,
+                    &broadcaster_trimmed,
+                    outcome.cleared_login.as_deref(),
+                )
+                .await;
+        }
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn clear_all_chat_history(
+    app: AppHandle,
+) -> Result<crate::chat_history_db::ClearHistoryOutcome, String> {
+    let writer = app
+        .try_state::<crate::chat_history_db::ChatHistoryWriter>()
+        .ok_or_else(|| "Chat history database is unavailable.".to_owned())?
+        .inner()
+        .clone();
+    let outcome = writer
+        .clear_all()
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(runtime) = app.try_state::<ChatRuntime>() {
+        if let Ok(engine) = runtime.current() {
+            engine.clear_all_history().await;
+        }
+    }
+    Ok(outcome)
 }
 
 #[tauri::command]

@@ -26,7 +26,8 @@ mod cache_db;
 pub mod chat;
 pub mod chat_history_db;
 use chat::runtime::{
-    acknowledge_chat, format_chat_timestamps, get_chat_engine_status, get_chat_feed_context,
+    acknowledge_chat, clear_all_chat_history, clear_channel_chat_history, format_chat_timestamps,
+    get_chat_engine_status, get_chat_feed_context, get_chat_history_stats,
     load_older_channel_history, load_older_user_history, post_system_message, subscribe_chat,
     subscribe_user_history, unsubscribe_chat, ChatRuntime,
 };
@@ -289,6 +290,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             subscribe_user_history,
             load_older_channel_history,
             load_older_user_history,
+            get_chat_history_stats,
+            clear_channel_chat_history,
+            clear_all_chat_history,
             post_system_message,
             unsubscribe_chat,
             chat::runtime::set_live_chat_visibility,
@@ -1280,6 +1284,12 @@ mod tests {
         assert!(generated.contains("DetailedModerationAuthState"));
         assert!(generated.contains("\"relaunch_after_update\""));
         assert!(generated.contains("\"reset_emote_usage\""));
+        assert!(generated.contains("\"get_chat_history_stats\""));
+        assert!(generated.contains("\"clear_channel_chat_history\""));
+        assert!(generated.contains("\"clear_all_chat_history\""));
+        assert!(generated.contains("ChatHistoryStats"));
+        assert!(generated.contains("ChannelHistoryStats"));
+        assert!(generated.contains("ClearHistoryOutcome"));
         assert!(generated.contains("EmoteSearchSortOrder"));
         assert!(generated.contains("LoginOutcome"));
         assert!(generated.contains("token: UserToken | null"));

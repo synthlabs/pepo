@@ -111,6 +111,38 @@ impl Coordinator {
         }
     }
 
+    pub(super) fn clear_room(&mut self, room: &RoomRoute) {
+        self.waiting.retain(|job| &job.room != room);
+        self.running.retain(|_, flight| {
+            if &flight.job.room == room {
+                flight.cancel.send_replace(true);
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(cursor) = self.rooms.get_mut(room) {
+            cursor.before = 0;
+        }
+    }
+
+    pub(super) fn clear_provider(&mut self, provider: super::ProviderId) {
+        self.waiting.retain(|job| job.room.provider != provider);
+        self.running.retain(|_, flight| {
+            if flight.job.room.provider == provider {
+                flight.cancel.send_replace(true);
+                false
+            } else {
+                true
+            }
+        });
+        for (room, cursor) in &mut self.rooms {
+            if room.provider == provider {
+                cursor.before = 0;
+            }
+        }
+    }
+
     pub(super) fn cancel_for_moderation(
         &mut self,
         room: &RoomRoute,

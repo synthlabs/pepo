@@ -162,7 +162,7 @@ for (const scenario of cases) {
 			};
 		})()`);
 		assert.equal(layout.overflow, false, scenario.name + ' page overflow');
-		assert.equal(layout.rows, 10, scenario.name + ' Chat essentials');
+		assert.equal(layout.rows, 11, scenario.name + ' Chat essentials');
 		assert.equal(
 			layout.direction,
 			layout.shellWidth < 640 ? 'row' : 'column',
@@ -1844,5 +1844,97 @@ test('account menu surfaces permissions update status, deep-links to App setting
 		await evaluate(`document.activeElement?.hasAttribute('data-account-menu-settings')`),
 		true,
 		'Back falls back to focusing Settings once permissions update item is gone'
+	);
+});
+
+test('chat history settings toggle, storage stats, per-channel clear, and clear-all flow', async ({
+	app
+}) => {
+	const { evaluate, page, waitFor } = app;
+	await app.viewport(960, 800);
+	await app.page.goto('/app?harness=settings&open=true&theme=dark', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor(`!!document.querySelector('[data-account-menu-trigger]')`);
+
+	await evaluate(`(() => {
+		window.settingsNative.chatHistoryStats = {
+			db_bytes: 2 * 1024 * 1024,
+			wal_bytes: 512 * 1024,
+			total_bytes: 2_621_440,
+			total_entries: 1500,
+			channels: [
+				{ provider: 'twitch', broadcaster_id: '1', login: 'maya', display_name: 'Maya', entry_count: 900 },
+				{ provider: 'twitch', broadcaster_id: '2', login: 'shaka', display_name: '釈迦', entry_count: 300 },
+				{ provider: 'twitch', broadcaster_id: '3', login: 'alpha', display_name: 'Alpha', entry_count: 100 },
+				{ provider: 'twitch', broadcaster_id: '4', login: 'beta', display_name: 'Beta', entry_count: 80 },
+				{ provider: 'twitch', broadcaster_id: '5', login: 'gamma', display_name: 'Gamma', entry_count: 70 },
+				{ provider: 'twitch', broadcaster_id: '6', login: 'delta', display_name: 'Delta', entry_count: 50 }
+			]
+		};
+	})()`);
+
+	// Open Settings directly via account menu.
+	await page.locator('[data-account-menu-trigger]').click();
+	await waitFor(`!!document.querySelector('[data-account-menu-settings]')`);
+	await page.locator('[data-account-menu-settings]').click();
+	await waitFor(`!!document.querySelector('[data-chat-history-summary]')`);
+
+	assert.equal(
+		await evaluate(`document.querySelector('[data-chat-history-summary]')?.textContent?.trim()`),
+		'2.5 MB on disk · 1,500 messages across 6 channels'
+	);
+
+	// Toggle Save chat history off: shows Paused pill, preserves saved stats and clear controls.
+	await page.locator('#setting-chat-history_persistence_enabled').click();
+	await waitFor(`!!document.querySelector('[data-chat-history-paused]')`);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('[data-chat-history-clear-all]')?.hasAttribute('disabled')`
+		),
+		false,
+		'Clear all remains enabled while persistence is paused'
+	);
+
+	// Expand channel breakdown, filter to shaka, and clear that channel with confirmation.
+	await page.locator('[data-chat-history-channels-toggle]').click();
+	await waitFor(`document.querySelectorAll('[data-chat-history-channel-row]').length === 6`);
+	await page.locator('[data-chat-history-channel-filter]').fill('shaka');
+	await waitFor(`document.querySelectorAll('[data-chat-history-channel-row]').length === 1`);
+
+	await page.locator('[data-chat-history-clear-channel="2"]').click();
+	await waitFor(`!!document.querySelector('[data-chat-history-confirm-dialog]')`);
+	await page.locator('[data-chat-history-confirm-action]').click();
+	await waitFor(
+		`document.querySelector('[data-chat-history-status]')?.textContent?.includes('Cleared 300 messages from 釈迦.')`
+	);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('[data-chat-history-summary]')?.textContent?.includes('1,200 messages across 5 channels')`
+		),
+		true
+	);
+
+	// Clear all with confirmation and verify empty state and zero overflow on narrow viewport.
+	await page.locator('[data-chat-history-clear-all]').click();
+	await waitFor(`!!document.querySelector('[data-chat-history-confirm-dialog]')`);
+	await page.locator('[data-chat-history-confirm-action]').click();
+	await waitFor(
+		`document.querySelector('[data-chat-history-summary]')?.textContent?.trim() === '0 B on disk · No saved messages yet.'`
+	);
+	assert.equal(
+		await evaluate(
+			`document.querySelector('[data-chat-history-clear-all]')?.hasAttribute('disabled')`
+		),
+		true,
+		'Clear all is disabled when no saved messages remain'
+	);
+
+	await app.viewport(375, 800);
+	await evaluate('new Promise(requestAnimationFrame)');
+	assert.equal(
+		await evaluate(`document.documentElement.scrollWidth <= innerWidth`),
+		true,
+		'Chat history settings have no horizontal overflow at 375px'
 	);
 });

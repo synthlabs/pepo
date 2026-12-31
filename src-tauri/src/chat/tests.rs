@@ -3637,4 +3637,405 @@ mod sqlite_persistence_tests {
 
         writer.shutdown_blocking();
     }
+
+    #[tokio::test]
+    async fn clear_channel_history_evicts_ram_resets_channel_and_user_feeds_and_preserves_other_channels(
+    ) {
+        let (_dir, db) = temp_db("clear-channel-history");
+        let writer = new_writer(&db, true);
+
+        // Seed beta into SQLite, then restart so beta is evicted from RAM while still in SQLite.
+        let seed_engine =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "viewer");
+        assert!(seed_engine.insert(make_chat(
+            "b2",
+            "beta",
+            "beta-1",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:01Z",
+            "hello beta 1",
+        )));
+        assert!(seed_engine.insert(make_chat(
+            "b2",
+            "beta",
+            "beta-2",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:02Z",
+            "hello beta 2",
+        )));
+        seed_engine.shutdown();
+        writer.flush().await;
+
+        let engine =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "viewer");
+        let alpha_room = room_info("b1", "alpha");
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "alpha-1",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:03Z",
+            "hello alpha 1",
+        )));
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "alpha-2",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:04Z",
+            "hello alpha 2",
+        )));
+        writer.flush().await;
+
+        let stats_before = db.stats().unwrap();
+        assert_eq!(stats_before.total_entries, 4);
+        assert_eq!(stats_before.channels.len(), 2);
+
+        // Open active alpha room feed, unaffected beta room feed, channel user feed, and all-channels user feed.
+        let main_ctx = engine.feed_context("main");
+        let alpha_req = ChatFeedRequest {
+            epoch: main_ctx.epoch,
+            revision: 1,
+        };
+        let (_info, alpha_feed) = prepare_feed(
+            &engine,
+            ProviderId::TWITCH,
+            "main",
+            &alpha_req,
+            "alpha".to_owned(),
+            std::future::ready(Ok(alpha_room)),
+        )
+        .await
+        .unwrap();
+        let _ = alpha_feed.poll();
+
+        let beta_feed =
+            engine.subscribe_provider(ProviderId::TWITCH, FeedScope::Channel("beta".to_owned()));
+        let _ = beta_feed.poll();
+
+        let target = UserHistoryTarget {
+            user_id: Some("u1".to_owned()),
+            login: "chatter1".to_owned(),
+        };
+        let card1_ctx = engine.feed_context("card-channel");
+        let card1_req = ChatFeedRequest {
+            epoch: card1_ctx.epoch,
+            revision: 1,
+        };
+        assert!(engine.begin_request("card-channel", &card1_req));
+        let user_alpha_feed = engine
+            .prepare_user_history_feed(
+                ProviderId::TWITCH,
+                "card-channel",
+                &card1_req,
+                UserHistoryScope::Channel {
+                    channel_id: "b1".to_owned(),
+                    channel_login: "alpha".to_owned(),
+                },
+                target.clone(),
+            )
+            .await
+            .unwrap();
+        let _ = user_alpha_feed.poll();
+
+        let card2_ctx = engine.feed_context("card-all");
+        let card2_req = ChatFeedRequest {
+            epoch: card2_ctx.epoch,
+            revision: 1,
+        };
+        assert!(engine.begin_request("card-all", &card2_req));
+        let user_all_feed = engine
+            .prepare_user_history_feed(
+                ProviderId::TWITCH,
+                "card-all",
+                &card2_req,
+                UserHistoryScope::All,
+                target,
+            )
+            .await
+            .unwrap();
+        let initial_all = user_all_feed.poll();
+        let FeedEvent::Snapshot {
+            messages: initial_all_msgs,
+            pagination: initial_all_pag,
+        } = &initial_all[0].event
+        else {
+            panic!("expected snapshot for all-scope user feed");
+        };
+        assert_eq!(initial_all_msgs.len(), 4);
+        assert_eq!(initial_all_pag.as_ref().unwrap().total_count, Some(4));
+
+        // Clear alpha via writer barrier + engine clear.
+        let outcome = writer
+            .clear_channel("twitch".to_owned(), "b1".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(outcome.deleted_entries, 2);
+        assert_eq!(outcome.cleared_login.as_deref(), Some("alpha"));
+        assert_eq!(outcome.stats.total_entries, 2);
+        assert_eq!(outcome.stats.channels.len(), 1);
+        assert_eq!(outcome.stats.channels[0].broadcaster_id, "b2");
+
+        engine
+            .clear_channel_history(ProviderId::TWITCH, "b1", outcome.cleared_login.as_deref())
+            .await;
+
+        assert!(engine.history_for(ProviderId::TWITCH, "alpha").is_empty());
+        assert!(!engine
+            .state
+            .lock()
+            .unwrap()
+            .hydrated_rooms
+            .contains(&(ProviderId::TWITCH, "b1".to_owned())));
+
+        // Alpha channel feed receives empty Reset with persistence pagination intact.
+        let alpha_frames = alpha_feed.poll();
+        assert_eq!(alpha_frames.len(), 1);
+        let FeedEvent::Reset {
+            messages,
+            pagination,
+        } = &alpha_frames[0].event
+        else {
+            panic!("expected Reset on cleared channel feed");
+        };
+        assert!(messages.is_empty());
+        assert_eq!(
+            *pagination,
+            Some(FeedPagination {
+                oldest_cursor: None,
+                has_more: false,
+                total_count: None,
+                deleted_count: None,
+            })
+        );
+
+        // Beta channel feed was unaffected.
+        assert!(beta_feed.poll().is_empty());
+
+        // Channel-scoped user feed receives empty Reset with zeroed counts.
+        let user_alpha_frames = user_alpha_feed.poll();
+        assert_eq!(user_alpha_frames.len(), 1);
+        let FeedEvent::Reset {
+            messages,
+            pagination,
+        } = &user_alpha_frames[0].event
+        else {
+            panic!("expected Reset on cleared channel user feed");
+        };
+        assert!(messages.is_empty());
+        assert_eq!(
+            *pagination,
+            Some(FeedPagination {
+                oldest_cursor: None,
+                has_more: false,
+                total_count: Some(0),
+                deleted_count: Some(0),
+            })
+        );
+
+        // All-channels user feed re-snapshots from SQLite + RAM, keeping evicted beta messages.
+        let user_all_frames = user_all_feed.poll();
+        assert_eq!(user_all_frames.len(), 1);
+        let FeedEvent::Reset {
+            messages,
+            pagination,
+        } = &user_all_frames[0].event
+        else {
+            panic!("expected Reset on all-scope user feed");
+        };
+        let remaining_ids: Vec<_> = messages.iter().map(ChatTimelineEntry::message_id).collect();
+        assert_eq!(remaining_ids, vec!["beta-1", "beta-2"]);
+        let all_pag = pagination
+            .as_ref()
+            .expect("persisted pagination on all-scope Reset");
+        assert_eq!(all_pag.total_count, Some(2));
+        assert_eq!(all_pag.deleted_count, Some(0));
+        assert!(!all_pag.has_more);
+
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn clear_all_history_resets_persisted_rooms_and_feeds_and_works_when_disabled() {
+        let (_dir, db) = temp_db("clear-all-history");
+        let writer = new_writer(&db, true);
+        let engine =
+            engine_with_history(ChatSettings::default(), writer.clone(), "acc-1", "viewer");
+        let dev_provider = ProviderId::new("dev");
+        engine.configure_provider_persistence(dev_provider, false);
+
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:01Z",
+            "alpha msg",
+        )));
+        assert!(engine.insert(make_chat(
+            "b2",
+            "beta",
+            "m2",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:02Z",
+            "beta msg",
+        )));
+        assert!(engine.insert_entry_for(
+            dev_provider,
+            ChatTimelineEntry::Chat(make_chat(
+                "dev-b1",
+                "devroom",
+                "dev-1",
+                "u1",
+                "chatter1",
+                "Chatter1",
+                "2026-12-27T10:00:03Z",
+                "dev msg",
+            ))
+        ));
+        writer.flush().await;
+
+        let alpha_feed =
+            engine.subscribe_provider(ProviderId::TWITCH, FeedScope::Channel("alpha".to_owned()));
+        let _ = alpha_feed.poll();
+        let dev_feed =
+            engine.subscribe_provider(dev_provider, FeedScope::Channel("devroom".to_owned()));
+        let _ = dev_feed.poll();
+        let user_feed = engine.subscribe_provider(
+            ProviderId::TWITCH,
+            FeedScope::User {
+                scope: UserHistoryScope::All,
+                target: UserHistoryTarget {
+                    user_id: Some("u1".to_owned()),
+                    login: "chatter1".to_owned(),
+                },
+            },
+        );
+        let _ = user_feed.poll();
+
+        // Disable persistence: new live message is RAM-only, existing SQLite data stays intact.
+        engine.configure(ChatSettings {
+            history_persistence_enabled: false,
+            ..ChatSettings::default()
+        });
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m3-ram-only",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:04Z",
+            "ram only",
+        )));
+        let _ = alpha_feed.poll();
+        let _ = user_feed.poll();
+        writer.flush().await;
+        assert_eq!(db.stats().unwrap().total_entries, 2);
+
+        // Clear all while persistence is disabled: deletes SQLite, clears Twitch RAM/feeds, leaves dev intact.
+        let outcome = writer.clear_all().await.unwrap();
+        assert_eq!(outcome.deleted_entries, 2);
+        assert_eq!(outcome.stats.total_entries, 0);
+        assert!(outcome.stats.channels.is_empty());
+
+        engine.clear_all_history().await;
+        assert!(engine.history_for(ProviderId::TWITCH, "alpha").is_empty());
+        assert!(engine.history_for(ProviderId::TWITCH, "beta").is_empty());
+        assert_eq!(engine.history_for(dev_provider, "devroom").len(), 1);
+        assert!(dev_feed.poll().is_empty());
+
+        let alpha_frames = alpha_feed.poll();
+        assert_eq!(alpha_frames.len(), 1);
+        assert!(matches!(
+            &alpha_frames[0].event,
+            FeedEvent::Reset {
+                messages,
+                pagination: None
+            } if messages.is_empty()
+        ));
+        let user_frames = user_feed.poll();
+        assert_eq!(user_frames.len(), 1);
+        assert!(matches!(
+            &user_frames[0].event,
+            FeedEvent::Reset {
+                messages,
+                pagination: None
+            } if messages.is_empty()
+        ));
+
+        // Re-enable persistence, persist a new message, and verify clear_all emits persisted pagination Reset.
+        engine.configure(ChatSettings {
+            history_persistence_enabled: true,
+            ..ChatSettings::default()
+        });
+        assert!(engine.insert(make_chat(
+            "b1",
+            "alpha",
+            "m4-persisted",
+            "u1",
+            "chatter1",
+            "Chatter1",
+            "2026-12-27T10:00:05Z",
+            "persisted again",
+        )));
+        let _ = alpha_feed.poll();
+        let _ = user_feed.poll();
+        let outcome2 = writer.clear_all().await.unwrap();
+        assert_eq!(outcome2.deleted_entries, 1);
+        assert_eq!(outcome2.stats.total_entries, 0);
+        engine.clear_all_history().await;
+
+        let alpha_frames2 = alpha_feed.poll();
+        let FeedEvent::Reset {
+            messages,
+            pagination,
+        } = &alpha_frames2[0].event
+        else {
+            panic!("expected Reset on channel feed");
+        };
+        assert!(messages.is_empty());
+        assert_eq!(
+            *pagination,
+            Some(FeedPagination {
+                oldest_cursor: None,
+                has_more: false,
+                total_count: None,
+                deleted_count: None,
+            })
+        );
+
+        let user_frames2 = user_feed.poll();
+        let FeedEvent::Reset {
+            messages,
+            pagination,
+        } = &user_frames2[0].event
+        else {
+            panic!("expected Reset on user feed");
+        };
+        assert!(messages.is_empty());
+        assert_eq!(
+            *pagination,
+            Some(FeedPagination {
+                oldest_cursor: None,
+                has_more: false,
+                total_count: Some(0),
+                deleted_count: Some(0),
+            })
+        );
+
+        writer.shutdown_blocking();
+    }
 }

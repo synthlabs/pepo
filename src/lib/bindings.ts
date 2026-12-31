@@ -11,6 +11,9 @@ export const commands = {
 	subscribeUserHistory: (scope: ChatUserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
 	loadOlderChannelHistory: (request: LoadOlderChannelHistoryRequest, options?: InvokeOptions) => typedError<ChatHistoryPage, string>(__TAURI_INVOKE("load_older_channel_history", { request }, options)),
 	loadOlderUserHistory: (request: LoadOlderUserHistoryRequest, options?: InvokeOptions) => typedError<ChatHistoryPage, string>(__TAURI_INVOKE("load_older_user_history", { request }, options)),
+	getChatHistoryStats: (options?: InvokeOptions) => typedError<ChatHistoryStats, string>(__TAURI_INVOKE("get_chat_history_stats", undefined, options)),
+	clearChannelChatHistory: (provider: string, broadcasterId: string, options?: InvokeOptions) => typedError<ClearHistoryOutcome, string>(__TAURI_INVOKE("clear_channel_chat_history", { provider, broadcasterId }, options)),
+	clearAllChatHistory: (options?: InvokeOptions) => typedError<ClearHistoryOutcome, string>(__TAURI_INVOKE("clear_all_chat_history", undefined, options)),
 	postSystemMessage: (provider: string, room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { provider, room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
 	setLiveChatVisibility: (room: ChatRoomRef | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("set_live_chat_visibility", { room }, options)),
@@ -205,6 +208,14 @@ export type ChannelCacheSettings = {
 	user_lookup_chunk_size: number,
 };
 
+export type ChannelHistoryStats = {
+	provider: string,
+	broadcaster_id: string,
+	login: string,
+	display_name: string,
+	entry_count: number,
+};
+
 export type ChannelMessage = {
 	ts: string,
 	formatted_time?: string,
@@ -317,6 +328,14 @@ export type ChatHistoryPage = {
 	timestamp_format: ChatTimestampFormat,
 };
 
+export type ChatHistoryStats = {
+	db_bytes: number,
+	wal_bytes: number,
+	total_bytes: number,
+	total_entries: number,
+	channels: ChannelHistoryStats[],
+};
+
 export type ChatRoomInfo = {
 	broadcaster_id: string,
 	broadcaster_login: string,
@@ -414,6 +433,11 @@ export type ChatUserHistoryScope = { type: "channel"; provider: string; channel_
 export type CheerFragment = {
 	index: number,
 	text: string,
+};
+
+export type ClearHistoryOutcome = {
+	deleted_entries: number,
+	stats: ChatHistoryStats,
 };
 
 export type DeletedMessageDisplayMode = "muted" | "marker" | "remove";
