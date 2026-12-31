@@ -476,6 +476,8 @@ pub type SessionNotificationsPublisher = Arc<dyn Fn(SessionNotificationsState) +
 pub type ModerationCapabilitiesPublisher =
     Arc<dyn Fn(moderation::ModerationCapabilitiesState) + Send + Sync>;
 pub type MainWindowVisibilityProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+type RoomKey = (ProviderId, String);
+type RoomHydrationLock = Arc<tokio::sync::Mutex<()>>;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -500,7 +502,7 @@ pub struct ChatEngine {
     main_window_visibility: Option<MainWindowVisibilityProbe>,
     eviction_generation: AtomicU64,
     history_writer: Option<ChatHistoryWriter>,
-    hydration_locks: tokio::sync::Mutex<HashMap<(ProviderId, String), Arc<tokio::sync::Mutex<()>>>>,
+    hydration_locks: tokio::sync::Mutex<HashMap<RoomKey, RoomHydrationLock>>,
 }
 
 impl ChatEngine {
@@ -1516,7 +1518,7 @@ impl ChatEngine {
         enum HydrationPlan {
             Skip,
             ProbeFront {
-                front: store::RoomFrontEntry,
+                front: Box<store::RoomFrontEntry>,
             },
             Hydrate {
                 limit: usize,
@@ -1527,9 +1529,10 @@ impl ChatEngine {
 
         let plan = {
             let mut state = self.state.lock().unwrap();
-            if !state.request_pending(owner, request) || !state.should_persist(provider) {
-                HydrationPlan::Skip
-            } else if state.hydrated_rooms.contains(&room_key) {
+            if !state.request_pending(owner, request)
+                || !state.should_persist(provider)
+                || state.hydrated_rooms.contains(&room_key)
+            {
                 HydrationPlan::Skip
             } else {
                 let limit = state.settings.message_limit;
@@ -1547,7 +1550,9 @@ impl ChatEngine {
                             state.hydrated_rooms.insert(room_key.clone());
                             HydrationPlan::Skip
                         } else {
-                            HydrationPlan::ProbeFront { front }
+                            HydrationPlan::ProbeFront {
+                                front: Box::new(front),
+                            }
                         }
                     } else {
                         state.hydrated_rooms.insert(room_key.clone());
@@ -1577,7 +1582,7 @@ impl ChatEngine {
                 let lookup_id = broadcaster_id.to_owned();
                 let lookup_login = info.broadcaster_login.clone();
                 let front_message_id = front.entry.message_id().to_owned();
-                let front_kind = match front.entry {
+                let front_kind = match &front.entry {
                     ChatTimelineEntry::Chat(_) => DbHistoryEntryKind::Chat,
                     ChatTimelineEntry::System(_) => DbHistoryEntryKind::System,
                 };
@@ -2358,7 +2363,7 @@ impl ChatEngine {
     }
 
     pub async fn clear_all_history(self: &Arc<Self>) {
-        let mut room_locks: Vec<((ProviderId, String), Arc<tokio::sync::Mutex<()>>)> = {
+        let mut room_locks: Vec<(RoomKey, RoomHydrationLock)> = {
             let locks = self.hydration_locks.lock().await;
             locks
                 .iter()

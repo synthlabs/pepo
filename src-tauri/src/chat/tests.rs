@@ -2160,6 +2160,7 @@ mod sqlite_persistence_tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_chat(
         broadcaster_id: &str,
         login: &str,

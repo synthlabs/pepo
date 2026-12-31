@@ -451,88 +451,88 @@ enum WorkItem {
 
 fn run_worker(inner: Arc<ChatHistoryWriterInner>) {
     loop {
-        let work =
-            {
-                let mut state = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if state.barriers.front().is_some_and(|barrier| {
-                        state.committed_generation >= barrier.target_generation
-                    }) {
-                        let barrier = state.barriers.pop_front().unwrap();
-                        break WorkItem::Barrier(barrier.kind);
-                    }
-
-                    if !state.ops.is_empty() {
-                        let pending_barrier_target = state
-                            .barriers
-                            .front()
-                            .map(|barrier| barrier.target_generation);
-                        let elapsed = state
-                            .first_op_at
-                            .is_some_and(|at| at.elapsed() >= inner.config.flush_window);
-                        let should_drain = state.ops.len() >= inner.config.batch_cap
-                            || pending_barrier_target.is_some()
-                            || state.flush_now
-                            || state.shutting_down
-                            || elapsed;
-
-                        if should_drain {
-                            // Never drain past the front barrier's generation so writes enqueued
-                            // after a clear barrier do not commit before the clear executes.
-                            let max_by_barrier = pending_barrier_target
-                                .map(|target| {
-                                    target.saturating_sub(state.committed_generation) as usize
-                                })
-                                .unwrap_or(usize::MAX);
-                            let count = state
-                                .ops
-                                .len()
-                                .min(inner.config.batch_cap)
-                                .min(max_by_barrier);
-                            if count > 0 {
-                                let ops: Vec<HistoryWriteOp> = state.ops.drain(..count).collect();
-                                let end_generation = state.committed_generation + ops.len() as u64;
-                                state.in_flight_batch = true;
-                                let had_drops_before_batch = state.drops_since_last_commit > 0;
-                                state.drops_since_last_commit = 0;
-                                if state.ops.is_empty() {
-                                    state.first_op_at = None;
-                                    state.flush_now = false;
-                                } else {
-                                    state.first_op_at = Some(Instant::now());
-                                }
-                                inner
-                                    .metrics
-                                    .queue_depth
-                                    .store(state.ops.len(), Ordering::Relaxed);
-                                break WorkItem::Batch {
-                                    ops,
-                                    end_generation,
-                                    had_drops_before_batch,
-                                };
-                            }
-                        }
-
-                        let remaining = state
-                            .first_op_at
-                            .map(|at| inner.config.flush_window.saturating_sub(at.elapsed()))
-                            .unwrap_or(inner.config.flush_window);
-                        let (next_state, _) = inner
-                            .wake
-                            .wait_timeout(state, remaining)
-                            .unwrap_or_else(|e| e.into_inner());
-                        state = next_state;
-                        continue;
-                    }
-
-                    if state.shutting_down && state.barriers.is_empty() {
-                        state.worker_exited = true;
-                        break WorkItem::Exit;
-                    }
-
-                    state = inner.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+        let work = {
+            let mut state = inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let committed_generation = state.committed_generation;
+                if let Some(barrier) = state
+                    .barriers
+                    .pop_front_if(|barrier| committed_generation >= barrier.target_generation)
+                {
+                    break WorkItem::Barrier(barrier.kind);
                 }
-            };
+
+                if !state.ops.is_empty() {
+                    let pending_barrier_target = state
+                        .barriers
+                        .front()
+                        .map(|barrier| barrier.target_generation);
+                    let elapsed = state
+                        .first_op_at
+                        .is_some_and(|at| at.elapsed() >= inner.config.flush_window);
+                    let should_drain = state.ops.len() >= inner.config.batch_cap
+                        || pending_barrier_target.is_some()
+                        || state.flush_now
+                        || state.shutting_down
+                        || elapsed;
+
+                    if should_drain {
+                        // Never drain past the front barrier's generation so writes enqueued
+                        // after a clear barrier do not commit before the clear executes.
+                        let max_by_barrier = pending_barrier_target
+                            .map(|target| {
+                                target.saturating_sub(state.committed_generation) as usize
+                            })
+                            .unwrap_or(usize::MAX);
+                        let count = state
+                            .ops
+                            .len()
+                            .min(inner.config.batch_cap)
+                            .min(max_by_barrier);
+                        if count > 0 {
+                            let ops: Vec<HistoryWriteOp> = state.ops.drain(..count).collect();
+                            let end_generation = state.committed_generation + ops.len() as u64;
+                            state.in_flight_batch = true;
+                            let had_drops_before_batch = state.drops_since_last_commit > 0;
+                            state.drops_since_last_commit = 0;
+                            if state.ops.is_empty() {
+                                state.first_op_at = None;
+                                state.flush_now = false;
+                            } else {
+                                state.first_op_at = Some(Instant::now());
+                            }
+                            inner
+                                .metrics
+                                .queue_depth
+                                .store(state.ops.len(), Ordering::Relaxed);
+                            break WorkItem::Batch {
+                                ops,
+                                end_generation,
+                                had_drops_before_batch,
+                            };
+                        }
+                    }
+
+                    let remaining = state
+                        .first_op_at
+                        .map(|at| inner.config.flush_window.saturating_sub(at.elapsed()))
+                        .unwrap_or(inner.config.flush_window);
+                    let (next_state, _) = inner
+                        .wake
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next_state;
+                    continue;
+                }
+
+                if state.shutting_down && state.barriers.is_empty() {
+                    state.worker_exited = true;
+                    break WorkItem::Exit;
+                }
+
+                state = inner.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        };
 
         match work {
             WorkItem::Batch {
