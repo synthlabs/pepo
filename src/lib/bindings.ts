@@ -10,6 +10,7 @@ export const commands = {
 	subscribeChat: (room: ChatRoomRef, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<ChatRoomInfo, string>(__TAURI_INVOKE("subscribe_chat", { room, request, onEvent }, options)),
 	subscribeUserHistory: (scope: ChatUserHistoryScope, target: UserHistoryTarget, request: ChatFeedRequest, onEvent: Channel<FeedFrame>, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("subscribe_user_history", { scope, target, request, onEvent }, options)),
 	loadOlderChannelHistory: (request: LoadOlderChannelHistoryRequest, options?: InvokeOptions) => typedError<ChatHistoryPage, string>(__TAURI_INVOKE("load_older_channel_history", { request }, options)),
+	loadOlderUserHistory: (request: LoadOlderUserHistoryRequest, options?: InvokeOptions) => typedError<ChatHistoryPage, string>(__TAURI_INVOKE("load_older_user_history", { request }, options)),
 	postSystemMessage: (provider: string, room: ChatRoomInfo, input: SystemMessageInput, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("post_system_message", { provider, room, input }, options)),
 	unsubscribeChat: (request: ChatFeedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("unsubscribe_chat", { request }, options),
 	setLiveChatVisibility: (room: ChatRoomRef | null, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("set_live_chat_visibility", { room }, options)),
@@ -545,6 +546,8 @@ export type FeedFrame = {
 export type FeedPagination = {
 	oldest_cursor: number | null,
 	has_more: boolean,
+	total_count?: number | null,
+	deleted_count?: number | null,
 };
 
 export type Fragment = ({ Text: TextFragment }) & { Cheer?: never; Emote?: never; Mention?: never } | ({ Emote: EmoteFragment }) & { Cheer?: never; Mention?: never; Text?: never } | ({ Cheer: CheerFragment }) & { Emote?: never; Mention?: never; Text?: never } | ({ Mention: MentionFragment }) & { Cheer?: never; Emote?: never; Text?: never };
@@ -554,7 +557,7 @@ export type GoLiveChannel = {
 	login: string,
 };
 
-export type HistoryCursor = { type: "entry_id"; entry_id: number } | { type: "message"; kind: HistoryEntryKind; message_id: string; ts?: string | null };
+export type HistoryCursor = { type: "entry_id"; entry_id: number } | { type: "message"; kind: HistoryEntryKind; message_id: string; ts?: string | null; broadcaster_id?: string | null };
 
 export type HistoryEntryKind = "chat" | "system";
 
@@ -575,6 +578,14 @@ export type LoadOlderChannelHistoryRequest = {
 	channel_login: string,
 	before_cursor: HistoryCursor,
 	limit?: number | null,
+};
+
+export type LoadOlderUserHistoryRequest = {
+	scope: ChatUserHistoryScope,
+	target: UserHistoryTarget,
+	before_cursor: HistoryCursor,
+	limit?: number | null,
+	provider?: string | null,
 };
 
 export type LoginOutcome = { kind: "authorized"; token: UserToken } | { kind: "cancelled" };

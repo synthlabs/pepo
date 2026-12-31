@@ -20,7 +20,8 @@ use super::schema::{self, CompactFragment, ENTRY_KIND_CHAT, ENTRY_KIND_SYSTEM};
 use super::{
     append_suffix, ChannelHistoryStats, ChannelLookup, ChatHistoryDb, ChatHistoryError,
     ChatHistoryStats, ClearHistoryOutcome, HistoryEntryKind, HistoryPage, HistoryWriteOp,
-    PersistedTimelineEntry, RoomHistoryBefore, WriteBatchReport,
+    PersistedTimelineEntry, RoomHistoryBefore, UserHistoryBefore, UserHistorySnapshotPage,
+    WriteBatchReport,
 };
 
 #[derive(Default)]
@@ -414,6 +415,174 @@ impl ChatHistoryDb {
 
         let rows = load_raw_entries_by_ids(&reader, &entry_ids)?;
         hydrate_page(&reader, rows, has_more)
+    }
+
+    pub fn read_user_history_snapshot(
+        &self,
+        provider: &str,
+        scope: &UserHistoryScope,
+        target: &UserHistoryTarget,
+        limit: usize,
+    ) -> Result<UserHistorySnapshotPage, ChatHistoryError> {
+        let reader = self.inner.readers.acquire()?;
+        let provider = normalize_provider(provider)?;
+        // A deferred read transaction pins one WAL snapshot across both count and page queries.
+        let tx = reader.unchecked_transaction()?;
+
+        let channel_fk = match scope {
+            UserHistoryScope::All => None,
+            UserHistoryScope::Channel {
+                channel_id,
+                channel_login,
+            } => {
+                let Some(fk) = resolve_channel_fk(
+                    &tx,
+                    &provider,
+                    ChannelLookup::new(channel_id, channel_login),
+                )?
+                else {
+                    tx.finish()?;
+                    return Ok(UserHistorySnapshotPage::default());
+                };
+                Some(fk)
+            }
+        };
+
+        let user_fks = resolve_user_fks(
+            &tx,
+            &provider,
+            target.user_id.as_deref().unwrap_or(""),
+            &target.login,
+        )?;
+        if user_fks.is_empty() {
+            tx.finish()?;
+            return Ok(UserHistorySnapshotPage::default());
+        }
+
+        let (total_count, deleted_count) = count_user_history(&tx, channel_fk, &user_fks)?;
+
+        let page = if limit == 0 {
+            HistoryPage {
+                has_more: total_count > 0,
+                ..HistoryPage::default()
+            }
+        } else {
+            let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+            let mut entry_ids =
+                query_user_history_entry_ids(&tx, channel_fk, &user_fks, None, fetch_limit)?;
+            let has_more = entry_ids.len() > limit;
+            if has_more {
+                entry_ids.truncate(limit);
+            }
+            if entry_ids.is_empty() {
+                HistoryPage::default()
+            } else {
+                let rows = load_raw_entries_by_ids(&tx, &entry_ids)?;
+                hydrate_page(&tx, rows, has_more)?
+            }
+        };
+
+        tx.finish()?;
+        Ok(UserHistorySnapshotPage {
+            page,
+            total_count,
+            deleted_count,
+        })
+    }
+
+    pub fn read_user_history_before(
+        &self,
+        provider: &str,
+        scope: &UserHistoryScope,
+        target: &UserHistoryTarget,
+        before: UserHistoryBefore<'_>,
+        limit: usize,
+    ) -> Result<HistoryPage, ChatHistoryError> {
+        match before {
+            UserHistoryBefore::EntryId(entry_id) => {
+                self.read_user_history(provider, scope, target, Some(entry_id), limit)
+            }
+            UserHistoryBefore::Message {
+                kind,
+                message_id,
+                ts,
+                broadcaster_id,
+            } => {
+                let reader = self.inner.readers.acquire()?;
+                if limit == 0 {
+                    return Ok(HistoryPage::default());
+                }
+                let provider = normalize_provider(provider)?;
+
+                let channel_fk = match scope {
+                    UserHistoryScope::All => None,
+                    UserHistoryScope::Channel {
+                        channel_id,
+                        channel_login,
+                    } => {
+                        let Some(fk) = resolve_channel_fk(
+                            &reader,
+                            &provider,
+                            ChannelLookup::new(channel_id, channel_login),
+                        )?
+                        else {
+                            return Ok(HistoryPage::default());
+                        };
+                        Some(fk)
+                    }
+                };
+
+                let user_fks = resolve_user_fks(
+                    &reader,
+                    &provider,
+                    target.user_id.as_deref().unwrap_or(""),
+                    &target.login,
+                )?;
+                if user_fks.is_empty() {
+                    return Ok(HistoryPage::default());
+                }
+
+                let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+                let mut entry_ids = if let Some(entry_id) = resolve_user_entry_id(
+                    &reader,
+                    &provider,
+                    channel_fk,
+                    &user_fks,
+                    kind,
+                    message_id,
+                    broadcaster_id,
+                )? {
+                    query_user_history_entry_ids(
+                        &reader,
+                        channel_fk,
+                        &user_fks,
+                        Some(entry_id),
+                        fetch_limit,
+                    )?
+                } else if let Some(ts_ms) = ts.and_then(|raw| schema::parse_ts_ms(raw).ok()) {
+                    query_user_history_entry_ids_before_ts(
+                        &reader,
+                        channel_fk,
+                        &user_fks,
+                        ts_ms,
+                        fetch_limit,
+                    )?
+                } else {
+                    return Ok(HistoryPage::default());
+                };
+
+                let has_more = entry_ids.len() > limit;
+                if has_more {
+                    entry_ids.truncate(limit);
+                }
+                if entry_ids.is_empty() {
+                    return Ok(HistoryPage::default());
+                }
+
+                let rows = load_raw_entries_by_ids(&reader, &entry_ids)?;
+                hydrate_page(&reader, rows, has_more)
+            }
+        }
     }
 
     pub fn stats(&self) -> Result<ChatHistoryStats, ChatHistoryError> {
@@ -1254,6 +1423,172 @@ fn query_user_history_entry_ids(
         "SELECT entry_id FROM timeline_entries WHERE {} \
          UNION \
          SELECT entry_id FROM system_message_users WHERE {} \
+         ORDER BY 1 DESC \
+         LIMIT ?{limit_param}",
+        chat_where.join(" AND "),
+        sys_where.join(" AND "),
+    );
+
+    let mut stmt = conn.prepare(&sql)?;
+    let ids = stmt
+        .query_map(params_from_iter(values), |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(ids)
+}
+
+fn count_user_history(
+    conn: &Connection,
+    channel_fk: Option<i64>,
+    user_fks: &[i64],
+) -> Result<(u64, u64), ChatHistoryError> {
+    let mut values: Vec<Value> = Vec::new();
+    let channel_param = channel_fk.map(|fk| {
+        values.push(Value::Integer(fk));
+        values.len()
+    });
+    let user_start = values.len() + 1;
+    for &user_fk in user_fks {
+        values.push(Value::Integer(user_fk));
+    }
+    let user_placeholders = sql_placeholders(user_start, user_fks.len());
+
+    let mut chat_where = Vec::new();
+    let mut sys_where = Vec::new();
+    if let Some(ch) = channel_param {
+        chat_where.push(format!("channel_fk = ?{ch}"));
+        sys_where.push(format!("channel_fk = ?{ch}"));
+    }
+    chat_where.push(format!("author_fk IN ({user_placeholders})"));
+    chat_where.push("author_fk IS NOT NULL".to_owned());
+    sys_where.push(format!("user_fk IN ({user_placeholders})"));
+
+    let chat_sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(deleted), 0) FROM timeline_entries WHERE {}",
+        chat_where.join(" AND ")
+    );
+    let (chat_count, deleted_count): (i64, i64) = {
+        let mut stmt = conn.prepare(&chat_sql)?;
+        stmt.query_row(params_from_iter(values.iter().cloned()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+    };
+
+    let sys_sql = format!(
+        "SELECT COUNT(DISTINCT entry_id) FROM system_message_users WHERE {}",
+        sys_where.join(" AND ")
+    );
+    let sys_count: i64 = {
+        let mut stmt = conn.prepare(&sys_sql)?;
+        stmt.query_row(params_from_iter(values), |row| row.get(0))?
+    };
+
+    let total = u64::try_from(chat_count)
+        .unwrap_or(0)
+        .saturating_add(u64::try_from(sys_count).unwrap_or(0));
+    let deleted = u64::try_from(deleted_count).unwrap_or(0);
+    Ok((total, deleted))
+}
+
+fn resolve_user_entry_id(
+    conn: &Connection,
+    provider: &str,
+    channel_fk: Option<i64>,
+    user_fks: &[i64],
+    kind: HistoryEntryKind,
+    message_id: &str,
+    broadcaster_id: Option<&str>,
+) -> Result<Option<i64>, ChatHistoryError> {
+    let message_id = message_id.trim();
+    if message_id.is_empty() {
+        return Ok(None);
+    }
+    if let Some(ch) = channel_fk {
+        return resolve_room_entry_id(conn, ch, kind, message_id);
+    }
+    if let Some(bid) = broadcaster_id.map(str::trim).filter(|bid| !bid.is_empty()) {
+        if let Some(ch) = resolve_channel_fk(conn, provider, ChannelLookup::by_id(bid))? {
+            return resolve_room_entry_id(conn, ch, kind, message_id);
+        }
+    }
+
+    let mut values: Vec<Value> = Vec::with_capacity(user_fks.len() + 2);
+    let user_placeholders = sql_placeholders(1, user_fks.len());
+    for &user_fk in user_fks {
+        values.push(Value::Integer(user_fk));
+    }
+    let kind_param = values.len() + 1;
+    let kind_code = match kind {
+        HistoryEntryKind::Chat => ENTRY_KIND_CHAT,
+        HistoryEntryKind::System => ENTRY_KIND_SYSTEM,
+    };
+    values.push(Value::Integer(kind_code));
+    let msg_param = values.len() + 1;
+    values.push(Value::Text(message_id.to_owned()));
+
+    let sql = match kind {
+        HistoryEntryKind::Chat => format!(
+            "SELECT entry_id FROM timeline_entries \
+             WHERE author_fk IN ({user_placeholders}) \
+               AND author_fk IS NOT NULL \
+               AND kind = ?{kind_param} \
+               AND message_id = ?{msg_param} \
+             ORDER BY entry_id DESC LIMIT 1"
+        ),
+        HistoryEntryKind::System => format!(
+            "SELECT t.entry_id FROM system_message_users s \
+             JOIN timeline_entries t ON t.entry_id = s.entry_id \
+             WHERE s.user_fk IN ({user_placeholders}) \
+               AND t.kind = ?{kind_param} \
+               AND t.message_id = ?{msg_param} \
+             ORDER BY t.entry_id DESC LIMIT 1"
+        ),
+    };
+    let mut stmt = conn.prepare(&sql)?;
+    Ok(stmt
+        .query_row(params_from_iter(values), |row| row.get(0))
+        .optional()?)
+}
+
+fn query_user_history_entry_ids_before_ts(
+    conn: &Connection,
+    channel_fk: Option<i64>,
+    user_fks: &[i64],
+    ts_ms: i64,
+    fetch_limit: i64,
+) -> Result<Vec<i64>, ChatHistoryError> {
+    let mut values: Vec<Value> = Vec::new();
+    let channel_param = channel_fk.map(|fk| {
+        values.push(Value::Integer(fk));
+        values.len()
+    });
+    let user_start = values.len() + 1;
+    for &user_fk in user_fks {
+        values.push(Value::Integer(user_fk));
+    }
+    let user_placeholders = sql_placeholders(user_start, user_fks.len());
+    values.push(Value::Integer(ts_ms));
+    let ts_param = values.len();
+    values.push(Value::Integer(fetch_limit));
+    let limit_param = values.len();
+
+    let mut chat_where = Vec::new();
+    let mut sys_where = Vec::new();
+    if let Some(ch) = channel_param {
+        chat_where.push(format!("channel_fk = ?{ch}"));
+        sys_where.push(format!("s.channel_fk = ?{ch}"));
+    }
+    chat_where.push(format!("author_fk IN ({user_placeholders})"));
+    chat_where.push("author_fk IS NOT NULL".to_owned());
+    chat_where.push(format!("ts_ms <= ?{ts_param}"));
+    sys_where.push(format!("s.user_fk IN ({user_placeholders})"));
+    sys_where.push(format!("t.ts_ms <= ?{ts_param}"));
+
+    let sql = format!(
+        "SELECT entry_id FROM timeline_entries WHERE {} \
+         UNION \
+         SELECT s.entry_id FROM system_message_users s \
+         JOIN timeline_entries t ON t.entry_id = s.entry_id \
+         WHERE {} \
          ORDER BY 1 DESC \
          LIMIT ?{limit_param}",
         chat_where.join(" AND "),

@@ -225,10 +225,57 @@ function seedMessages(): any[] {
 	return items;
 }
 
+function makePersistedArchive(): Array<{ entry_id: number; entry: any }> {
+	if (params.get('seed') !== 'paginated') return [];
+	const deletedEntryIds = new Set([110, 150, 200, 240, 280]);
+	const items: Array<{ entry_id: number; entry: any }> = [];
+	for (let entryId = 101; entryId <= 325; entryId++) {
+		const offset = entryId - 100;
+		const ts = new Date(Date.UTC(2026, 10, 25, 10, 0, offset)).toISOString();
+		if (entryId === 112) {
+			items.push({
+				entry_id: entryId,
+				entry: {
+					kind: 'system',
+					index: offset,
+					ts,
+					message_id: `sys-${entryId}`,
+					broadcaster_user_id: 'room',
+					broadcaster_user_login: 'room',
+					broadcaster_user_name: 'room',
+					segments: [
+						{ type: 'user', user_id: '1', login: 'maya', display_name: '마야' },
+						{ type: 'text', text: ' was timed out in history.' }
+					],
+					icon: 'clock'
+				}
+			});
+		} else {
+			items.push({
+				entry_id: entryId,
+				entry: makeChatMessage(offset, `persisted-${entryId}`, `Persisted history ${entryId}`, {
+					ts,
+					deleted: deletedEntryIds.has(entryId)
+				})
+			});
+		}
+	}
+	return items;
+}
+
+const persistedArchive = makePersistedArchive();
+if (params.get('seed') === 'paginated') {
+	preferences.chat.message_limit = 105;
+	preferences.chat.batch_live_messages = false;
+	preferences.chat.message_gc_interval_ms = 20;
+}
+
 let activeChannel: Channel<any> | null = null;
-let cursor = 100;
+let cursor = 500;
 let manualResized = false;
 let holdResize = false;
+let failNextOlderLoad = false;
+let olderLoadDelayMs = 0;
 let pendingResizeResolvers: (() => void)[] = [];
 const maxAutoHeight = 420;
 const channelHistories = new Map<string, any[]>([['room', seedMessages()]]);
@@ -251,6 +298,7 @@ const native: any = (window.cardNative = {
 	errors: [] as string[],
 	openedCards: [] as any[],
 	subscriptions: [] as { scope: any; target: any; request: any }[],
+	olderLoads: [] as Array<{ request: any; returned: number; error?: boolean }>,
 	acks: [] as number[],
 	unsubscribes: 0,
 	subscribedStores,
@@ -323,6 +371,22 @@ const native: any = (window.cardNative = {
 	},
 	policy(value: boolean) {
 		preferences.chat.user_card_close_on_unfocus = value;
+	},
+	updateChatSettings(patch: Record<string, any>) {
+		Object.assign(preferences.chat, patch);
+	},
+	setFailNextOlderLoad(value: boolean) {
+		failNextOlderLoad = value;
+	},
+	setOlderLoadDelay(ms: number) {
+		olderLoadDelayMs = ms;
+	},
+	pushModeration(event: any) {
+		cursor += 1;
+		activeChannel?.onmessage?.({
+			cursor,
+			event: { type: 'moderation', event }
+		});
 	},
 	setChannelHistory(channelLogin: string, messages: any[]) {
 		channelHistories.set(channelLogin, messages);
@@ -423,12 +487,36 @@ export const commands = {
 		activeChannel = onEvent;
 		native.subscriptions.push({ scope, target, request });
 		const key = scope.type === 'channel' ? scope.channel_login : 'room';
-		const messages = channelHistories.get(key) ?? [];
+		const seed = params.get('seed');
+		let messages = channelHistories.get(key) ?? [];
+		let pagination: any = undefined;
+		if (seed === 'paginated' && key === 'room') {
+			const limit = Math.min(100, preferences.chat.message_limit);
+			const slice = persistedArchive.slice(-limit);
+			messages = slice.map((item) => item.entry);
+			const deletedCount = persistedArchive.filter(
+				(item) => item.entry.kind === 'chat' && item.entry.deleted
+			).length;
+			pagination = {
+				oldest_cursor: slice[0]?.entry_id ?? null,
+				has_more: persistedArchive.length > slice.length,
+				total_count: persistedArchive.length,
+				deleted_count: deletedCount
+			};
+		} else if (seed === 'persisted-empty') {
+			messages = [];
+			pagination = {
+				oldest_cursor: null,
+				has_more: false,
+				total_count: 0,
+				deleted_count: 0
+			};
+		}
 		const emitSnapshot = () => {
 			cursor += 1;
 			onEvent.onmessage?.({
 				cursor,
-				event: { type: 'snapshot', messages }
+				event: { type: 'snapshot', messages, pagination }
 			});
 		};
 		if (holdHistory) {
@@ -437,6 +525,41 @@ export const commands = {
 			emitSnapshot();
 		}
 		return ok(null);
+	},
+	async loadOlderUserHistory(request: any) {
+		if (olderLoadDelayMs > 0) {
+			await new Promise<void>((resolve) => setTimeout(resolve, olderLoadDelayMs));
+		}
+		if (failNextOlderLoad) {
+			failNextOlderLoad = false;
+			native.olderLoads.push({ request, returned: 0, error: true });
+			return { status: 'error' as const, error: 'sqlite busy' };
+		}
+		const limit = Math.max(1, request.limit ?? 100);
+		let endIndex = persistedArchive.length;
+		if (request.before_cursor?.type === 'entry_id') {
+			endIndex = persistedArchive.findIndex(
+				(item) => item.entry_id >= request.before_cursor.entry_id
+			);
+			if (endIndex < 0) endIndex = persistedArchive.length;
+		} else if (request.before_cursor?.type === 'message') {
+			const idx = persistedArchive.findIndex(
+				(item) =>
+					item.entry.kind === request.before_cursor.kind &&
+					item.entry.message_id === request.before_cursor.message_id
+			);
+			endIndex = idx >= 0 ? idx : 0;
+		}
+		const startIndex = Math.max(0, endIndex - limit);
+		const slice = persistedArchive.slice(startIndex, endIndex);
+		const page = {
+			entries: slice.map((item) => ({ ...item.entry, index: 0, channel_sequence: 0 })),
+			next_cursor: slice[0]?.entry_id ?? null,
+			has_more: startIndex > 0,
+			timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+		};
+		native.olderLoads.push({ request, returned: page.entries.length });
+		return ok(page);
 	},
 	async acknowledgeChat(_request: any, acknowledgedCursor: number) {
 		native.acks.push(acknowledgedCursor);

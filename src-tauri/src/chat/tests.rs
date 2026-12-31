@@ -3130,6 +3130,7 @@ mod sqlite_persistence_tests {
                     kind: HistoryEntryKind::Chat,
                     message_id: "live-3".to_owned(),
                     ts: Some("2026-12-27T11:00:03Z".to_owned()),
+                    broadcaster_id: None,
                 },
                 Some(10),
             )
@@ -3155,6 +3156,7 @@ mod sqlite_persistence_tests {
                     kind: HistoryEntryKind::Chat,
                     message_id: "live-3".to_owned(),
                     ts: None,
+                    broadcaster_id: None,
                 },
                 Some(0),
             )
@@ -3187,6 +3189,8 @@ mod sqlite_persistence_tests {
             Some(&FeedPagination {
                 oldest_cursor: None,
                 has_more: false,
+                total_count: None,
+                deleted_count: None,
             })
         );
         engine.shutdown();
@@ -3248,6 +3252,388 @@ mod sqlite_persistence_tests {
         let probed = pagination.as_ref().expect("probed pagination");
         assert!(probed.has_more);
         assert!(probed.oldest_cursor.is_some());
+
+        writer.shutdown_blocking();
+    }
+
+    #[tokio::test]
+    async fn user_history_channel_and_all_hydrate_from_sqlite_merge_ram_and_paginate() {
+        use crate::chat::store::{UserHistoryScope, UserHistoryTarget};
+
+        let (_dir, db) = temp_db("user-history-sqlite-pagination");
+        let writer = new_writer(&db, true);
+        let room1 = room_info("b1", "alpha");
+
+        // Session 1: seed alice across b1 (3 chats + 1 referencing system notice) and b2 (1 chat).
+        // Mark m1 deleted; m1 mentions bob.
+        let engine1 = engine_with_history(
+            ChatSettings::default(),
+            writer.clone(),
+            "acc-alice",
+            "alice",
+        );
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m1",
+            "u1",
+            "chatter1",
+            "OldAlice",
+            "2026-12-27T10:00:01Z",
+            "hey @bob oldest",
+        )));
+        assert!(engine1
+            .insert_system_for(
+                ProviderId::TWITCH,
+                room1.clone(),
+                SystemMessageInput {
+                    message_id: "sys-1".to_owned(),
+                    ts: "2026-12-27T10:00:02Z".to_owned(),
+                    segments: vec![
+                        SystemMessageSegment::User {
+                            user_id: "u1".to_owned(),
+                            login: "chatter1".to_owned(),
+                            display_name: "OldAlice".to_owned(),
+                        },
+                        SystemMessageSegment::Text {
+                            text: " was timed out.".to_owned(),
+                        },
+                    ],
+                    icon: Some(SystemMessageIcon::Clock),
+                },
+            )
+            .unwrap());
+        assert!(engine1.insert(make_chat(
+            "b2",
+            "beta",
+            "m2-b2",
+            "u1",
+            "chatter1",
+            "OldAlice",
+            "2026-12-27T10:00:03Z",
+            "hello from beta @bob",
+        )));
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m3",
+            "u1",
+            "chatter1",
+            "OldAlice",
+            "2026-12-27T10:00:04Z",
+            "third in alpha",
+        )));
+        assert!(engine1.insert(make_chat(
+            "b1",
+            "alpha",
+            "m4",
+            "u1",
+            "chatter1",
+            "OldAlice",
+            "2026-12-27T10:00:05Z",
+            "fourth in alpha",
+        )));
+        assert!(engine1.moderate(moderation_event(
+            "mod-del-m1",
+            "b1",
+            "alpha",
+            moderation::ModerationAction::MessageDeleted {
+                message_id: "m1".to_owned(),
+                target: moderation::ModerationUser {
+                    user_id: "u1".to_owned(),
+                    login: "chatter1".to_owned(),
+                    display_name: "OldAlice".to_owned(),
+                },
+            },
+        )));
+        engine1.shutdown();
+        writer.flush().await;
+
+        // Session 2 as bob with message_limit = 3 (bounds initial user-history snapshot to 3).
+        // Insert live m5 in alpha with fresher display name, and keep b2 completely unjoined/evicted.
+        let settings = ChatSettings {
+            message_limit: 3,
+            ..ChatSettings::default()
+        };
+        let engine2 = engine_with_history(settings, writer.clone(), "acc-bob", "bob");
+        assert!(engine2.insert(make_chat(
+            "b1",
+            "alpha",
+            "m5-live",
+            "u1",
+            "chatter1",
+            "FreshAlice",
+            "2026-12-27T10:00:06Z",
+            "live in alpha",
+        )));
+
+        let target = UserHistoryTarget {
+            user_id: Some("u1".to_owned()),
+            login: "chatter1".to_owned(),
+        };
+        let chan_scope = UserHistoryScope::Channel {
+            channel_id: "b1".to_owned(),
+            channel_login: "alpha".to_owned(),
+        };
+
+        // 1. Channel-scoped user history: 5 entries in b1 (m1 del, sys-1, m3, m4, m5-live);
+        // initial snapshot bounded to 3 -> [m3, m4, m5-live], total_count = 5, deleted_count = 1.
+        let ctx = engine2.feed_context("user-card-1");
+        let req1 = ChatFeedRequest {
+            epoch: ctx.epoch.clone(),
+            revision: 1,
+        };
+        assert!(engine2.begin_request("user-card-1", &req1));
+        let feed1 = engine2
+            .prepare_user_history_feed(
+                ProviderId::TWITCH,
+                "user-card-1",
+                &req1,
+                chan_scope.clone(),
+                target.clone(),
+            )
+            .await
+            .unwrap();
+        let frames1 = feed1.poll();
+        let FeedEvent::Snapshot {
+            messages,
+            pagination,
+        } = &frames1[0].event
+        else {
+            panic!("expected user history snapshot");
+        };
+        assert_eq!(
+            messages
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["m3", "m4", "m5-live"]
+        );
+        // Indices are strictly ascending and non-zero.
+        assert!(messages.iter().all(|entry| entry.index() > 0));
+        assert!(messages.windows(2).all(|w| w[0].index() < w[1].index()));
+        let page_meta = pagination.as_ref().expect("persisted user pagination");
+        assert!(page_meta.has_more);
+        assert_eq!(page_meta.total_count, Some(5));
+        assert_eq!(page_meta.deleted_count, Some(1));
+        let oldest_cursor = page_meta.oldest_cursor.expect("oldest cursor");
+
+        // Load older Channel page -> [m1 (deleted + mentions bob), sys-1].
+        let older_chan = engine2
+            .load_older_user_history(
+                ProviderId::TWITCH,
+                &chan_scope,
+                &target,
+                HistoryCursor::EntryId {
+                    entry_id: oldest_cursor,
+                },
+                Some(10),
+            )
+            .await
+            .unwrap();
+        assert!(!older_chan.has_more);
+        assert_eq!(
+            older_chan
+                .entries
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["m1", "sys-1"]
+        );
+        let m1 = older_chan.entries[0].as_chat().unwrap();
+        assert!(m1.deleted);
+        assert!(m1.mentions_current_user);
+        assert!(!m1.formatted_time.is_empty());
+
+        // Hydrating/paginating older entries must NOT clobber FreshAlice in UserDirectory.
+        let cached = engine2
+            .cached_user_for(ProviderId::TWITCH, Some("u1"), "chatter1")
+            .unwrap();
+        assert_eq!(cached.display_name, "FreshAlice");
+
+        // 2. Detach channel card, evict alpha from RAM, and verify UserHistoryScope::All still restores b1 + b2 from SQLite!
+        drop(feed1);
+        engine2.detach("user-card-1", &req1);
+        let t0 = Instant::now();
+        assert!(engine2
+            .evict_unjoined_rooms_at(t0, &std::collections::HashSet::new(), &HashMap::new())
+            .is_empty());
+        let evicted = engine2.evict_unjoined_rooms_at(
+            t0 + UNJOINED_ROOM_TTL + Duration::from_secs(1),
+            &std::collections::HashSet::new(),
+            &HashMap::new(),
+        );
+        assert!(evicted.contains(&"b1".to_owned()));
+        assert!(engine2.history_for(ProviderId::TWITCH, "alpha").is_empty());
+
+        let req2 = ChatFeedRequest {
+            epoch: ctx.epoch.clone(),
+            revision: 2,
+        };
+        assert!(engine2.begin_request("user-card-1", &req2));
+        let feed_all = engine2
+            .prepare_user_history_feed(
+                ProviderId::TWITCH,
+                "user-card-1",
+                &req2,
+                UserHistoryScope::All,
+                target.clone(),
+            )
+            .await
+            .unwrap();
+        let all_frames = feed_all.poll();
+        let FeedEvent::Snapshot {
+            messages: all_msgs,
+            pagination: all_pagination,
+        } = &all_frames[0].event
+        else {
+            panic!("expected All snapshot");
+        };
+        // 6 entries across b1 + b2; newest 3 -> [m3, m4, m5-live].
+        assert_eq!(
+            all_msgs
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["m3", "m4", "m5-live"]
+        );
+        let all_meta = all_pagination.as_ref().expect("All pagination");
+        assert!(all_meta.has_more);
+        assert_eq!(all_meta.total_count, Some(6));
+        assert_eq!(all_meta.deleted_count, Some(1));
+
+        // Load older All page using Message cursor -> includes evicted b2 entry m2-b2 with bob mention!
+        let older_all = engine2
+            .load_older_user_history(
+                ProviderId::TWITCH,
+                &UserHistoryScope::All,
+                &target,
+                HistoryCursor::Message {
+                    kind: HistoryEntryKind::Chat,
+                    message_id: "m3".to_owned(),
+                    ts: Some("2026-12-27T10:00:04Z".to_owned()),
+                    broadcaster_id: Some("b1".to_owned()),
+                },
+                Some(2),
+            )
+            .await
+            .unwrap();
+        assert!(older_all.has_more);
+        assert_eq!(
+            older_all
+                .entries
+                .iter()
+                .map(ChatTimelineEntry::message_id)
+                .collect::<Vec<_>>(),
+            vec!["sys-1", "m2-b2"]
+        );
+        assert!(
+            older_all.entries[1]
+                .as_chat()
+                .unwrap()
+                .mentions_current_user
+        );
+
+        // 3. Non-persisting DevChatProvider emits pagination = None and returns empty page.
+        let dev_provider = ProviderId::new("dev");
+        let dev_ctx = engine2.feed_context("user-card-dev");
+        let dev_req = ChatFeedRequest {
+            epoch: dev_ctx.epoch,
+            revision: 1,
+        };
+        assert!(engine2.begin_request("user-card-dev", &dev_req));
+        let dev_feed = engine2
+            .prepare_user_history_feed(
+                dev_provider,
+                "user-card-dev",
+                &dev_req,
+                chan_scope.clone(),
+                target.clone(),
+            )
+            .await
+            .unwrap();
+        let dev_frames = dev_feed.poll();
+        let FeedEvent::Snapshot { pagination, .. } = &dev_frames[0].event else {
+            panic!("expected dev snapshot");
+        };
+        assert!(pagination.is_none());
+        let dev_page = engine2
+            .load_older_user_history(
+                dev_provider,
+                &chan_scope,
+                &target,
+                HistoryCursor::EntryId { entry_id: 999 },
+                Some(10),
+            )
+            .await
+            .unwrap();
+        assert!(dev_page.entries.is_empty());
+        assert!(!dev_page.has_more);
+
+        // 4. Lagged user subscriber receives FeedEvent::Reset with pagination metadata intact.
+        for i in 0..=FEED_CAPACITY {
+            assert!(engine2.insert(make_chat(
+                "b1",
+                "alpha",
+                &format!("burst-{i}"),
+                "u1",
+                "chatter1",
+                "FreshAlice",
+                "2026-12-27T10:02:00Z",
+                "burst",
+            )));
+        }
+        let reset_frames = feed_all.poll();
+        let FeedEvent::Reset {
+            messages: reset_msgs,
+            pagination: reset_pagination,
+        } = &reset_frames[0].event
+        else {
+            panic!("expected reset frame");
+        };
+        assert_eq!(reset_msgs.len(), 3);
+        assert!(reset_pagination.as_ref().is_some_and(|p| p.has_more));
+
+        // 5. Disabling history persistence falls back to RAM-only snapshot & empty older page.
+        engine2.configure(ChatSettings {
+            history_persistence_enabled: false,
+            message_limit: 3,
+            ..ChatSettings::default()
+        });
+        let req3 = ChatFeedRequest {
+            epoch: ctx.epoch,
+            revision: 3,
+        };
+        assert!(engine2.begin_request("user-card-1", &req3));
+        let disabled_feed = engine2
+            .prepare_user_history_feed(
+                ProviderId::TWITCH,
+                "user-card-1",
+                &req3,
+                chan_scope.clone(),
+                target.clone(),
+            )
+            .await
+            .unwrap();
+        let disabled_frames = disabled_feed.poll();
+        let FeedEvent::Snapshot { pagination, .. } = &disabled_frames[0].event else {
+            panic!("expected disabled snapshot");
+        };
+        assert!(pagination.is_none());
+        let disabled_page = engine2
+            .load_older_user_history(
+                ProviderId::TWITCH,
+                &chan_scope,
+                &target,
+                HistoryCursor::EntryId {
+                    entry_id: oldest_cursor,
+                },
+                Some(10),
+            )
+            .await
+            .unwrap();
+        assert!(disabled_page.entries.is_empty());
+        assert!(!disabled_page.has_more);
 
         writer.shutdown_blocking();
     }

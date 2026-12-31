@@ -14,7 +14,7 @@ pub mod users;
 
 use crate::chat_history_db::{
     ChannelLookup, ChatHistoryWriter, HistoryEntryKind as DbHistoryEntryKind, HistoryWriteOp,
-    PersistedTimelineEntry, RoomHistoryBefore,
+    PersistedTimelineEntry, RoomHistoryBefore, UserHistoryBefore,
 };
 use crate::types::{
     ChannelMessage, ChannelMessageTranslationUpdate, ChannelStatus, ChatRoomInfo, ChatSettings,
@@ -44,6 +44,7 @@ use tokio::sync::watch;
 pub const FEED_CAPACITY: usize = 1024;
 pub const DELIVERY_WINDOW: usize = 128;
 pub const DEFAULT_HISTORY_PAGE_LIMIT: usize = 100;
+pub const DEFAULT_USER_HISTORY_INITIAL_LIMIT: usize = DEFAULT_HISTORY_PAGE_LIMIT;
 pub const MAX_HISTORY_PAGE_LIMIT: usize = 500;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -165,6 +166,8 @@ pub enum HistoryCursor {
         message_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ts: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        broadcaster_id: Option<String>,
     },
 }
 
@@ -172,6 +175,10 @@ pub enum HistoryCursor {
 pub struct FeedPagination {
     pub oldest_cursor: Option<i64>,
     pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_count: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, specta::Type)]
@@ -1418,6 +1425,8 @@ impl ChatEngine {
                     .then_some(FeedPagination {
                         oldest_cursor: snapshot.oldest_cursor,
                         has_more: snapshot.has_more,
+                        total_count: None,
+                        deleted_count: None,
                     });
                 queue.push_back(Arc::new(FeedFrame {
                     cursor: s.cursor,
@@ -1829,6 +1838,7 @@ impl ChatEngine {
                     kind,
                     message_id,
                     ts,
+                    ..
                 } => RoomHistoryBefore::Message {
                     kind: (*kind).into(),
                     message_id,
@@ -1844,6 +1854,465 @@ impl ChatEngine {
         })
         .await
         .map_err(|error| format!("history pagination task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+
+        let formatter = self.timestamps.current();
+        let mut entries: Vec<ChatTimelineEntry> = page
+            .entries
+            .into_iter()
+            .map(|persisted| {
+                let mut entry = persisted.entry;
+                formatter.label_entry(&mut entry);
+                if let ChatTimelineEntry::Chat(chat) = &mut entry {
+                    chat.mentions_current_user = recipient.as_ref().is_some_and(|recipient| {
+                        notifications::message_mentions_recipient(
+                            chat,
+                            recipient,
+                            &notification_settings,
+                        )
+                    });
+                }
+                entry
+            })
+            .collect();
+
+        {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return Err("chat engine is not running".into());
+            }
+            if !state.should_persist(provider) {
+                return Ok(ChatHistoryPage {
+                    entries: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    timestamp_format: formatter.format.clone(),
+                });
+            }
+            let mention_settings_changed = state.notification_settings.mention_match_case
+                != notification_settings.mention_match_case
+                || state.notification_settings.mention_match_whole_username
+                    != notification_settings.mention_match_whole_username
+                || state.notification_settings.mention_match_bare_username
+                    != notification_settings.mention_match_bare_username;
+            if mention_settings_changed {
+                let current_recipient = state
+                    .providers
+                    .get(&provider)
+                    .and_then(|rooms| rooms.mention_recipient.clone());
+                let current_settings = state.notification_settings.clone();
+                for entry in &mut entries {
+                    if let ChatTimelineEntry::Chat(chat) = entry {
+                        chat.mentions_current_user =
+                            current_recipient.as_ref().is_some_and(|recipient| {
+                                notifications::message_mentions_recipient(
+                                    chat,
+                                    recipient,
+                                    &current_settings,
+                                )
+                            });
+                    }
+                }
+            }
+            if let Some(directory) = state.users.get(&provider) {
+                for entry in &mut entries {
+                    directory.enrich(entry);
+                }
+            }
+        }
+
+        Ok(ChatHistoryPage {
+            entries,
+            next_cursor: page.oldest_cursor,
+            has_more: page.has_more,
+            timestamp_format: formatter.format.clone(),
+        })
+    }
+
+    pub(crate) async fn prepare_user_history_feed(
+        self: &Arc<Self>,
+        provider: ProviderId,
+        owner: &str,
+        request: &ChatFeedRequest,
+        scope: UserHistoryScope,
+        target: UserHistoryTarget,
+    ) -> Result<FeedSubscription, String> {
+        struct UserHydrationPlan {
+            initial_limit: usize,
+            flush_cursor: u64,
+            recipient: Option<notifications::MentionRecipient>,
+            notification_settings: NotificationSettings,
+        }
+
+        let plan = {
+            let mut state = self.state.lock().unwrap();
+            if !state.request_pending(owner, request) {
+                return Err("subscription canceled".into());
+            }
+            if !state.should_persist(provider) || !self.history_writer_available() {
+                let messages = state.repository.user_history(provider, &scope, &target);
+                let sub = self.register_user_subscription_locked(
+                    &mut state, provider, owner, request, scope, target, messages, None,
+                );
+                drop(state);
+                self.wake();
+                return Ok(sub);
+            }
+            let initial_limit =
+                DEFAULT_USER_HISTORY_INITIAL_LIMIT.min(state.settings.message_limit.max(1));
+            let recipient = state
+                .providers
+                .get(&provider)
+                .and_then(|rooms| rooms.mention_recipient.clone());
+            let notification_settings = state.notification_settings.clone();
+            UserHydrationPlan {
+                initial_limit,
+                flush_cursor: state.cursor,
+                recipient,
+                notification_settings,
+            }
+        };
+
+        let UserHydrationPlan {
+            initial_limit,
+            flush_cursor,
+            recipient,
+            notification_settings,
+        } = plan;
+
+        let sqlite_result = if let Some(writer) =
+            self.history_writer.as_ref().filter(|w| w.is_available())
+        {
+            writer.flush().await;
+            let db = writer.db().clone();
+            let provider_name = provider.as_str().to_owned();
+            let query_scope = scope.clone();
+            let query_target = target.clone();
+            match tokio::task::spawn_blocking(move || {
+                db.read_user_history_snapshot(
+                    &provider_name,
+                    &query_scope,
+                    &query_target,
+                    initial_limit,
+                )
+            })
+            .await
+            {
+                Ok(Ok(snapshot)) => Some(snapshot),
+                Ok(Err(error)) => {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        %error,
+                        "failed to hydrate user history from sqlite; continuing with in-memory history"
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        %error,
+                        "user history hydration task failed; continuing with in-memory history"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let prepared_sqlite = sqlite_result.map(|mut snapshot| {
+            let formatter = self.timestamps.current();
+            for persisted in &mut snapshot.page.entries {
+                formatter.label_entry(&mut persisted.entry);
+                if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
+                    chat.mentions_current_user = recipient.as_ref().is_some_and(|recipient| {
+                        notifications::message_mentions_recipient(
+                            chat,
+                            recipient,
+                            &notification_settings,
+                        )
+                    });
+                }
+            }
+            snapshot
+        });
+
+        let sub = {
+            let mut state = self.state.lock().unwrap();
+            if !state.request_pending(owner, request) {
+                return Err("subscription canceled".into());
+            }
+
+            let Some(mut snapshot) = prepared_sqlite.filter(|_| state.should_persist(provider))
+            else {
+                let messages = state.repository.user_history(provider, &scope, &target);
+                let sub = self.register_user_subscription_locked(
+                    &mut state, provider, owner, request, scope, target, messages, None,
+                );
+                drop(state);
+                self.wake();
+                return Ok(sub);
+            };
+
+            let mention_settings_changed = state.notification_settings.mention_match_case
+                != notification_settings.mention_match_case
+                || state.notification_settings.mention_match_whole_username
+                    != notification_settings.mention_match_whole_username
+                || state.notification_settings.mention_match_bare_username
+                    != notification_settings.mention_match_bare_username;
+            if mention_settings_changed {
+                let current_recipient = state
+                    .providers
+                    .get(&provider)
+                    .and_then(|rooms| rooms.mention_recipient.clone());
+                let current_settings = state.notification_settings.clone();
+                for persisted in &mut snapshot.page.entries {
+                    if let ChatTimelineEntry::Chat(chat) = &mut persisted.entry {
+                        chat.mentions_current_user =
+                            current_recipient.as_ref().is_some_and(|recipient| {
+                                notifications::message_mentions_recipient(
+                                    chat,
+                                    recipient,
+                                    &current_settings,
+                                )
+                            });
+                    }
+                }
+            }
+
+            if let Some(directory) = state.users.get(&provider) {
+                for persisted in &mut snapshot.page.entries {
+                    directory.enrich(&mut persisted.entry);
+                }
+            }
+
+            let ram_entries = state.repository.user_history(provider, &scope, &target);
+            type EntryKey = (String, std::mem::Discriminant<ChatTimelineEntry>, String);
+            let entry_key = |entry: &ChatTimelineEntry| -> EntryKey {
+                (
+                    entry.broadcaster_id().to_owned(),
+                    std::mem::discriminant(entry),
+                    entry.message_id().to_owned(),
+                )
+            };
+
+            let mut ram_by_key: HashMap<EntryKey, ChatTimelineEntry> =
+                HashMap::with_capacity(ram_entries.len());
+            for entry in ram_entries {
+                ram_by_key.insert(entry_key(&entry), entry);
+            }
+
+            let mut total_count = snapshot.total_count;
+            let mut deleted_count = snapshot.deleted_count;
+            let mut has_more = snapshot.page.has_more;
+
+            let mut merged: Vec<(Option<i64>, ChatTimelineEntry)> =
+                Vec::with_capacity(snapshot.page.entries.len() + 8);
+            for persisted in snapshot.page.entries {
+                let key = entry_key(&persisted.entry);
+                if let Some(ram_entry) = ram_by_key.remove(&key) {
+                    let sqlite_deleted = persisted.entry.as_chat().is_some_and(|c| c.deleted);
+                    let ram_deleted = ram_entry.as_chat().is_some_and(|c| c.deleted);
+                    if !sqlite_deleted && ram_deleted {
+                        deleted_count = deleted_count.saturating_add(1);
+                    }
+                    merged.push((Some(persisted.entry_id), ram_entry));
+                } else {
+                    merged.push((Some(persisted.entry_id), persisted.entry));
+                }
+            }
+
+            // Only RAM entries created after flush started can be newer than the SQLite snapshot;
+            // older RAM entries not in the page are already counted in SQLite before oldest_cursor.
+            let mut concurrent_live: Vec<ChatTimelineEntry> = ram_by_key
+                .into_values()
+                .filter(|entry| entry.index() > flush_cursor)
+                .collect();
+            concurrent_live.sort_by_key(ChatTimelineEntry::index);
+            for live in concurrent_live {
+                total_count = total_count.saturating_add(1);
+                if live.as_chat().is_some_and(|c| c.deleted) {
+                    deleted_count = deleted_count.saturating_add(1);
+                }
+                merged.push((None, live));
+            }
+
+            let effective_limit =
+                DEFAULT_USER_HISTORY_INITIAL_LIMIT.min(state.settings.message_limit.max(1));
+            if merged.len() > effective_limit {
+                let drop_count = merged.len() - effective_limit;
+                merged.drain(..drop_count);
+                has_more = true;
+            }
+
+            let oldest_cursor = merged.first().and_then(|(entry_id, _)| *entry_id);
+            let mut messages = Vec::with_capacity(merged.len());
+            for (_, mut entry) in merged {
+                state.cursor += 1;
+                entry.set_index(state.cursor);
+                messages.push(entry);
+            }
+
+            let pagination = Some(FeedPagination {
+                oldest_cursor,
+                has_more,
+                total_count: Some(total_count),
+                deleted_count: Some(deleted_count),
+            });
+
+            self.register_user_subscription_locked(
+                &mut state, provider, owner, request, scope, target, messages, pagination,
+            )
+        };
+
+        self.wake();
+        Ok(sub)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_user_subscription_locked(
+        self: &Arc<Self>,
+        state: &mut EngineState,
+        provider: ProviderId,
+        owner: &str,
+        request: &ChatFeedRequest,
+        scope: UserHistoryScope,
+        target: UserHistoryTarget,
+        messages: Vec<ChatTimelineEntry>,
+        pagination: Option<FeedPagination>,
+    ) -> FeedSubscription {
+        let changed = self.changed.subscribe();
+        state.next_feed += 1;
+        let id = state.next_feed;
+        let mut queue = VecDeque::new();
+        queue.push_back(Arc::new(FeedFrame {
+            cursor: state.cursor,
+            timestamp_format: None,
+            event: FeedEvent::Snapshot {
+                messages,
+                pagination,
+            },
+        }));
+        let acknowledged = state.cursor;
+        state.subscribers.insert(
+            id,
+            Subscriber {
+                provider,
+                scope: FeedScope::User { scope, target },
+                queue,
+                in_flight: VecDeque::new(),
+                acknowledged,
+                lagged: false,
+            },
+        );
+        if let Some(record) = state.owners.get_mut(owner) {
+            record.pending = false;
+        }
+        state.leases.insert(
+            owner.to_owned(),
+            RoomLease {
+                request: request.clone(),
+                kind: LeaseKind::User,
+                feed_id: id,
+                provider,
+            },
+        );
+        FeedSubscription {
+            engine: Arc::downgrade(self),
+            id,
+            changed,
+        }
+    }
+
+    pub async fn load_older_user_history(
+        self: &Arc<Self>,
+        provider: ProviderId,
+        scope: &UserHistoryScope,
+        target: &UserHistoryTarget,
+        before_cursor: HistoryCursor,
+        limit: Option<usize>,
+    ) -> Result<ChatHistoryPage, String> {
+        let mut target = target.clone();
+        target.login = target.login.trim().to_ascii_lowercase();
+        target.user_id = target.user_id.filter(|id| !id.trim().is_empty());
+        if target.user_id.is_none() && target.login.is_empty() {
+            return Err("This user reference is incomplete.".into());
+        }
+        let scope = match scope {
+            UserHistoryScope::All => UserHistoryScope::All,
+            UserHistoryScope::Channel {
+                channel_id,
+                channel_login,
+            } => {
+                let channel_id = channel_id.trim().to_owned();
+                let channel_login = crate::normalize_channel_login(channel_login);
+                if channel_id.is_empty() && channel_login.is_empty() {
+                    return Err("This channel reference is incomplete.".into());
+                }
+                UserHistoryScope::Channel {
+                    channel_id,
+                    channel_login,
+                }
+            }
+        };
+
+        let (recipient, notification_settings) = {
+            let state = self.state.lock().unwrap();
+            if !state.active {
+                return Err("chat engine is not running".into());
+            }
+            if !state.should_persist(provider) || !self.history_writer_available() {
+                return Ok(ChatHistoryPage {
+                    entries: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    timestamp_format: self.timestamps.current().format.clone(),
+                });
+            }
+            let recipient = state
+                .providers
+                .get(&provider)
+                .and_then(|rooms| rooms.mention_recipient.clone());
+            let notification_settings = state.notification_settings.clone();
+            (recipient, notification_settings)
+        };
+
+        let Some(writer) = self.history_writer.as_ref().filter(|w| w.is_available()) else {
+            return Ok(ChatHistoryPage {
+                entries: Vec::new(),
+                next_cursor: None,
+                has_more: false,
+                timestamp_format: self.timestamps.current().format.clone(),
+            });
+        };
+
+        let limit = limit
+            .unwrap_or(DEFAULT_HISTORY_PAGE_LIMIT)
+            .clamp(1, MAX_HISTORY_PAGE_LIMIT);
+
+        writer.flush().await;
+
+        let db = writer.db().clone();
+        let provider_name = provider.as_str().to_owned();
+        let page = tokio::task::spawn_blocking(move || {
+            let before = match &before_cursor {
+                HistoryCursor::EntryId { entry_id } => UserHistoryBefore::EntryId(*entry_id),
+                HistoryCursor::Message {
+                    kind,
+                    message_id,
+                    ts,
+                    broadcaster_id,
+                } => UserHistoryBefore::Message {
+                    kind: (*kind).into(),
+                    message_id,
+                    ts: ts.as_deref(),
+                    broadcaster_id: broadcaster_id.as_deref(),
+                },
+            };
+            db.read_user_history_before(&provider_name, &scope, &target, before, limit)
+        })
+        .await
+        .map_err(|error| format!("user history pagination task failed: {error}"))?
         .map_err(|error| error.to_string())?;
 
         let formatter = self.timestamps.current();
@@ -2830,16 +3299,37 @@ impl FeedSubscription {
                         .then_some(FeedPagination {
                             oldest_cursor: snapshot.oldest_cursor,
                             has_more: snapshot.has_more,
+                            total_count: None,
+                            deleted_count: None,
                         });
                         FeedEvent::Reset {
                             messages: snapshot.messages,
                             pagination,
                         }
                     }
-                    FeedScope::User { scope, target } => FeedEvent::Reset {
-                        messages: s.repository.user_history(sub.provider, scope, target),
-                        pagination: None,
-                    },
+                    FeedScope::User { scope, target } => {
+                        let mut messages = s.repository.user_history(sub.provider, scope, target);
+                        let persist =
+                            s.should_persist(sub.provider) && engine.history_writer_available();
+                        if persist {
+                            let initial_limit = DEFAULT_USER_HISTORY_INITIAL_LIMIT
+                                .min(s.settings.message_limit.max(1));
+                            if messages.len() > initial_limit {
+                                let drop_count = messages.len() - initial_limit;
+                                messages.drain(..drop_count);
+                            }
+                        }
+                        let pagination = persist.then_some(FeedPagination {
+                            oldest_cursor: None,
+                            has_more: !messages.is_empty(),
+                            total_count: None,
+                            deleted_count: None,
+                        });
+                        FeedEvent::Reset {
+                            messages,
+                            pagination,
+                        }
+                    }
                     FeedScope::All => FeedEvent::Gap {
                         after: sub.in_flight.back().copied().unwrap_or(sub.acknowledged),
                         through: s.cursor,

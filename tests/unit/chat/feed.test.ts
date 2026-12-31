@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatFeedContext, ChatRoomInfo, FeedFrame } from '#lib/bindings.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	commands,
+	type ChatFeedContext,
+	type ChatHistoryPage,
+	type ChatRoomInfo,
+	type FeedFrame
+} from '#lib/bindings.ts';
+import {
+	loadOlderUserHistory,
 	openRoomFeed,
 	openUserHistoryFeed,
 	type RoomFeedTransport,
@@ -226,5 +233,39 @@ describe('user history feed lifetime and backpressure', () => {
 		expect(f.transport.unsubscribe).toHaveBeenCalledOnce();
 		f.receivers[0]({ cursor: 4, event: { type: 'snapshot', messages: [] } });
 		expect(receive).toHaveBeenCalledOnce();
+	});
+
+	describe('loadOlderUserHistory command wrapper', () => {
+		beforeEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it('returns the history page on ok and throws on error', async () => {
+			const page: ChatHistoryPage = {
+				entries: [],
+				next_cursor: 42,
+				has_more: true,
+				timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+			};
+			const spy = vi
+				.spyOn(commands, 'loadOlderUserHistory')
+				.mockResolvedValueOnce({ status: 'ok', data: page })
+				.mockResolvedValueOnce({ status: 'error', error: 'db unavailable' });
+
+			const request = {
+				scope: {
+					type: 'channel' as const,
+					provider: 'twitch',
+					channel_id: 'c1',
+					channel_login: 'room1'
+				},
+				target: { user_id: 'u1', login: 'maya' },
+				before_cursor: { type: 'entry_id' as const, entry_id: 100 },
+				limit: 50
+			};
+			await expect(loadOlderUserHistory(request)).resolves.toEqual(page);
+			expect(spy).toHaveBeenCalledWith(request);
+			await expect(loadOlderUserHistory(request)).rejects.toThrow('db unavailable');
+		});
 	});
 });

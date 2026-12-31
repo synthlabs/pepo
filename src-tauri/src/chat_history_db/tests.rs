@@ -15,7 +15,7 @@ use crate::types::{BadgeRef, ChannelMessage, ChannelMessageTranslation, ChannelM
 
 use super::{
     append_suffix, ChannelLookup, ChatHistoryDb, ChatHistoryError, HistoryEntryKind,
-    HistoryWriteOp, RoomHistoryBefore, DB_FILE,
+    HistoryWriteOp, RoomHistoryBefore, UserHistoryBefore, DB_FILE,
 };
 
 static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -1427,4 +1427,250 @@ fn read_room_history_before_resolves_entry_id_message_anchor_and_ts_fallback() {
         .unwrap();
     assert!(m1_cursor.is_some());
     assert!(!m1_has_more);
+}
+
+#[test]
+fn user_history_snapshot_counts_and_message_cursor_pagination_cover_channel_and_all() {
+    let dir = TempDirGuard(temp_dir("user-history-snapshot-and-before"));
+    let db = ChatHistoryDb::open_at(&dir.0.join(DB_FILE));
+
+    let ops = vec![
+        HistoryWriteOp::InsertEntry {
+            provider: "twitch".to_owned(),
+            entry: Box::new(ChatTimelineEntry::Chat(sample_chat(
+                "b1",
+                "chan1",
+                "Chan1",
+                "u1",
+                "alice",
+                "Alice",
+                "m1",
+                "2026-12-26T12:00:01Z",
+                "first in b1",
+            ))),
+        },
+        HistoryWriteOp::InsertEntry {
+            provider: "twitch".to_owned(),
+            entry: Box::new(ChatTimelineEntry::System(sample_system(
+                "b1",
+                "chan1",
+                "Chan1",
+                "sys-1",
+                "2026-12-26T12:00:02Z",
+                vec![
+                    SystemMessageSegment::User {
+                        user_id: "u1".to_owned(),
+                        login: "alice".to_owned(),
+                        display_name: "Alice".to_owned(),
+                    },
+                    SystemMessageSegment::Text {
+                        text: " was timed out.".to_owned(),
+                    },
+                ],
+                Some(SystemMessageIcon::Clock),
+            ))),
+        },
+        HistoryWriteOp::InsertEntry {
+            provider: "twitch".to_owned(),
+            entry: Box::new(ChatTimelineEntry::Chat(sample_chat(
+                "b2",
+                "chan2",
+                "Chan2",
+                "u1",
+                "alice",
+                "Alice",
+                "m2-b2",
+                "2026-12-26T12:00:03Z",
+                "in b2",
+            ))),
+        },
+        HistoryWriteOp::InsertEntry {
+            provider: "twitch".to_owned(),
+            entry: Box::new(ChatTimelineEntry::Chat(sample_chat(
+                "b1",
+                "chan1",
+                "Chan1",
+                "u1",
+                "alice",
+                "Alice",
+                "m3",
+                "2026-12-26T12:00:04Z",
+                "third in b1",
+            ))),
+        },
+        HistoryWriteOp::InsertEntry {
+            provider: "twitch".to_owned(),
+            entry: Box::new(ChatTimelineEntry::Chat(sample_chat(
+                "b1",
+                "chan1",
+                "Chan1",
+                "u1",
+                "alice",
+                "Alice",
+                "m4",
+                "2026-12-26T12:00:05Z",
+                "fourth in b1",
+            ))),
+        },
+        HistoryWriteOp::MarkMessageDeleted {
+            provider: "twitch".to_owned(),
+            broadcaster_id: "b1".to_owned(),
+            login: "chan1".to_owned(),
+            message_id: "m1".to_owned(),
+        },
+        HistoryWriteOp::MarkMessageDeleted {
+            provider: "twitch".to_owned(),
+            broadcaster_id: "b2".to_owned(),
+            login: "chan2".to_owned(),
+            message_id: "m2-b2".to_owned(),
+        },
+    ];
+    db.write_batch(&ops).unwrap();
+
+    let target = UserHistoryTarget {
+        user_id: Some("u1".to_owned()),
+        login: "alice".to_owned(),
+    };
+    let chan_scope = UserHistoryScope::Channel {
+        channel_id: "b1".to_owned(),
+        channel_login: "chan1".to_owned(),
+    };
+
+    // Single-channel snapshot: 4 entries total (m1 deleted, sys-1, m3, m4), limit 2 -> [m3, m4].
+    let chan_snap = db
+        .read_user_history_snapshot("twitch", &chan_scope, &target, 2)
+        .unwrap();
+    assert_eq!(chan_snap.total_count, 4);
+    assert_eq!(chan_snap.deleted_count, 1);
+    assert!(chan_snap.page.has_more);
+    assert_eq!(
+        chan_snap
+            .page
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect::<Vec<_>>(),
+        vec!["m3", "m4"]
+    );
+
+    // Channel Message-cursor fallback resolves m3 -> [m1, sys-1].
+    let chan_before = db
+        .read_user_history_before(
+            "twitch",
+            &chan_scope,
+            &target,
+            UserHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "m3",
+                ts: Some("2026-12-26T12:00:04Z"),
+                broadcaster_id: Some("b1"),
+            },
+            5,
+        )
+        .unwrap();
+    assert!(!chan_before.has_more);
+    assert_eq!(
+        chan_before
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect::<Vec<_>>(),
+        vec!["m1", "sys-1"]
+    );
+
+    // Cross-channel (All) snapshot with login-only lookup: 5 entries total, 2 deleted.
+    let login_target = UserHistoryTarget {
+        user_id: None,
+        login: "ALICE".to_owned(),
+    };
+    let all_snap = db
+        .read_user_history_snapshot("twitch", &UserHistoryScope::All, &login_target, 2)
+        .unwrap();
+    assert_eq!(all_snap.total_count, 5);
+    assert_eq!(all_snap.deleted_count, 2);
+    assert!(all_snap.page.has_more);
+    assert_eq!(
+        all_snap
+            .page
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect::<Vec<_>>(),
+        vec!["m3", "m4"]
+    );
+
+    // All-scope Message-cursor with broadcaster_id -> strictly older than m3 across channels.
+    let all_before_with_bid = db
+        .read_user_history_before(
+            "twitch",
+            &UserHistoryScope::All,
+            &target,
+            UserHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "m3",
+                ts: None,
+                broadcaster_id: Some("b1"),
+            },
+            2,
+        )
+        .unwrap();
+    assert!(all_before_with_bid.has_more);
+    assert_eq!(
+        all_before_with_bid
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect::<Vec<_>>(),
+        vec!["sys-1", "m2-b2"]
+    );
+
+    // All-scope Message-cursor for System entry WITHOUT broadcaster_id -> resolves via system_message_users.
+    let all_before_sys = db
+        .read_user_history_before(
+            "twitch",
+            &UserHistoryScope::All,
+            &target,
+            UserHistoryBefore::Message {
+                kind: HistoryEntryKind::System,
+                message_id: "sys-1",
+                ts: None,
+                broadcaster_id: None,
+            },
+            5,
+        )
+        .unwrap();
+    assert!(!all_before_sys.has_more);
+    assert_eq!(
+        all_before_sys
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect::<Vec<_>>(),
+        vec!["m1"]
+    );
+
+    // Unpersisted Message-cursor falls back to ts_ms across both chat and system entries.
+    let all_before_ts = db
+        .read_user_history_before(
+            "twitch",
+            &UserHistoryScope::All,
+            &target,
+            UserHistoryBefore::Message {
+                kind: HistoryEntryKind::Chat,
+                message_id: "not-in-db",
+                ts: Some("2026-12-26T12:00:03Z"),
+                broadcaster_id: None,
+            },
+            10,
+        )
+        .unwrap();
+    assert!(!all_before_ts.has_more);
+    assert_eq!(
+        all_before_ts
+            .entries
+            .iter()
+            .map(|e| e.entry.message_id())
+            .collect::<Vec<_>>(),
+        vec!["m1", "sys-1", "m2-b2"]
+    );
 }

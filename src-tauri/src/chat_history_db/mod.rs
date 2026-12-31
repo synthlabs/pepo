@@ -130,6 +130,17 @@ pub enum RoomHistoryBefore<'a> {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserHistoryBefore<'a> {
+    EntryId(i64),
+    Message {
+        kind: HistoryEntryKind,
+        message_id: &'a str,
+        ts: Option<&'a str>,
+        broadcaster_id: Option<&'a str>,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub enum HistoryWriteOp {
     InsertEntry {
@@ -171,6 +182,13 @@ pub struct HistoryPage {
     pub oldest_cursor: Option<i64>,
     pub newest_cursor: Option<i64>,
     pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UserHistorySnapshotPage {
+    pub page: HistoryPage,
+    pub total_count: u64,
+    pub deleted_count: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

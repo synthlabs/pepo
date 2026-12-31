@@ -2,8 +2,13 @@
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { openUrl } from '@tauri-apps/plugin-opener';
-	import { commands, type BadgeRef, type UserCardState } from '#lib/bindings.ts';
-	import { openUserHistoryFeed } from '#lib/chat/feed.ts';
+	import {
+		commands,
+		type BadgeRef,
+		type HistoryCursor,
+		type UserCardState
+	} from '#lib/bindings.ts';
+	import { loadOlderUserHistory, openUserHistoryFeed } from '#lib/chat/feed.ts';
 	import { openUserCard } from '#lib/chat/user-card.ts';
 	import { UserCardSession } from '#lib/chat/user-card-session.ts';
 	import UserCard from '#lib/components/chat/user-card.svelte';
@@ -84,6 +89,23 @@
 	function close() {
 		void perform(() => getCurrentWindow().close());
 	}
+
+	const loadOlderHistory = (beforeCursor: HistoryCursor, limit: number) => {
+		if (!cardState || !user) {
+			return Promise.reject(new Error('User card is not ready.'));
+		}
+		return loadOlderUserHistory({
+			scope: {
+				type: 'channel',
+				provider: cardState.provider,
+				channel_id: cardState.channel_id,
+				channel_login: cardState.channel_login
+			},
+			target: { user_id: user.userId, login: user.login },
+			before_cursor: beforeCursor,
+			limit
+		});
+	};
 
 	function stopHistoryFeed() {
 		historyGeneration += 1;
@@ -378,6 +400,7 @@
 			onhistorychange={(count) => {
 				if (count > 0) requestAutoGrow();
 			}}
+			onLoadOlder={loadOlderHistory}
 		/>
 	{:else if error}
 		<div

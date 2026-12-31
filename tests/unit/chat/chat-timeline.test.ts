@@ -1366,7 +1366,8 @@ describe('shared ChatTimeline component', () => {
 					type: 'message',
 					kind: 'chat',
 					message_id: 'live-3',
-					ts: '2026-11-25T12:00:00Z'
+					ts: '2026-11-25T12:00:00Z',
+					broadcaster_id: 'c1'
 				}
 			]);
 
@@ -1408,5 +1409,150 @@ describe('shared ChatTimeline component', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('tracks persisted total/deleted counts reactively across live messages, moderation, deleted display modes, and all-deleted initial pages', async () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+
+		const metaSnapshots: Array<{
+			loadedCount: number;
+			totalCount: number | null;
+			hasMore: boolean;
+			loadingOlder: boolean;
+			persistenceActive: boolean;
+		}> = [];
+		const onLoadOlder = vi.fn(async (): Promise<ChatHistoryPage> => ({
+			entries: [chatEntry(0, 'older-visible', 'older visible', 0)],
+			next_cursor: 50,
+			has_more: false,
+			timestamp_format: { locale: 'en', style: 'short', time_zone_revision: 0 }
+		}));
+
+		const instance = mount(ChatTimelineFixture, {
+			target,
+			props: {
+				provider: 'twitch',
+				users: createLocalUsersStore().store,
+				emoteSettings: DEFAULT_APP_SETTINGS.emotes,
+				translationLayout: 'language_tag',
+				showBadges: false,
+				onLoadOlder,
+				initialHistoryLimit: 2,
+				onHistoryMetaChange: (meta: {
+					loadedCount: number;
+					totalCount: number | null;
+					hasMore: boolean;
+					loadingOlder: boolean;
+					persistenceActive: boolean;
+				}) => metaSnapshots.push(meta)
+			}
+		});
+		mounted = instance;
+		flushSync(() =>
+			instance.updateSettings({
+				batch_live_messages: false,
+				deleted_message_display: 'muted'
+			})
+		);
+
+		// Snapshot with 2 loaded (1 deleted), total 10, deleted 3, has_more = true.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 2,
+				event: {
+					type: 'snapshot',
+					messages: [
+						{ ...chatEntry(1, 'm1', 'first', 0), deleted: true },
+						chatEntry(2, 'm2', 'second', 1)
+					],
+					pagination: { oldest_cursor: 100, has_more: true, total_count: 10, deleted_count: 3 }
+				}
+			})
+		);
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 2,
+			totalCount: 10,
+			hasMore: true,
+			loadingOlder: false,
+			persistenceActive: true
+		});
+
+		// Switching deleted_message_display to 'remove' immediately excludes deleted_count from total.
+		flushSync(() => instance.updateSettings({ deleted_message_display: 'remove' }));
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 1,
+			totalCount: 7,
+			hasMore: true,
+			loadingOlder: false,
+			persistenceActive: true
+		});
+
+		// Live message increments loaded and total; deleting it decrements visible loaded & total.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 3,
+				event: { type: 'message', message: chatEntry(3, 'm3-live', 'third', 2) }
+			})
+		);
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 2,
+			totalCount: 8,
+			hasMore: true,
+			loadingOlder: false,
+			persistenceActive: true
+		});
+
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 4,
+				event: {
+					type: 'moderation',
+					event: {
+						notification_id: 'del-m3',
+						ts: '2026-11-25T12:00:05Z',
+						broadcaster_user_id: 'c1',
+						broadcaster_user_login: 'room',
+						broadcaster_user_name: 'Room',
+						action: {
+							type: 'message_deleted',
+							message_id: 'm3-live',
+							target: { user_id: 'u1', login: 'maya', display_name: 'Maya' }
+						}
+					}
+				}
+			})
+		);
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 1,
+			totalCount: 7,
+			hasMore: true,
+			loadingOlder: false,
+			persistenceActive: true
+		});
+
+		// Snapshot where all loaded entries are hidden deleted messages with has_more: true
+		// auto-loads the next older page so the card doesn't stall on an empty view.
+		flushSync(() =>
+			instance.applyFrame({
+				cursor: 5,
+				event: {
+					type: 'snapshot',
+					messages: [{ ...chatEntry(5, 'del-only', 'gone', 0), deleted: true }],
+					pagination: { oldest_cursor: 90, has_more: true, total_count: 2, deleted_count: 1 }
+				}
+			})
+		);
+		await tick();
+		await tick();
+		await tick();
+		expect(onLoadOlder).toHaveBeenCalledTimes(1);
+		expect(metaSnapshots.at(-1)).toEqual({
+			loadedCount: 1,
+			totalCount: 1,
+			hasMore: false,
+			loadingOlder: false,
+			persistenceActive: true
+		});
 	});
 });

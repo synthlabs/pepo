@@ -557,3 +557,161 @@ test('user-card activates from standby, renders immediately while history loads,
 	);
 	assert.deepEqual(await evaluate('cardNative.errors'), []);
 });
+
+test('user-card SQLite pagination shows loaded/total counts, updates for deleted modes, paginates smoothly on scroll-up, and drops "this session" when persisted', async ({
+	app
+}) => {
+	const { evaluate, waitFor } = app;
+
+	// 1. Empty persisted user card omits "this session" and restores it when persistence is disabled.
+	await app.viewport(360, 240);
+	await app.page.goto('/?harness=user-card&chrome=compact&seed=persisted-empty', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('window.cardNative?.ready && !!document.querySelector("[data-user-card]")');
+	await waitFor(
+		`document.querySelector('[data-user-card-history-empty]')?.textContent?.trim() === 'No messages in #room yet.'`
+	);
+	assert.equal(
+		await evaluate(`document.querySelector('[data-user-card-history-count]')?.textContent?.trim()`),
+		'0'
+	);
+	await evaluate(`cardNative.updateChatSettings({ history_persistence_enabled: false })`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-empty]')?.textContent?.trim() === 'No messages in #room yet this session.'`
+	);
+
+	// 2. Populated persisted archive (225 entries, 5 deleted, initial 100 loaded).
+	await app.viewport(360, 420);
+	await app.page.goto('/?harness=user-card&chrome=compact&seed=paginated', {
+		waitUntil: 'domcontentloaded'
+	});
+	await waitFor('window.cardNative?.ready && !!document.querySelector("[data-user-card]")');
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '100 / 225'`
+	);
+	await waitFor('cardNative.resizeHeights.length === 1');
+	const initialResizeCount = await evaluate<number>('cardNative.resizeHeights.length');
+
+	// Switching deleted_message_display to 'remove' excludes deleted messages from both loaded and total immediately.
+	await evaluate(`cardNative.updateChatSettings({ deleted_message_display: 'remove' })`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '98 / 220'`
+	);
+	await evaluate(`cardNative.updateChatSettings({ deleted_message_display: 'muted' })`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '100 / 225'`
+	);
+
+	// Live message increments total; deleting it adjusts visible total when in 'remove' mode.
+	const live = await evaluate<{ message_id: string }>(`cardNative.pushMessage('new live entry')`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '101 / 226'`
+	);
+	await evaluate(`cardNative.pushModeration({
+		notification_id: 'mod-del-live',
+		ts: '2026-11-25T12:10:00Z',
+		broadcaster_user_id: 'room',
+		broadcaster_user_login: 'room',
+		broadcaster_user_name: 'room',
+		action: {
+			type: 'message_deleted',
+			message_id: ${JSON.stringify(live.message_id)},
+			target: { user_id: '1', login: 'maya' }
+		}
+	})`);
+	await evaluate(`cardNative.updateChatSettings({ deleted_message_display: 'remove' })`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '98 / 220'`
+	);
+	await evaluate(`cardNative.updateChatSettings({ deleted_message_display: 'muted' })`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '101 / 226'`
+	);
+
+	// Scroll up into the trigger zone -> loads page 1 (100 older rows) while keeping anchor steady and not re-growing window.
+	await evaluate('cardNative.setOlderLoadDelay(80)');
+	await evaluate(`(() => {
+		const el = document.querySelector('[aria-label="Channel messages"]');
+		el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+		el.scrollTop = 60;
+		el.dispatchEvent(new Event('scroll'));
+	})()`);
+	await waitFor(`!!document.querySelector('[data-chat-history-loading]')`);
+	const anchorBefore = await evaluate<{ key: string; top: number } | null>(`(() => {
+		const feed = document.querySelector('[aria-label="Channel messages"]');
+		const feedTop = feed.getBoundingClientRect().top;
+		for (const row of feed.querySelectorAll('[data-chat-message-index]')) {
+			const rect = row.getBoundingClientRect();
+			if (rect.bottom > feedTop) {
+				return { key: row.dataset.chatMessageIndex, top: rect.top - feedTop };
+			}
+		}
+		return null;
+	})()`);
+	assert(
+		anchorBefore && anchorBefore.key,
+		'Expected a visible anchor row before user-card prepend'
+	);
+
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '201 / 226'`
+	);
+	const anchorAfterTop = await evaluate<number | null>(`(() => {
+		const feed = document.querySelector('[aria-label="Channel messages"]');
+		const row = feed.querySelector('[data-chat-message-index="' + ${JSON.stringify(anchorBefore.key)} + '"]');
+		return row ? row.getBoundingClientRect().top - feed.getBoundingClientRect().top : null;
+	})()`);
+	assert(anchorAfterTop !== null, 'Anchor row remained mounted after prepend');
+	assert(
+		Math.abs(anchorAfterTop - anchorBefore.top) <= 1,
+		`User-card prepend shifted anchor from ${anchorBefore.top} to ${anchorAfterTop}`
+	);
+	assert.equal(await evaluate('cardNative.olderLoads[0].request.before_cursor.type'), 'entry_id');
+	assert.equal(await evaluate('cardNative.olderLoads[0].request.before_cursor.entry_id'), 226);
+	assert.equal(
+		await evaluate<number>('cardNative.resizeHeights.length'),
+		initialResizeCount,
+		'scrollback prepend must not trigger auto-grow once card is capped'
+	);
+
+	// Fail next older page -> inline Retry -> succeeds with remaining 25 rows (including system notice) -> collapses to exact count "226" + Beginning of history.
+	await evaluate('cardNative.setOlderLoadDelay(0)');
+	await evaluate('cardNative.setFailNextOlderLoad(true)');
+	await evaluate(`(() => {
+		const el = document.querySelector('[aria-label="Channel messages"]');
+		el.scrollTop = 20;
+		el.dispatchEvent(new Event('scroll'));
+	})()`);
+	await waitFor(`!!document.querySelector('[data-chat-history-error]')`);
+	await evaluate(`document.querySelector('[data-chat-history-retry]').click()`);
+	await waitFor(`!!document.querySelector('[data-chat-history-start]')`);
+	assert.equal(
+		await evaluate(`document.querySelector('[data-user-card-history-count]')?.textContent?.trim()`),
+		'226'
+	);
+	assert.equal(
+		await evaluate(`!!document.querySelector('[data-chat-system-message]')`),
+		true,
+		'older paginated page includes referencing system notices'
+	);
+
+	// Jump to bottom -> trims back to message_limit (105), count returns to "105 / 226", and scrolling back up uses Message cursor.
+	await evaluate(`document.querySelector('button[aria-label^="Jump to"]').click()`);
+	await waitFor(
+		`document.querySelector('[data-user-card-history-count]')?.textContent?.trim() === '105 / 226'`
+	);
+	const loadsBeforeRepaginate = await evaluate<number>('cardNative.olderLoads.length');
+	await evaluate(`(() => {
+		const el = document.querySelector('[aria-label="Channel messages"]');
+		el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+		el.scrollTop = 40;
+		el.dispatchEvent(new Event('scroll'));
+	})()`);
+	await waitFor(`cardNative.olderLoads.length === ${loadsBeforeRepaginate + 1}`);
+	assert.equal(
+		await evaluate(`cardNative.olderLoads[${loadsBeforeRepaginate}].request.before_cursor.type`),
+		'message'
+	);
+	assert.deepEqual(await evaluate('cardNative.errors'), []);
+});

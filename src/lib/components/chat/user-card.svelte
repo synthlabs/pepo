@@ -2,12 +2,19 @@
 	import { onMount } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
 	import type {
+		ChatHistoryPage,
 		ChatSettings,
 		ChatTranslationLayout,
 		EmoteSettings,
 		FeedFrame,
+		HistoryCursor,
 		UserCardState
 	} from '#lib/bindings.ts';
+	import {
+		DEFAULT_HISTORY_PAGE_SIZE,
+		formatHistoryCount,
+		type TimelineHistoryMeta
+	} from '#lib/chat/scrollback.ts';
 	import { usernameColor, type UsernameActivation } from '#lib/chat/username.ts';
 	import { usersStore, type UserRef, type UsersStore } from '#lib/stores/users.svelte.ts';
 	import * as Avatar from '#lib/components/ui/avatar/index.ts';
@@ -42,7 +49,8 @@
 		onprofile,
 		onactivate,
 		onhistoryretry,
-		onhistorychange
+		onhistorychange,
+		onLoadOlder
 	}: {
 		state: UserCardState;
 		user: UserRef;
@@ -62,6 +70,7 @@
 		onactivate?: (target: UsernameActivation) => void;
 		onhistoryretry?: () => void;
 		onhistorychange?: (count: number) => void;
+		onLoadOlder?: (beforeCursor: HistoryCursor, limit: number) => Promise<ChatHistoryPage>;
 	} = $props();
 
 	let loginColor = $derived(usernameColor(user.color));
@@ -72,7 +81,19 @@
 	let historyHeader = $state<HTMLDivElement>();
 	let historyBody = $state<HTMLDivElement>();
 	let timeline = $state<ChatTimeline>();
-	let messageCount = $state(0);
+	let historyMeta = $state<TimelineHistoryMeta>({
+		loadedCount: 0,
+		totalCount: null,
+		hasMore: false,
+		loadingOlder: false,
+		persistenceActive: false
+	});
+	let historyCountLabel = $derived(
+		formatHistoryCount(historyMeta.loadedCount, historyMeta.totalCount)
+	);
+	let initialHistoryLimit = $derived(
+		Math.min(DEFAULT_HISTORY_PAGE_SIZE, Math.max(1, chatSettings.message_limit))
+	);
 	type Action = 'profile' | 'pin';
 	let tooltipOpen = $state({ profile: false, pin: false });
 	let keyboardFocus = false;
@@ -107,8 +128,11 @@
 	}
 
 	function handleHistoryChange(count: number) {
-		messageCount = count;
 		onhistorychange?.(count);
+	}
+
+	function handleHistoryMetaChange(meta: TimelineHistoryMeta) {
+		historyMeta = meta;
 	}
 
 	function clearTooltips() {
@@ -310,7 +334,7 @@
 				>
 					<span class="text-muted-foreground font-medium">Messages</span>
 					<span class="text-muted-foreground tabular-nums" data-user-card-history-count>
-						{messageCount}
+						{historyCountLabel}
 					</span>
 				</div>
 				<div
@@ -337,7 +361,10 @@
 							compactJumpButton={true}
 							hideScrollbar={hideHistoryScrollbar}
 							ariaLabel="Channel messages"
+							{onLoadOlder}
+							{initialHistoryLimit}
 							onContentChange={handleHistoryChange}
+							onHistoryMetaChange={handleHistoryMetaChange}
 						>
 							{#snippet empty()}
 								{#if historyError}
@@ -354,7 +381,7 @@
 											</Button>
 										{/if}
 									</div>
-								{:else if historyLoading}
+								{:else if historyLoading || historyMeta.loadingOlder}
 									<p
 										class="text-muted-foreground px-2 py-1.5 text-xs"
 										role="status"
@@ -364,7 +391,9 @@
 									</p>
 								{:else}
 									<p class="text-muted-foreground px-2 py-1.5 text-xs" data-user-card-history-empty>
-										No messages in #{cardState.channel_login} yet this session.
+										{historyMeta.persistenceActive
+											? `No messages in #${cardState.channel_login} yet.`
+											: `No messages in #${cardState.channel_login} yet this session.`}
 									</p>
 								{/if}
 							{/snippet}

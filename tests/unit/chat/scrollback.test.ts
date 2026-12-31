@@ -3,6 +3,8 @@ import type { ChatTimelineEntry } from '#lib/bindings.ts';
 import { showDividerAfter } from '#lib/chat/history-boundary.ts';
 import {
 	MIN_SCROLLBACK_TRIGGER_PX,
+	computeEffectiveHistoryTotal,
+	formatHistoryCount,
 	preparePrependedEntries,
 	resolveBeforeCursor,
 	scrollbackTriggerThresholdPx,
@@ -117,15 +119,50 @@ describe('scrollback pagination helpers', () => {
 			type: 'message',
 			kind: 'chat',
 			message_id: 'msg-10',
-			ts: '2026-12-27T12:10:00Z'
+			ts: '2026-12-27T12:10:00Z',
+			broadcaster_id: 'c1'
 		});
 		expect(resolveBeforeCursor(null, systemEntry(11, 'sys-11', '2026-12-27T12:11:00Z'))).toEqual({
 			type: 'message',
 			kind: 'system',
 			message_id: 'sys-11',
-			ts: '2026-12-27T12:11:00Z'
+			ts: '2026-12-27T12:11:00Z',
+			broadcaster_id: 'c1'
 		});
 		expect(resolveBeforeCursor(null, undefined)).toBeNull();
+	});
+
+	it('computes effective persisted history totals and formats loaded vs total counts', () => {
+		const base = {
+			persistenceActive: true,
+			persistedTotalCount: 1240,
+			persistedDeletedCount: 15,
+			deletedDisplayMode: 'muted' as const,
+			hasMore: true,
+			loadingOlder: false,
+			visibleCount: 100
+		};
+		expect(computeEffectiveHistoryTotal(base)).toBe(1240);
+		expect(computeEffectiveHistoryTotal({ ...base, deletedDisplayMode: 'remove' })).toBe(1225);
+		expect(computeEffectiveHistoryTotal({ ...base, hasMore: false, visibleCount: 14 })).toBe(14);
+		expect(computeEffectiveHistoryTotal({ ...base, persistenceActive: false })).toBeNull();
+		expect(computeEffectiveHistoryTotal({ ...base, persistedTotalCount: null })).toBeNull();
+		// Never reports a total lower than currently visible entries.
+		expect(
+			computeEffectiveHistoryTotal({
+				...base,
+				persistedTotalCount: 20,
+				persistedDeletedCount: 15,
+				deletedDisplayMode: 'remove',
+				visibleCount: 12
+			})
+		).toBe(12);
+
+		expect(formatHistoryCount(14, null)).toBe('14');
+		expect(formatHistoryCount(14, 14)).toBe('14');
+		expect(formatHistoryCount(100, 1240)).toBe(
+			`${(100).toLocaleString()} / ${(1240).toLocaleString()}`
+		);
 	});
 
 	it('computes scrollback trigger threshold and beginning-of-history visibility rules', () => {

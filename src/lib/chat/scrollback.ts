@@ -1,7 +1,25 @@
-import type { ChatTimelineEntry, HistoryCursor } from '#lib/bindings.ts';
+import type { ChatTimelineEntry, DeletedMessageDisplayMode, HistoryCursor } from '#lib/bindings.ts';
 
 export const DEFAULT_HISTORY_PAGE_SIZE = 100;
 export const MIN_SCROLLBACK_TRIGGER_PX = 300;
+
+export interface TimelineHistoryMeta {
+	loadedCount: number;
+	totalCount: number | null;
+	hasMore: boolean;
+	loadingOlder: boolean;
+	persistenceActive: boolean;
+}
+
+export interface EffectiveHistoryTotalState {
+	persistenceActive: boolean;
+	persistedTotalCount: number | null;
+	persistedDeletedCount: number | null;
+	deletedDisplayMode: DeletedMessageDisplayMode;
+	hasMore: boolean;
+	loadingOlder: boolean;
+	visibleCount: number;
+}
 
 export interface PreparePrependedResult {
 	entries: ChatTimelineEntry[];
@@ -40,7 +58,8 @@ export function resolveBeforeCursor(
 		type: 'message',
 		kind: oldestEntry.kind,
 		message_id: oldestEntry.message_id,
-		ts: oldestEntry.ts
+		ts: oldestEntry.ts,
+		broadcaster_id: oldestEntry.broadcaster_user_id || null
 	};
 }
 
@@ -106,4 +125,21 @@ export function shouldShowBeginningOfHistory(state: BeginningOfHistoryState): bo
 		state.visibleCount > 0 &&
 		(state.loadedAnyOlderPage || state.initialFilledLimit)
 	);
+}
+
+export function computeEffectiveHistoryTotal(state: EffectiveHistoryTotalState): number | null {
+	if (!state.persistenceActive || state.persistedTotalCount === null) return null;
+	if (!state.hasMore && !state.loadingOlder) return state.visibleCount;
+	const baseTotal =
+		state.deletedDisplayMode === 'remove' && state.persistedDeletedCount !== null
+			? Math.max(0, state.persistedTotalCount - state.persistedDeletedCount)
+			: state.persistedTotalCount;
+	return Math.max(state.visibleCount, baseTotal);
+}
+
+export function formatHistoryCount(loadedCount: number, totalCount: number | null): string {
+	if (totalCount !== null && totalCount > loadedCount) {
+		return `${loadedCount.toLocaleString()} / ${totalCount.toLocaleString()}`;
+	}
+	return loadedCount.toLocaleString();
 }

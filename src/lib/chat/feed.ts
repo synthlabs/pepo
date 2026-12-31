@@ -9,6 +9,7 @@ import {
 	type FeedFrame,
 	type ChatUserHistoryScope,
 	type LoadOlderChannelHistoryRequest,
+	type LoadOlderUserHistoryRequest,
 	type UserHistoryTarget
 } from '#lib/bindings.ts';
 
@@ -146,6 +147,14 @@ export async function loadOlderChannelHistory(
 	request: LoadOlderChannelHistoryRequest
 ): Promise<ChatHistoryPage> {
 	const result = await commands.loadOlderChannelHistory(request);
+	if (result.status === 'error') throw new Error(result.error);
+	return result.data;
+}
+
+export async function loadOlderUserHistory(
+	request: LoadOlderUserHistoryRequest
+): Promise<ChatHistoryPage> {
+	const result = await commands.loadOlderUserHistory(request);
 	if (result.status === 'error') throw new Error(result.error);
 	return result.data;
 }

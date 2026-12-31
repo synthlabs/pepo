@@ -47,10 +47,12 @@
 	import { ChatScrollController } from '#lib/chat/scroll-controller.ts';
 	import {
 		DEFAULT_HISTORY_PAGE_SIZE,
+		computeEffectiveHistoryTotal,
 		preparePrependedEntries,
 		resolveBeforeCursor,
 		scrollbackTriggerThresholdPx,
-		shouldShowBeginningOfHistory
+		shouldShowBeginningOfHistory,
+		type TimelineHistoryMeta
 	} from '#lib/chat/scrollback.ts';
 	import { reducedMotion } from '#lib/motion.svelte.ts';
 	import { TimelineTimestamps } from '#lib/chat/timestamps.svelte.ts';
@@ -100,7 +102,9 @@
 		empty,
 		onContentChange,
 		onLiveEdgeChange,
+		onHistoryMetaChange,
 		onLoadOlder,
+		initialHistoryLimit,
 		historyPageSize = DEFAULT_HISTORY_PAGE_SIZE,
 		historyTriggerPx,
 		notices = [],
@@ -128,7 +132,9 @@
 		empty?: Snippet;
 		onContentChange?: (count: number) => void;
 		onLiveEdgeChange?: (atLiveEdge: boolean) => void;
+		onHistoryMetaChange?: (meta: TimelineHistoryMeta) => void;
 		onLoadOlder?: (beforeCursor: HistoryCursor, limit: number) => Promise<ChatHistoryPage>;
+		initialHistoryLimit?: number;
 		historyPageSize?: number;
 		historyTriggerPx?: number;
 		notices?: readonly ChatNoticeItem[];
@@ -156,12 +162,38 @@
 	let loadError = $state<string | null>(null);
 	let loadedAnyOlderPage = $state(false);
 	let initialFilledLimit = $state(false);
+	let persistedTotalCount = $state<number | null>(null);
+	let persistedDeletedCount = $state<number | null>(null);
+	let viewportOverflows = $state(true);
 	let nextPrependIndex = 0;
 	let paginationGeneration = 0;
 	let positionParityOffset = $state(0);
 	let hasLoadedOlderEntries = $derived(msgs.length > 0 && msgs[0].index < 0);
 	const revealedDeletedIndices = new SvelteSet<number>();
 	let visibleMsgs = $derived(filterVisibleEntries(msgs, chatSettings.deleted_message_display));
+	let persistenceActive = $derived(
+		persistenceSupported && chatSettings.history_persistence_enabled
+	);
+	let effectiveTotalCount = $derived(
+		computeEffectiveHistoryTotal({
+			persistenceActive,
+			persistedTotalCount,
+			persistedDeletedCount,
+			deletedDisplayMode: chatSettings.deleted_message_display,
+			hasMore,
+			loadingOlder,
+			visibleCount: visibleMsgs.length
+		})
+	);
+	let showLoadOlderFallback = $derived(
+		onLoadOlder !== undefined &&
+			persistenceActive &&
+			hasMore &&
+			!loadingOlder &&
+			loadError === null &&
+			visibleMsgs.length > 0 &&
+			!viewportOverflows
+	);
 	let showBeginningOfHistory = $derived(
 		shouldShowBeginningOfHistory({
 			hasLoader: onLoadOlder !== undefined,
@@ -177,9 +209,8 @@
 	);
 	let showPaginationHeader = $derived(
 		onLoadOlder !== undefined &&
-			persistenceSupported &&
-			chatSettings.history_persistence_enabled &&
-			(loadingOlder || loadError !== null || showBeginningOfHistory)
+			persistenceActive &&
+			(loadingOlder || loadError !== null || showLoadOlderFallback || showBeginningOfHistory)
 	);
 	let virtualStart = $state(0);
 	let virtualEnd = $state(0);
@@ -406,6 +437,48 @@
 	$effect(() => {
 		const live = atLiveEdge;
 		untrack(() => onLiveEdgeChange?.(live));
+	});
+
+	$effect(() => {
+		const meta: TimelineHistoryMeta = {
+			loadedCount: visibleMsgs.length,
+			totalCount: effectiveTotalCount,
+			hasMore,
+			loadingOlder,
+			persistenceActive
+		};
+		untrack(() => onHistoryMetaChange?.(meta));
+	});
+
+	$effect(() => {
+		void visibleMsgs.length;
+		const shouldCheckOverflow =
+			onLoadOlder !== undefined && persistenceActive && hasMore && !loadingOlder;
+		untrack(() => {
+			if (!shouldCheckOverflow) {
+				viewportOverflows = true;
+				return;
+			}
+			if (visibleMsgs.length === 0 && loadError === null) {
+				queueMicrotask(() => {
+					if (
+						!destroyed &&
+						hasMore &&
+						!loadingOlder &&
+						loadError === null &&
+						visibleMsgs.length === 0
+					) {
+						void loadOlderHistory();
+					}
+				});
+				return;
+			}
+			void tick().then(() => {
+				if (destroyed || !chatDIV) return;
+				viewportOverflows =
+					chatDIV.clientHeight === 0 || chatDIV.scrollHeight > chatDIV.clientHeight + 1;
+			});
+		});
 	});
 
 	let previousPersistenceEnabled: boolean | undefined;
@@ -825,7 +898,9 @@
 		supported: boolean,
 		cursor: number | null,
 		more: boolean,
-		filledLimit: boolean
+		filledLimit: boolean,
+		totalCount: number | null = null,
+		deletedCount: number | null = null
 	): void {
 		paginationGeneration += 1;
 		persistenceSupported = supported;
@@ -835,6 +910,9 @@
 		loadError = null;
 		loadedAnyOlderPage = false;
 		initialFilledLimit = filledLimit;
+		persistedTotalCount = totalCount;
+		persistedDeletedCount = deletedCount;
+		viewportOverflows = true;
 		nextPrependIndex = 0;
 		positionParityOffset = 0;
 	}
@@ -964,12 +1042,17 @@
 		// continue loading so the user does not stall on an invisible page.
 		if (
 			nextHasMore &&
-			!autoScrollPinned &&
 			chatDIV &&
-			(prependedVisibleCount === 0 ||
-				chatDIV.scrollTop <= scrollbackTriggerThresholdPx(chatDIV.clientHeight, historyTriggerPx))
+			((!autoScrollPinned &&
+				(prependedVisibleCount === 0 ||
+					chatDIV.scrollTop <=
+						scrollbackTriggerThresholdPx(chatDIV.clientHeight, historyTriggerPx))) ||
+				(autoScrollPinned && visibleMsgs.length === 0))
 		) {
-			queueMicrotask(() => maybeLoadOlderHistory());
+			queueMicrotask(() => {
+				if (autoScrollPinned && visibleMsgs.length === 0) void loadOlderHistory();
+				else maybeLoadOlderHistory();
+			});
 		}
 	}
 
@@ -983,11 +1066,17 @@
 				timestamps.reset();
 				timestamps.receive(frame.timestamp_format, frame.event.messages);
 				const pagination = frame.event.pagination ?? null;
+				const limitThreshold = Math.max(
+					1,
+					Math.trunc(initialHistoryLimit ?? chatSettings.message_limit)
+				);
 				resetPaginationState(
 					pagination !== null,
 					pagination?.oldest_cursor ?? null,
 					pagination?.has_more ?? false,
-					frame.event.messages.length >= chatSettings.message_limit
+					frame.event.messages.length >= limitThreshold,
+					pagination?.total_count ?? null,
+					pagination?.deleted_count ?? null
 				);
 				if (!initialHistoryLoaded) {
 					historyBoundary = { cursor: frame.cursor, hasHistory: frame.event.messages.length > 0 };
@@ -1054,6 +1143,12 @@
 	}
 
 	const addMessage = (message: ChatTimelineEntry) => {
+		if (persistedTotalCount !== null) {
+			persistedTotalCount += 1;
+			if (persistedDeletedCount !== null && isDeletedChatMessage(message)) {
+				persistedDeletedCount += 1;
+			}
+		}
 		if (
 			(!autoScrollPinned || scrollController.interacting) &&
 			!(chatSettings.deleted_message_display === 'remove' && isDeletedChatMessage(message))
@@ -1123,9 +1218,11 @@
 	const applyModeration = (event: ModerationEvent) => {
 		const options = { clearOnChatCleared: chatSettings.clear_chat_on_chat_cleared };
 		let pendingAffectedIds: string[] = [];
+		let pendingNewlyDeleted = 0;
 		messageHistory.transformPending((pending) => {
 			const pendingResult = applyModerationToEntries(pending, event, options);
 			pendingAffectedIds = pendingResult.affectedMessageIds;
+			pendingNewlyDeleted = pendingResult.newlyDeletedCount;
 			if (!pendingResult.changed) return pending as ChatTimelineEntry[];
 			if (pendingResult.clearedChannel) {
 				unreadMessageCount = Math.max(0, unreadMessageCount - pendingResult.removedEntries.length);
@@ -1136,6 +1233,10 @@
 		});
 
 		const result = applyModerationToEntries(msgs, event, options);
+		const totalNewlyDeleted = pendingNewlyDeleted + result.newlyDeletedCount;
+		if (totalNewlyDeleted > 0 && persistedDeletedCount !== null) {
+			persistedDeletedCount += totalNewlyDeleted;
+		}
 		const shouldDropTranslations =
 			event.action.type === 'chat_cleared' ? options.clearOnChatCleared : !translateDeletedMessages;
 
@@ -1439,6 +1540,17 @@
 							onclick={retryLoadOlder}
 						>
 							Retry
+						</button>
+					</div>
+				{:else if showLoadOlderFallback}
+					<div class="text-muted-foreground flex items-center justify-center">
+						<button
+							type="button"
+							data-chat-history-load-older
+							class="text-foreground focus-visible:outline-foreground cursor-pointer font-medium underline underline-offset-2 focus-visible:rounded-sm focus-visible:outline-1 focus-visible:outline-offset-2"
+							onclick={retryLoadOlder}
+						>
+							Load older messages
 						</button>
 					</div>
 				{:else if showBeginningOfHistory}

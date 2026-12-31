@@ -27,8 +27,8 @@ pub mod chat;
 pub mod chat_history_db;
 use chat::runtime::{
     acknowledge_chat, format_chat_timestamps, get_chat_engine_status, get_chat_feed_context,
-    load_older_channel_history, post_system_message, subscribe_chat, subscribe_user_history,
-    unsubscribe_chat, ChatRuntime,
+    load_older_channel_history, load_older_user_history, post_system_message, subscribe_chat,
+    subscribe_user_history, unsubscribe_chat, ChatRuntime,
 };
 mod chat_send;
 mod desktop_notifications;
@@ -288,6 +288,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             subscribe_chat,
             subscribe_user_history,
             load_older_channel_history,
+            load_older_user_history,
             post_system_message,
             unsubscribe_chat,
             chat::runtime::set_live_chat_visibility,

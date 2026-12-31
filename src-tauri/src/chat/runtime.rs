@@ -502,6 +502,17 @@ pub struct LoadOlderChannelHistoryRequest {
 }
 
 #[derive(Deserialize, specta::Type)]
+pub struct LoadOlderUserHistoryRequest {
+    pub scope: ChatUserHistoryScope,
+    pub target: super::store::UserHistoryTarget,
+    pub before_cursor: super::HistoryCursor,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatUserHistoryScope {
     Channel {
@@ -631,15 +642,20 @@ pub async fn subscribe_chat(
     Ok(info)
 }
 
-#[tauri::command]
-pub async fn subscribe_user_history(
+fn resolve_user_history_params(
     scope: ChatUserHistoryScope,
     mut target: super::store::UserHistoryTarget,
-    request: ChatFeedRequest,
-    on_event: tauri::ipc::Channel<FeedFrame>,
-    window: tauri::WebviewWindow,
-    app: AppHandle,
-) -> Result<(), String> {
+    explicit_provider: Option<String>,
+    window_label: &str,
+    app: &AppHandle,
+) -> Result<
+    (
+        String,
+        super::store::UserHistoryScope,
+        super::store::UserHistoryTarget,
+    ),
+    String,
+> {
     target.login = target.login.trim().to_ascii_lowercase();
     target.user_id = target.user_id.filter(|id| !id.trim().is_empty());
     if target.user_id.is_none() && target.login.is_empty() {
@@ -666,23 +682,40 @@ pub async fn subscribe_user_history(
             )
         }
         ChatUserHistoryScope::All => {
-            let provider = app
-                .state::<crate::usercard::UserCardRuntime>()
-                .provider_for_window(window.label())
+            let provider = explicit_provider
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .or_else(|| {
+                    app.state::<crate::usercard::UserCardRuntime>()
+                        .provider_for_window(window_label)
+                        .map(|provider| provider.as_str().to_owned())
+                })
                 .ok_or("User history requires an open user card.")?;
-            (provider.as_str().into(), UserHistoryScope::All)
+            (provider, UserHistoryScope::All)
         }
     };
+    Ok((provider, scope, target))
+}
+
+#[tauri::command]
+pub async fn subscribe_user_history(
+    scope: ChatUserHistoryScope,
+    target: super::store::UserHistoryTarget,
+    request: ChatFeedRequest,
+    on_event: tauri::ipc::Channel<FeedFrame>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    let owner = window.label().to_owned();
+    let (provider, scope, target) = resolve_user_history_params(scope, target, None, &owner, &app)?;
     let (engine, provider) = app.state::<ChatRuntime>().provider(&provider)?;
     let provider = provider.id();
-    let owner = window.label().to_owned();
     if !engine.begin_request(&owner, &request) {
         return Err("subscription canceled".into());
     }
-    let mut feed = engine.subscribe_provider(provider, FeedScope::User { scope, target });
-    if !engine.attach_user_feed_for(provider, &owner, &request, feed.id) {
-        return Err("subscription canceled".into());
-    }
+    let mut feed = engine
+        .prepare_user_history_feed(provider, &owner, &request, scope, target)
+        .await?;
     let weak = Arc::downgrade(&engine);
     tauri::async_runtime::spawn(async move {
         loop {
@@ -708,6 +741,31 @@ pub async fn subscribe_user_history(
         }
     });
     Ok(())
+}
+
+#[tauri::command]
+pub async fn load_older_user_history(
+    request: LoadOlderUserHistoryRequest,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<super::ChatHistoryPage, String> {
+    let (provider, scope, target) = resolve_user_history_params(
+        request.scope,
+        request.target,
+        request.provider,
+        window.label(),
+        &app,
+    )?;
+    let (engine, provider) = app.state::<ChatRuntime>().provider(&provider)?;
+    engine
+        .load_older_user_history(
+            provider.id(),
+            &scope,
+            &target,
+            request.before_cursor,
+            request.limit,
+        )
+        .await
 }
 
 #[tauri::command]
