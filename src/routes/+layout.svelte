@@ -66,6 +66,13 @@
 			await checkForAppUpdates('https://github.com/synthlabs/pepo/releases/latest', {
 				updateAction,
 				relaunch: () => commands.relaunchAfterUpdate(),
+				beforeDeferredInstall: () => commands.prepareForUpdateExit(),
+				registerDeferredCloseHook: isTauri
+					? (onClose) =>
+							getCurrentWindow().onCloseRequested(async () => {
+								await onClose();
+							})
+					: undefined,
 				withRequest: withBackgroundRequest,
 				signal: abort.signal,
 				requestTimeoutMs: getNormalizedAppSettings().network.request_timeout_secs * 1000,

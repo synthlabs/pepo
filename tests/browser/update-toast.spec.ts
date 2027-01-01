@@ -525,3 +525,171 @@ test('update toast hides immediately on dismiss under data-reduce-motion="true"'
 	assert.equal(exit.animationName, 'none');
 	assert.equal(exit.opacity, '0');
 });
+
+test('clicking X during restart countdown cancels restart, keeps Release notes, and auto-dismisses', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor, waitForAnimations } = app;
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast', { waitUntil: 'domcontentloaded' });
+	await waitFor('window.updateNative?.ready === true');
+
+	await evaluate(
+		`window.updateNative.triggerCheck({ downloadBeatMs: 60, installBeatMs: 60, countdownMs: 4000, countdownTickMs: 25, restartingBeatMs: 60, deferredDurationMs: 400 })`
+	);
+	await waitFor(`!!document.querySelector('[data-update-toast]')`);
+	await waitForAnimations('[data-sonner-toast], [data-update-toast], [data-update-toast] *');
+	await evaluate(`window.__deferUpdateToast = document.querySelector('[data-update-toast]')`);
+	const initialHeight = await evaluate<number>(
+		`Math.round(document.querySelector('[data-update-toast]').getBoundingClientRect().height)`
+	);
+
+	await page.locator('[data-update-action]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'downloading'`
+	);
+	await evaluate(`window.updateNative.completeDownload()`);
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'installing'`
+	);
+	await evaluate(`window.updateNative.completeInstall()`);
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'restarting'`
+	);
+
+	const beforeDefer = await evaluate<{
+		deferOpen: string | null;
+		notesOpen: string | null;
+	}>(`(() => {
+		const toast = document.querySelector('[data-update-toast]');
+		return {
+			deferOpen: toast.querySelector('[data-update-slot="defer"]').getAttribute('data-open'),
+			notesOpen: toast.querySelector('[data-update-slot="notes"]').getAttribute('data-open')
+		};
+	})()`);
+	assert.equal(beforeDefer.deferOpen, 'true');
+	assert.equal(beforeDefer.notesOpen, 'true');
+
+	// Click compact X button during countdown to defer restart.
+	await page.locator('[data-update-defer]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'deferred'`
+	);
+
+	const deferred = await evaluate<{
+		sameNode: boolean;
+		status: string;
+		deferOpen: string | null;
+		notesOpen: string | null;
+		progressActive: string | null;
+		height: number;
+	}>(`(() => {
+		const toast = document.querySelector('[data-update-toast]');
+		return {
+			sameNode: toast === window.__deferUpdateToast,
+			status: toast.querySelector('[data-update-status]').textContent.trim(),
+			deferOpen: toast.querySelector('[data-update-slot="defer"]').getAttribute('data-open'),
+			notesOpen: toast.querySelector('[data-update-slot="notes"]').getAttribute('data-open'),
+			progressActive: toast.querySelector('.update-progress-track').getAttribute('data-active'),
+			height: Math.round(toast.getBoundingClientRect().height)
+		};
+	})()`);
+	assert.equal(deferred.sameNode, true);
+	assert.equal(deferred.status, 'Update will finish on exit');
+	assert.equal(deferred.deferOpen, 'false');
+	assert.equal(deferred.notesOpen, 'true');
+	assert.equal(deferred.progressActive, 'false');
+	assert.equal(deferred.height, initialHeight);
+
+	// Release notes stays usable during the deferred confirmation toast.
+	await page.locator('[data-update-release-notes]').click();
+	await waitFor(`window.updateNative.openedUrls.length === 1`);
+
+	// Move pointer off the toast so Sonner's auto-close timer runs and dismisses it cleanly.
+	await page.mouse.move(10, 10);
+	await waitFor(`document.querySelectorAll('[data-update-toast]').length === 0`);
+	assert.equal(await evaluate<number>(`window.updateNative.relaunchCalls`), 0);
+	assert.equal(await evaluate<number>(`window.updateNative.closeCalls`), 1);
+});
+
+test('clicking X during download confirms immediately and finishes non-Windows install quietly', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor } = app;
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast', { waitUntil: 'domcontentloaded' });
+	await waitFor('window.updateNative?.ready === true');
+
+	await evaluate(
+		`window.updateNative.triggerCheck({ downloadBeatMs: 300, installBeatMs: 300, countdownMs: 4000, deferredDurationMs: 250 })`
+	);
+	await waitFor(`!!document.querySelector('[data-update-toast]')`);
+
+	await page.locator('[data-update-action]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'downloading'`
+	);
+
+	await page.locator('[data-update-defer]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'deferred'`
+	);
+	await page.mouse.move(10, 10);
+	await waitFor(`document.querySelectorAll('[data-update-toast]').length === 0`);
+
+	// Finish download and install in background after the confirmation toast has gone.
+	await evaluate(`window.updateNative.completeDownload()`);
+	await waitFor(`window.updateNative.installCalls === 1`);
+	await evaluate(`window.updateNative.completeInstall()`);
+	await waitFor(`window.updateNative.closeCalls === 1`);
+	assert.equal(await evaluate<number>(`window.updateNative.relaunchCalls`), 0);
+	assert.equal(
+		await evaluate<number>(`document.querySelectorAll('[data-update-toast]').length`),
+		0
+	);
+});
+
+test('Windows deferred update installs with restartAfterInstall: false when the window closes', async ({
+	app
+}) => {
+	const { page, evaluate, waitFor } = app;
+	await app.viewport(960, 720);
+	await page.goto('/?harness=update-toast', { waitUntil: 'domcontentloaded' });
+	await waitFor('window.updateNative?.ready === true');
+
+	await evaluate(
+		`window.updateNative.triggerCheck({ isWindows: true, downloadBeatMs: 60, countdownMs: 4000, deferredDurationMs: 250 })`
+	);
+	await waitFor(`!!document.querySelector('[data-update-toast]')`);
+
+	await page.locator('[data-update-action]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'downloading'`
+	);
+
+	// Defer mid-download on Windows; closing before download finishes must not stall or install.
+	await page.locator('[data-update-defer]').click();
+	await waitFor(
+		`document.querySelector('[data-update-toast]')?.getAttribute('data-update-phase') === 'deferred'`
+	);
+	await page.mouse.move(10, 10);
+	await waitFor(`document.querySelectorAll('[data-update-toast]').length === 0`);
+
+	assert.equal(await evaluate<number>(`window.updateNative.closeHookRegisterCalls`), 0);
+	await evaluate(`window.updateNative.completeDownload()`);
+	await waitFor(`window.updateNative.closeHookRegisterCalls === 1`);
+	assert.equal(await evaluate<number>(`window.updateNative.installCalls`), 0);
+
+	// Triggering window close runs prepareForUpdateExit + install({ restartAfterInstall: false }).
+	await evaluate(`(() => { window.__closePromise = window.updateNative.requestClose(); })()`);
+	await waitFor(`window.updateNative.installCalls === 1`);
+	assert.equal(await evaluate<number>(`window.updateNative.prepareExitCalls`), 1);
+	assert.deepEqual(await evaluate<unknown[]>(`window.updateNative.installOptions`), [
+		{ restartAfterInstall: false }
+	]);
+
+	await evaluate(`window.updateNative.completeInstall()`);
+	await evaluate(`window.__closePromise`);
+	assert.equal(await evaluate<number>(`window.updateNative.windowDestroyCalls`), 1);
+	assert.equal(await evaluate<number>(`window.updateNative.relaunchCalls`), 0);
+});

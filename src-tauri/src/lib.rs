@@ -338,6 +338,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             resize_user_card,
             set_user_card_pinned,
             refresh_user_card,
+            prepare_for_update_exit,
             relaunch_after_update,
         ])
         .events(tauri_specta::collect_events![])
@@ -884,16 +885,25 @@ fn strip_force_update_flag(args: &mut Vec<std::ffi::OsString>) {
     args.retain(|arg| arg != FORCE_UPDATE_FLAG);
 }
 
-#[tauri::command]
-fn relaunch_after_update(app: AppHandle) {
-    let mut env = app.env();
-    strip_force_update_flag(&mut env.args_os);
+fn shutdown_runtime_for_exit(app: &AppHandle) {
     if let Some(runtime) = app.try_state::<ChatRuntime>() {
-        runtime.stop(&app);
+        runtime.stop(app);
     }
     if let Some(writer) = app.try_state::<chat_history_db::ChatHistoryWriter>() {
         writer.shutdown_blocking();
     }
+}
+
+#[tauri::command]
+fn prepare_for_update_exit(app: AppHandle) {
+    shutdown_runtime_for_exit(&app);
+}
+
+#[tauri::command]
+fn relaunch_after_update(app: AppHandle) {
+    let mut env = app.env();
+    strip_force_update_flag(&mut env.args_os);
+    shutdown_runtime_for_exit(&app);
     app.cleanup_before_exit();
     tauri::process::restart(&env);
 }
@@ -1282,6 +1292,7 @@ mod tests {
         assert!(generated.contains("ModerationCapabilitiesState"));
         assert!(generated.contains("ChannelModerationCapabilities"));
         assert!(generated.contains("DetailedModerationAuthState"));
+        assert!(generated.contains("\"prepare_for_update_exit\""));
         assert!(generated.contains("\"relaunch_after_update\""));
         assert!(generated.contains("\"reset_emote_usage\""));
         assert!(generated.contains("\"get_chat_history_stats\""));

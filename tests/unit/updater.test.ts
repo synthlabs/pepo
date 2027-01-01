@@ -4,6 +4,7 @@ import type { DownloadEvent } from '@tauri-apps/plugin-updater';
 const mocks = vi.hoisted(() => ({
 	check: vi.fn(),
 	openUrl: vi.fn(),
+	prepareForUpdateExit: vi.fn(),
 	relaunchAfterUpdate: vi.fn(),
 	toastCustom: vi.fn(),
 	toastDismiss: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('@tauri-apps/plugin-process', () => ({
 
 vi.mock('#lib/bindings.ts', () => ({
 	commands: {
+		prepareForUpdateExit: mocks.prepareForUpdateExit,
 		relaunchAfterUpdate: mocks.relaunchAfterUpdate
 	}
 }));
@@ -53,6 +55,7 @@ import {
 	DEFAULT_RESTART_COUNTDOWN_MS,
 	DEFAULT_RESTARTING_BEAT_MS,
 	DEFAULT_TOAST_DURATION_MS,
+	DEFERRED_TOAST_DURATION_MS,
 	ERROR_TOAST_DURATION_MS,
 	UPDATE_TOAST_ID,
 	type UpdateHandle
@@ -72,6 +75,7 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.openUrl.mockResolvedValue(undefined);
+		mocks.prepareForUpdateExit.mockResolvedValue(undefined);
 		mocks.relaunchAfterUpdate.mockResolvedValue(null);
 	});
 
@@ -418,6 +422,97 @@ describe('checkForAppUpdates & UpdateToastController', () => {
 					dismissible: true
 				})
 			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('defers restart during countdown on macOS/Linux without calling relaunchAfterUpdate', async () => {
+		vi.useFakeTimers();
+		try {
+			const update = createFakeUpdate();
+			mocks.check.mockResolvedValue(update);
+
+			const controller = await checkForAppUpdates('https://example.com/releases/latest', {
+				isWindows: false,
+				relaunch: () => commands.relaunchAfterUpdate(),
+				beforeDeferredInstall: () => commands.prepareForUpdateExit()
+			});
+
+			const runPromise = controller!.triggerPrimaryAction();
+			await vi.advanceTimersByTimeAsync(DEFAULT_DOWNLOAD_BEAT_MS + DEFAULT_INSTALL_BEAT_MS);
+			expect(controller!.phase).toBe('restarting');
+			expect(controller!.canDeferRestart).toBe(true);
+
+			controller!.deferRestart();
+			await runPromise;
+
+			expect(controller!.phase).toBe('deferred');
+			expect(controller!.showReleaseNotes).toBe(true);
+			expect(controller!.statusText).toBe('Update will finish on exit');
+			expect(mocks.toastCustom).toHaveBeenLastCalledWith(
+				expect.anything(),
+				expect.objectContaining({
+					id: UPDATE_TOAST_ID,
+					duration: DEFERRED_TOAST_DURATION_MS,
+					dismissible: true
+				})
+			);
+			expect(mocks.relaunchAfterUpdate).not.toHaveBeenCalled();
+			expect(mocks.prepareForUpdateExit).not.toHaveBeenCalled();
+			expect(update.install).toHaveBeenCalledOnce();
+			expect(update.close).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('prepares runtime and runs Windows install with restartAfterInstall: false when closing after deferral', async () => {
+		vi.useFakeTimers();
+		try {
+			const order: string[] = [];
+			const update = createFakeUpdate({
+				download: vi.fn().mockResolvedValue(undefined),
+				install: vi.fn().mockImplementation(async () => {
+					order.push('install');
+				})
+			});
+			mocks.prepareForUpdateExit.mockImplementation(async () => {
+				order.push('prepare');
+			});
+			mocks.check.mockResolvedValue(update);
+
+			let onClose: (() => Promise<void>) | null = null;
+			const unlisten = vi.fn();
+
+			const controller = await checkForAppUpdates('https://example.com/releases/latest', {
+				isWindows: true,
+				beforeDeferredInstall: () => commands.prepareForUpdateExit(),
+				registerDeferredCloseHook: (handler) => {
+					onClose = handler;
+					return unlisten;
+				}
+			});
+
+			const runPromise = controller!.triggerPrimaryAction();
+			await vi.advanceTimersByTimeAsync(DEFAULT_DOWNLOAD_BEAT_MS);
+			expect(controller!.phase).toBe('restarting');
+
+			controller!.deferRestart();
+			await runPromise;
+
+			expect(controller!.phase).toBe('deferred');
+			expect(controller!.deferredInstallReady).toBe(true);
+			expect(update.install).not.toHaveBeenCalled();
+			expect(onClose).not.toBeNull();
+
+			controller!.handleToastClosed();
+			await onClose!();
+
+			expect(order).toEqual(['prepare', 'install']);
+			expect(update.install).toHaveBeenCalledWith({ restartAfterInstall: false });
+			expect(unlisten).toHaveBeenCalledOnce();
+			expect(mocks.relaunchAfterUpdate).not.toHaveBeenCalled();
 		} finally {
 			vi.useRealTimers();
 		}

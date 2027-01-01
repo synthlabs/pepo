@@ -24,6 +24,9 @@ let resolveInstall: (() => void) | null = null;
 let rejectInstall: ((error: Error) => void) | null = null;
 let resolveDeferredCheck: ((version: string | null) => void) | null = null;
 let leaseSeq = 0;
+let closeRequestedHandlers: Array<
+	(event: { preventDefault(): void; isPreventDefault(): boolean }) => void | Promise<void>
+> = [];
 
 function createUpdateHandle(version: string) {
 	return {
@@ -36,8 +39,9 @@ function createUpdateHandle(version: string) {
 				rejectDownload = reject;
 			});
 		},
-		install() {
+		install(options?: unknown) {
 			updateNative.installCalls += 1;
+			updateNative.installOptions.push(options ?? null);
 			return new Promise<void>((resolve, reject) => {
 				resolveInstall = resolve;
 				rejectInstall = reject;
@@ -66,9 +70,14 @@ export const updateNative: any = (window.updateNative = {
 	openedUrls: [] as string[],
 	logs: [] as string[],
 	relaunchCalls: 0,
+	prepareExitCalls: 0,
 	closeCalls: 0,
 	installCalls: 0,
+	installOptions: [] as Array<unknown>,
 	downloadCalls: 0,
+	closeHookRegisterCalls: 0,
+	closeHookUnlistenCalls: 0,
+	windowDestroyCalls: 0,
 	controller: null as any,
 	triggerCheck: null as ((options?: Record<string, unknown>) => Promise<void>) | null,
 	navigate(pathname: string) {
@@ -101,6 +110,23 @@ export const updateNative: any = (window.updateNative = {
 		rejectInstall?.(new Error(message));
 		resolveInstall = null;
 		rejectInstall = null;
+	},
+	async requestClose() {
+		let prevented = false;
+		const evt = {
+			preventDefault() {
+				prevented = true;
+			},
+			isPreventDefault() {
+				return prevented;
+			}
+		};
+		for (const handler of [...closeRequestedHandlers]) {
+			await handler(evt);
+		}
+		if (!prevented) {
+			updateNative.windowDestroyCalls += 1;
+		}
 	}
 });
 
@@ -131,7 +157,20 @@ export async function relaunch() {
 export function getCurrentWindow() {
 	return {
 		label: windowLabel,
-		async setTheme() {}
+		async setTheme() {},
+		async onCloseRequested(
+			handler: (event: {
+				preventDefault(): void;
+				isPreventDefault(): boolean;
+			}) => void | Promise<void>
+		) {
+			updateNative.closeHookRegisterCalls += 1;
+			closeRequestedHandlers.push(handler);
+			return () => {
+				updateNative.closeHookUnlistenCalls += 1;
+				closeRequestedHandlers = closeRequestedHandlers.filter((item) => item !== handler);
+			};
+		}
 	};
 }
 
@@ -208,6 +247,10 @@ export const useSyncedMap = acquireSyncedMap;
 export async function closeAllSyncedMaps() {}
 
 export const commands = {
+	async prepareForUpdateExit() {
+		updateNative.prepareExitCalls += 1;
+		return { status: 'ok' as const, data: null };
+	},
 	async relaunchAfterUpdate() {
 		updateNative.relaunchCalls += 1;
 		return { status: 'ok' as const, data: null };

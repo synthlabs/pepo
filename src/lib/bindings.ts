@@ -59,6 +59,7 @@ export const commands = {
 	resizeUserCard: (contentHeight: number | null, options?: InvokeOptions) => typedError<boolean, string>(__TAURI_INVOKE("resize_user_card", { contentHeight }, options)),
 	setUserCardPinned: (pinned: boolean, options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("set_user_card_pinned", { pinned }, options)),
 	refreshUserCard: (options?: InvokeOptions) => typedError<null, string>(__TAURI_INVOKE("refresh_user_card", undefined, options)),
+	prepareForUpdateExit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("prepare_for_update_exit", undefined, options),
 	relaunchAfterUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<void>("relaunch_after_update", undefined, options),
 };
 

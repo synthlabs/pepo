@@ -9,6 +9,7 @@
         "main"
     ],
     "permissions": [
+        "core:window:allow-destroy",
         "window-state:default",
         "opener:default",
         "store:default",
